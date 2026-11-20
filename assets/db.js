@@ -59,11 +59,18 @@
 
   function extractSafeClassAttr(attrStr) {
     if (!attrStr) return '';
-    // Match class="..." or class='...' or class=token while ignoring every other attribute
-    var m = /(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrStr);
-    if (!m) return '';
-    var raw = m[1] != null ? m[1] : (m[2] != null ? m[2] : (m[3] || ''));
-    var tokens = raw.split(/\s+/).filter(function (tok) {
+    // Tokenize HTML attributes so class=... inside another quoted attribute value is ignored
+    var attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    var m;
+    var classRaw = '';
+    while ((m = attrRe.exec(attrStr)) !== null) {
+      if (m[1].toLowerCase() === 'class') {
+        classRaw = m[2] != null ? m[2] : (m[3] != null ? m[3] : (m[4] || ''));
+        break;
+      }
+    }
+    if (!classRaw) return '';
+    var tokens = classRaw.split(/\s+/).filter(function (tok) {
       return tok && SAFE_CLASS_TOKEN.test(tok);
     });
     return tokens.length ? ' class="' + tokens.join(' ') + '"' : '';
@@ -74,25 +81,29 @@
     var html = String(input);
     if (!html) return '';
 
-    // 1. Remove HTML comments completely (loop against nested comment tricks)
+    // 1 & 2. Fixed-point removal of HTML comments and dangerous container blocks
+    // (prevents both single-tag and cross-tag nested reassembly like <scr<style></style>ipt>)
+    var outerPrev;
     var prev;
     do {
-      prev = html;
-      html = html.replace(/<!--[\s\S]*?-->/g, '');
-    } while (html !== prev);
-    html = html.replace(/<!--[\s\S]*$/g, '');
-
-    // 2. Remove dangerous container blocks (both paired and unclosed trailing blocks)
-    for (var d = 0; d < DROP_CONTENT_TAGS.length; d++) {
-      var bad = DROP_CONTENT_TAGS[d];
-      var pairedRe = new RegExp('<' + bad + '\\b[^>]*>[\\s\\S]*?<\\/' + bad + '\\s*>', 'gi');
+      outerPrev = html;
       do {
         prev = html;
-        html = html.replace(pairedRe, '');
+        html = html.replace(/<!--[\s\S]*?-->/g, '');
       } while (html !== prev);
-      var unclosedRe = new RegExp('<' + bad + '\\b[\\s\\S]*$', 'gi');
-      html = html.replace(unclosedRe, '');
-    }
+      html = html.replace(/<!--[\s\S]*$/g, '');
+
+      for (var d = 0; d < DROP_CONTENT_TAGS.length; d++) {
+        var bad = DROP_CONTENT_TAGS[d];
+        var pairedRe = new RegExp('<' + bad + '\\b[^>]*>[\\s\\S]*?<\\/' + bad + '\\s*>', 'gi');
+        do {
+          prev = html;
+          html = html.replace(pairedRe, '');
+        } while (html !== prev);
+        var unclosedRe = new RegExp('<' + bad + '\\b[\\s\\S]*$', 'gi');
+        html = html.replace(unclosedRe, '');
+      }
+    } while (html !== outerPrev);
 
     // 3. Tokenize tags vs text and rebuild strictly from allowlist + balanced tag stack
     var out = '';
@@ -636,10 +647,14 @@
     if (bytes > MAX_BACKUP_BYTES) {
       return { ok: false, error: 'Tệp sao lưu vượt quá giới hạn an toàn 5 MB.' };
     }
+    var cleanText = rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText;
+    if (!cleanText.trim()) {
+      return { ok: false, error: 'Tệp sao lưu trống.' };
+    }
     var forbiddenTriggered = false;
     var parsed;
     try {
-      parsed = JSON.parse(rawText, function (key, value) {
+      parsed = JSON.parse(cleanText, function (key, value) {
         if (Object.prototype.hasOwnProperty.call(FORBIDDEN_KEYS, key)) {
           forbiddenTriggered = true;
           throw new Error('Forbidden prototype key');
@@ -658,38 +673,69 @@
   /* ==========================================================================
    * 5. LocalStorage Helpers + Curriculum Lookup
    * ========================================================================== */
-  var hasLS = false;
-  try {
-    hasLS = typeof localStorage !== 'undefined' && localStorage !== null;
-  } catch (e) {
-    hasLS = false;
-  }
+  var lsRef = null;
+  var canReadLS = false;
+  var canWriteLS = false;
+  (function detectLocalStorage() {
+    // Avoid triggering Node.js v22+ global localStorage ExperimentalWarning when no DOM exists
+    var isNodeWithoutDom = (typeof process !== 'undefined' && process && process.versions && process.versions.node && (!root || !root.document));
+    if (isNodeWithoutDom) return;
+    try {
+      var candidate = root && root.localStorage;
+      if (candidate && typeof candidate.getItem === 'function') {
+        lsRef = candidate;
+        canReadLS = true;
+        if (typeof candidate.setItem === 'function' && typeof candidate.removeItem === 'function') {
+          var probeKey = 'eng:__ls_probe__';
+          candidate.setItem(probeKey, '1');
+          canWriteLS = candidate.getItem(probeKey) === '1';
+          candidate.removeItem(probeKey);
+        }
+      }
+    } catch (e) {
+      canWriteLS = false;
+    }
+  })();
 
   function lsGetJson(key, fallback) {
-    if (!hasLS) return fallback;
+    if (!canReadLS || !lsRef) return fallback;
     try {
-      var raw = localStorage.getItem(key);
+      var raw = lsRef.getItem(key);
       return raw == null ? fallback : JSON.parse(raw);
     } catch (e) { return fallback; }
   }
   function lsSetJson(key, val) {
-    if (!hasLS) return;
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+    if (!lsRef || typeof lsRef.setItem !== 'function') return false;
+    try {
+      lsRef.setItem(key, JSON.stringify(val));
+      canWriteLS = true;
+      return true;
+    } catch (e) {
+      canWriteLS = false;
+      return false;
+    }
   }
   function lsGetStr(key, fallback) {
-    if (!hasLS) return fallback;
+    if (!canReadLS || !lsRef) return fallback;
     try {
-      var v = localStorage.getItem(key);
+      var v = lsRef.getItem(key);
       return v == null ? fallback : v;
     } catch (e) { return fallback; }
   }
   function lsSetStr(key, val) {
-    if (!hasLS) return;
-    try { localStorage.setItem(key, String(val)); } catch (e) {}
+    if (!lsRef || typeof lsRef.setItem !== 'function') return false;
+    try {
+      lsRef.setItem(key, String(val));
+      canWriteLS = true;
+      return true;
+    } catch (e) {
+      canWriteLS = false;
+      return false;
+    }
   }
   function lsRemove(key) {
-    if (!hasLS) return;
-    try { localStorage.removeItem(key); } catch (e) {}
+    if (!lsRef || typeof lsRef.removeItem !== 'function') return;
+    try { lsRef.removeItem(key); } catch (e) {}
   }
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
@@ -745,7 +791,16 @@
     dayScores: {},   // day -> { day, score, total, pct, completed, updatedAt }
     vocabSrs: {},    // word -> { word, day, cefr, mastered, box, nextReviewAt, updatedAt }
     mistakes: {},    // id -> mistake record
-    storageMode: 'localStorage'
+    storageMode: canWriteLS ? 'localStorage' : 'In-Memory'
+  };
+
+  var isReady = false;
+  var dirtyBeforeReady = {
+    replacedAll: false,
+    profileFields: {},
+    dayScores: {},
+    vocabSrs: {},
+    mistakes: {}
   };
 
   var listeners = [];
@@ -769,6 +824,7 @@
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel('eng-workbook-db');
       channel.onmessage = function () { reloadFromDexie(); };
+      if (typeof channel.unref === 'function') channel.unref();
     }
   } catch (e) { channel = null; }
 
@@ -779,7 +835,7 @@
   }
 
   function hydrateFromLocalStorage() {
-    var rawName = lsGetStr(KEYS.name, '').trim().slice(0, 120);
+    var rawName = lsGetStr(KEYS.name, '').replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
     var rawTheme = lsGetStr(KEYS.theme, '').replace(/"/g, '').trim();
     if (rawTheme !== 'dark' && rawTheme !== 'light') {
       rawTheme = (root && root.matchMedia && root.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
@@ -798,7 +854,7 @@
       name: rawName,
       theme: rawTheme,
       streak: {
-        count: Math.max(0, parseInt(rawStreak.count, 10) || 0),
+        count: Math.min(10000, Math.max(0, parseInt(rawStreak.count, 10) || 0)),
         last: typeof rawStreak.last === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawStreak.last) ? rawStreak.last : null
       },
       lastDay: rawLastDay,
@@ -888,7 +944,7 @@
   }
 
   function writeThroughLocalStorage() {
-    if (!hasLS) return;
+    if (!lsRef || typeof lsRef.setItem !== 'function') return;
     lsSetStr(KEYS.name, state.profile.name || '');
     lsSetStr(KEYS.theme, state.profile.theme || 'light');
     lsSetJson(KEYS.streak, state.profile.streak || { count: 0, last: null });
@@ -925,6 +981,9 @@
 
     var mistakeList = Object.keys(state.mistakes).map(function (id) { return state.mistakes[id]; });
     lsSetJson(KEYS.mistakes, mistakeList);
+    if (!db) {
+      state.storageMode = canWriteLS ? 'localStorage' : 'In-Memory';
+    }
   }
 
   var db = null;
@@ -958,10 +1017,10 @@
       var sv = validateSyncUrl(prof.syncUrl || '');
       state.profile = {
         id: 'main',
-        name: String(prof.name || '').slice(0, 120),
+        name: String(prof.name || '').replace(CONTROL_CHARS_RE, '').slice(0, 120),
         theme: prof.theme === 'dark' ? 'dark' : 'light',
         streak: (prof.streak && typeof prof.streak === 'object')
-          ? { count: Math.max(0, parseInt(prof.streak.count, 10) || 0), last: prof.streak.last || null }
+          ? { count: Math.min(10000, Math.max(0, parseInt(prof.streak.count, 10) || 0)), last: prof.streak.last || null }
           : { count: 0, last: null },
         lastDay: (prof.lastDay >= 1 && prof.lastDay <= TOTAL_DAYS_MAX) ? prof.lastDay : 0,
         syncUrl: sv.ok ? sv.url : '',
@@ -985,7 +1044,12 @@
 
   function reloadFromDexie() {
     if (!db) {
-      hydrateFromLocalStorage();
+      // Only re-hydrate from localStorage when localStorage is genuinely readable & writable;
+      // otherwise preserve in-memory session state (e.g. strict private browsing / quota blocked).
+      if (canReadLS && canWriteLS) {
+        hydrateFromLocalStorage();
+      }
+      state.storageMode = canWriteLS ? 'localStorage' : 'In-Memory';
       notify();
       return Promise.resolve(state);
     }
@@ -1009,12 +1073,15 @@
 
   var readyPromise = (function initDexie() {
     requestPersistentStorage();
-    db = openDexieInstance();
-    if (!db) {
+    var inst = openDexieInstance();
+    if (!inst) {
+      isReady = true;
+      state.storageMode = canWriteLS ? 'localStorage' : 'In-Memory';
       return Promise.resolve(state);
     }
-    return db.open()
+    return inst.open()
       .then(function () {
+        db = inst;
         state.storageMode = 'IndexedDB (Dexie)';
         return Promise.all([
           db.profile.get('main'),
@@ -1032,37 +1099,104 @@
         var hasIdbData = !!(existingProfile && existingProfile.migratedAt) ||
           existingScores.length > 0 || existingVocab.length > 0 || existingMistakes.length > 0;
 
-        if (!hasIdbData) {
-          // One-time automatic migration from localStorage -> IndexedDB
+        if (!hasIdbData || dirtyBeforeReady.replacedAll) {
+          // One-time migration from localStorage/memory -> IndexedDB (or flush full import/clear done before ready)
           var nowIso = new Date().toISOString();
-          state.profile.migratedAt = nowIso;
+          state.profile.migratedAt = state.profile.migratedAt || nowIso;
           state.profile.updatedAt = nowIso;
           var scoreRows = Object.keys(state.dayScores).map(function (k) { return state.dayScores[k]; });
           var vocabRows = Object.keys(state.vocabSrs).map(function (k) { return state.vocabSrs[k]; });
           var mistakeRows = Object.keys(state.mistakes).map(function (k) { return state.mistakes[k]; });
           return db.transaction('rw', db.profile, db.dayScores, db.vocabSrs, db.mistakes, function () {
+            if (dirtyBeforeReady.replacedAll) {
+              db.profile.clear();
+              db.dayScores.clear();
+              db.vocabSrs.clear();
+              db.mistakes.clear();
+            }
             db.profile.put(state.profile);
             if (scoreRows.length) db.dayScores.bulkPut(scoreRows);
             if (vocabRows.length) db.vocabSrs.bulkPut(vocabRows);
             if (mistakeRows.length) db.mistakes.bulkPut(mistakeRows);
           }).then(function () {
-            lsSetStr(KEYS.migrated, nowIso);
+            isReady = true;
+            lsSetStr(KEYS.migrated, state.profile.migratedAt);
             writeThroughLocalStorage();
             notify();
             return state;
           });
         }
 
-        // Merge any newer localStorage lastDay/theme written synchronously before Dexie finished opening
+        // Snapshot any synchronous mutations performed while Dexie was opening
+        var preReadyProfile = Object.assign({}, state.profile, {
+          streak: state.profile.streak ? Object.assign({}, state.profile.streak) : { count: 0, last: null }
+        });
+        var pFields = Object.keys(dirtyBeforeReady.profileFields);
+        var dScoreKeys = Object.keys(dirtyBeforeReady.dayScores);
+        var dVocabKeys = Object.keys(dirtyBeforeReady.vocabSrs);
+        var dMistakeKeys = Object.keys(dirtyBeforeReady.mistakes);
+
         hydrateStateFromTables(existingProfile, existingScores, existingVocab, existingMistakes);
+
+        // Overlay synchronous pre-ready mutations so user actions before ready are never lost
+        if (pFields.length) {
+          pFields.forEach(function (f) { state.profile[f] = preReadyProfile[f]; });
+          state.profile.updatedAt = preReadyProfile.updatedAt;
+        }
+        var mergedScores = [];
+        dScoreKeys.forEach(function (k) {
+          var ds = dirtyBeforeReady.dayScores[k];
+          var prev = state.dayScores[ds.day];
+          if (prev) {
+            var prevRatio = prev.total ? prev.score / prev.total : -1;
+            var dsRatio = ds.total ? ds.score / ds.total : -1;
+            var bestScore = dsRatio > prevRatio ? ds.score : prev.score;
+            var bestTotal = dsRatio > prevRatio ? ds.total : prev.total;
+            ds = {
+              day: ds.day,
+              score: bestScore,
+              total: bestTotal,
+              pct: Math.round(bestScore / bestTotal * 100),
+              completed: !!(ds.completed || prev.completed),
+              updatedAt: ds.updatedAt
+            };
+          }
+          state.dayScores[ds.day] = ds;
+          mergedScores.push(ds);
+        });
+        var mergedVocab = [];
+        dVocabKeys.forEach(function (w) {
+          state.vocabSrs[w] = dirtyBeforeReady.vocabSrs[w];
+          mergedVocab.push(dirtyBeforeReady.vocabSrs[w]);
+        });
+        var mergedMistakes = [];
+        dMistakeKeys.forEach(function (id) {
+          state.mistakes[id] = dirtyBeforeReady.mistakes[id];
+          mergedMistakes.push(dirtyBeforeReady.mistakes[id]);
+        });
+
+        isReady = true;
         writeThroughLocalStorage();
         lsSetStr(KEYS.migrated, state.profile.migratedAt || new Date().toISOString());
-        notify();
-        return state;
+
+        var flushPromise = Promise.resolve();
+        if (pFields.length || mergedScores.length || mergedVocab.length || mergedMistakes.length) {
+          flushPromise = db.transaction('rw', db.profile, db.dayScores, db.vocabSrs, db.mistakes, function () {
+            if (pFields.length) db.profile.put(state.profile);
+            if (mergedScores.length) db.dayScores.bulkPut(mergedScores);
+            if (mergedVocab.length) db.vocabSrs.bulkPut(mergedVocab);
+            if (mergedMistakes.length) db.mistakes.bulkPut(mergedMistakes);
+          }).catch(function () {});
+        }
+        return flushPromise.then(function () {
+          notify();
+          return state;
+        });
       })
       .catch(function () {
         db = null;
-        state.storageMode = 'localStorage';
+        isReady = true;
+        state.storageMode = canWriteLS ? 'localStorage' : 'In-Memory';
         return state;
       });
   })();
@@ -1096,16 +1230,22 @@
       var check = validateSyncUrl(patch.syncUrl);
       if (!check.ok) return { ok: false, error: check.message };
       state.profile.syncUrl = check.url;
+      if (!isReady) dirtyBeforeReady.profileFields.syncUrl = true;
     }
     if (patch.name !== undefined) {
       state.profile.name = String(patch.name || '').replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
+      if (!isReady) dirtyBeforeReady.profileFields.name = true;
     }
     if (patch.theme === 'dark' || patch.theme === 'light') {
       state.profile.theme = patch.theme;
+      if (!isReady) dirtyBeforeReady.profileFields.theme = true;
     }
     if (patch.lastDay !== undefined) {
       var ld = parseInt(patch.lastDay, 10);
-      if (ld >= 0 && ld <= TOTAL_DAYS_MAX) state.profile.lastDay = ld;
+      if (ld >= 0 && ld <= TOTAL_DAYS_MAX) {
+        state.profile.lastDay = ld;
+        if (!isReady) dirtyBeforeReady.profileFields.lastDay = true;
+      }
     }
     persistProfile();
     return { ok: true, profile: getProfile() };
@@ -1115,6 +1255,7 @@
   function setTheme(theme) {
     if (theme !== 'dark' && theme !== 'light') return;
     state.profile.theme = theme;
+    if (!isReady) dirtyBeforeReady.profileFields.theme = true;
     persistProfile();
   }
 
@@ -1122,6 +1263,7 @@
   function setLastDay(day) {
     var n = parseInt(day, 10);
     if (!(n >= 1 && n <= TOTAL_DAYS_MAX)) return;
+    if (!isReady) dirtyBeforeReady.profileFields.lastDay = true;
     if (state.profile.lastDay === n) return;
     state.profile.lastDay = n;
     persistProfile();
@@ -1147,8 +1289,9 @@
     if (s.last === today) return getStreak();
     var y = new Date();
     y.setDate(y.getDate() - 1);
-    var nextCount = (s.last === dateKey(y)) ? (s.count || 0) + 1 : 1;
+    var nextCount = Math.min(10000, (s.last === dateKey(y)) ? (s.count || 0) + 1 : 1);
     state.profile.streak = { count: nextCount, last: today };
+    if (!isReady) dirtyBeforeReady.profileFields.streak = true;
     persistProfile();
     return nextCount;
   }
@@ -1202,6 +1345,7 @@
       updatedAt: nowIso
     };
     state.dayScores[dayNo] = rec;
+    if (!isReady) dirtyBeforeReady.dayScores[dayNo] = rec;
 
     if (passed) {
       var s = state.profile.streak || { count: 0, last: null };
@@ -1210,10 +1354,11 @@
         var y = new Date();
         y.setDate(y.getDate() - 1);
         state.profile.streak = {
-          count: (s.last === dateKey(y)) ? (s.count || 0) + 1 : 1,
+          count: Math.min(10000, (s.last === dateKey(y)) ? (s.count || 0) + 1 : 1),
           last: today
         };
         state.profile.updatedAt = nowIso;
+        if (!isReady) dirtyBeforeReady.profileFields.streak = true;
         if (db) db.profile.put(state.profile).catch(function () {});
       }
     }
@@ -1258,6 +1403,7 @@
       updatedAt: nowIso
     };
     state.vocabSrs[wk] = rec;
+    if (!isReady) dirtyBeforeReady.vocabSrs[wk] = rec;
     writeThroughLocalStorage();
     if (db) {
       db.vocabSrs.put(rec).catch(function () {});
@@ -1276,30 +1422,34 @@
 
   function recordMistake(entry) {
     if (!entry || !entry.day || !entry.part) return null;
-    var id = entry.id || mistakeId(entry.day, entry.part, entry.index || 0);
+    var rawId = entry.id || mistakeId(entry.day, entry.part, entry.index || 0);
+    var id = String(rawId).replace(/[^A-Za-z0-9:_-]/g, '-').slice(0, 80) || mistakeId(entry.day, entry.part, 0);
     var prev = state.mistakes[id];
     var nowIso = new Date().toISOString();
+    var cleanPrompt = String(entry.prompt || '').replace(CONTROL_CHARS_RE, '').slice(0, 1000).trim() || 'Question';
+    var cleanAns = String(entry.answer || '').replace(CONTROL_CHARS_RE, '').slice(0, 500).trim() || '-';
     var rec = {
-      id: String(id).slice(0, 80),
+      id: id,
       day: Math.max(1, Math.min(TOTAL_DAYS_MAX, parseInt(entry.day, 10) || 1)),
       cefr: VALID_CEFR.indexOf(entry.cefr) !== -1 ? entry.cefr : 'A1',
       part: VALID_PARTS.indexOf(entry.part) !== -1 ? entry.part : 'fill',
-      prompt: String(entry.prompt || '').slice(0, 1000),
-      userAnswer: String(entry.userAnswer == null ? '' : entry.userAnswer).slice(0, 500),
-      answer: String(entry.answer || '').slice(0, 500),
-      hint: String(entry.hint == null ? '' : entry.hint).slice(0, 500),
-      wrongCount: ((prev && prev.wrongCount) || 0) + 1,
+      prompt: cleanPrompt,
+      userAnswer: String(entry.userAnswer == null ? '' : entry.userAnswer).replace(CONTROL_CHARS_RE, '').slice(0, 500),
+      answer: cleanAns,
+      hint: String(entry.hint == null ? '' : entry.hint).replace(CONTROL_CHARS_RE, '').slice(0, 500),
+      wrongCount: Math.min(10000, ((prev && prev.wrongCount) || 0) + 1),
       box: 1,
       nextReviewAt: nowIso,
       resolved: false,
       updatedAt: nowIso
     };
     if (Array.isArray(entry.options) && entry.options.length <= 8) {
-      rec.options = entry.options.map(function (o) { return String(o).slice(0, 300); });
+      rec.options = entry.options.map(function (o) { return String(o).replace(CONTROL_CHARS_RE, '').slice(0, 300); });
     } else if (prev && Array.isArray(prev.options)) {
       rec.options = prev.options;
     }
     state.mistakes[rec.id] = rec;
+    if (!isReady) dirtyBeforeReady.mistakes[rec.id] = rec;
     writeThroughLocalStorage();
     if (db) {
       db.mistakes.put(rec).catch(function () {});
@@ -1324,6 +1474,7 @@
       updatedAt: nowIso
     });
     state.mistakes[id] = rec;
+    if (!isReady) dirtyBeforeReady.mistakes[id] = rec;
     writeThroughLocalStorage();
     if (db) {
       db.mistakes.put(rec).catch(function () {});
@@ -1333,17 +1484,42 @@
     return rec;
   }
 
+  function resolveMcExpectedOption(prev) {
+    var rawAns = String(prev.answer == null ? '' : prev.answer).replace(/\*\*/g, '').trim();
+    var opts = Array.isArray(prev.options) ? prev.options : [];
+    if (!opts.length) return rawAns;
+    for (var i = 0; i < opts.length; i++) {
+      if (String(opts[i]).trim() === rawAns) return String(opts[i]).trim();
+    }
+    var normRaw = normalizeAnswer(rawAns);
+    for (var j = 0; j < opts.length; j++) {
+      if (normalizeAnswer(opts[j]) === normRaw) return String(opts[j]).trim();
+    }
+    // Heal legacy saved MC mistakes where multi-blank MC options like "are / doing" were joined as "are | doing"
+    if (rawAns.indexOf(' | ') !== -1) {
+      var slashRestored = rawAns.replace(/\s+\|\s+/g, ' / ');
+      for (var k = 0; k < opts.length; k++) {
+        if (String(opts[k]).trim() === slashRestored || normalizeAnswer(opts[k]) === normalizeAnswer(slashRestored)) {
+          return String(opts[k]).trim();
+        }
+      }
+    }
+    return displayAnswer({ answer: rawAns });
+  }
+
   // Called when a learner reviews & submits an answer inside #mistake-modal on index.html.
   function submitMistakeReview(id, rawUserInput) {
     var prev = state.mistakes[id];
     if (!prev) return { ok: false, notFound: true };
-    var given = String(rawUserInput == null ? '' : rawUserInput).trim();
+    var given = String(rawUserInput == null ? '' : rawUserInput).replace(CONTROL_CHARS_RE, '').trim();
     var qObj = { sentence: prev.prompt, answer: prev.answer };
     var isCorrect = false;
+    var expectedDisplay = '';
     if (prev.part === 'mc' && Array.isArray(prev.options) && prev.options.length) {
-      var expectedPrimary = displayAnswer(qObj);
-      isCorrect = (given !== '' && (given === expectedPrimary || normalizeAnswer(given) === normalizeAnswer(expectedPrimary) || textMatches(given, qObj)));
+      expectedDisplay = resolveMcExpectedOption(prev);
+      isCorrect = (given !== '' && (given === expectedDisplay || normalizeAnswer(given) === normalizeAnswer(expectedDisplay)));
     } else {
+      expectedDisplay = displayAnswer(qObj);
       isCorrect = textMatches(given, qObj);
     }
 
@@ -1357,10 +1533,11 @@
         resolved: true,
         updatedAt: nowIso
       });
+      if (prev.part === 'mc' && expectedDisplay) rec.answer = expectedDisplay;
     } else {
       rec = Object.assign({}, prev, {
         userAnswer: given.slice(0, 500),
-        wrongCount: (prev.wrongCount || 1) + 1,
+        wrongCount: Math.min(10000, (prev.wrongCount || 1) + 1),
         box: 1,
         nextReviewAt: nowIso,
         resolved: false,
@@ -1368,6 +1545,7 @@
       });
     }
     state.mistakes[id] = rec;
+    if (!isReady) dirtyBeforeReady.mistakes[id] = rec;
     writeThroughLocalStorage();
     if (db) {
       db.mistakes.put(rec).catch(function () {});
@@ -1377,7 +1555,7 @@
     return {
       ok: isCorrect,
       mistake: rec,
-      expected: displayAnswer(qObj),
+      expected: expectedDisplay,
       given: given
     };
   }
@@ -1528,6 +1706,9 @@
       return Promise.resolve(checked);
     }
     var clean = checked.data;
+    if (!isReady) {
+      dirtyBeforeReady = { replacedAll: true, profileFields: {}, dayScores: {}, vocabSrs: {}, mistakes: {} };
+    }
     hydrateStateFromTables(clean.profile, clean.dayScores, clean.vocabSrs, clean.mistakes);
     writeThroughLocalStorage();
     lsSetStr(KEYS.migrated, clean.profile.migratedAt);
@@ -1559,6 +1740,9 @@
   function clearAllData() {
     var keepTheme = state.profile.theme === 'dark' ? 'dark' : 'light';
     var nowIso = new Date().toISOString();
+    if (!isReady) {
+      dirtyBeforeReady = { replacedAll: true, profileFields: {}, dayScores: {}, vocabSrs: {}, mistakes: {} };
+    }
     state.profile = {
       id: 'main',
       name: '',

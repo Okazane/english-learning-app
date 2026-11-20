@@ -801,7 +801,7 @@
           DB.promoteMistakeFromLesson(mId);
         } else {
           lastWrong.push({ type: t.key, i: i });
-          var allAccepted = acceptedAnswers(q);
+          var allAccepted = t.key === 'mc' ? [] : acceptedAnswers(q);
           DB.recordMistake({
             id: mId,
             day: D.day,
@@ -809,7 +809,7 @@
             part: t.key,
             prompt: buildMistakePrompt(t.key, i, q),
             userAnswer: res.given,
-            answer: allAccepted.length ? allAccepted.join(' | ') : res.expected,
+            answer: t.key === 'mc' ? res.expected : (allAccepted.length ? allAccepted.join(' | ') : res.expected),
             hint: q.hint || q.note || '',
             options: t.key === 'mc' ? (q.options || q.choices) : undefined
           });
@@ -973,6 +973,12 @@
       updateMasteredCounter();
       var deck = $('vocab-deck');
       if (deck && !deck.hidden) renderDeck(false);
+    });
+
+    DB.subscribe(function () {
+      applyTheme(DB.getTheme());
+      renderScoreBadge();
+      updateMasteredCounter();
     });
 
     window.addEventListener('pagehide', stopDialogue);

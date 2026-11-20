@@ -118,6 +118,16 @@ const xssVectors = [
     name: 'unbalanced tags auto-closed safely',
     in: '<div class="formula"><b>Bold <i>italic',
     out: '<div class="formula"><b>Bold <i>italic</i></b></div>'
+  },
+  {
+    name: 'cross-tag nested <scr<style></style>ipt> reassembly blocked',
+    in: '<b>Clean</b><scr<style>body{}</style>ipt>window.pwned=1;</scr<style></style>ipt><i>Safe</i>',
+    out: '<b>Clean</b><i>Safe</i>'
+  },
+  {
+    name: 'class= inside another quoted attribute ignored',
+    in: '<div title="hover class=\'fake\'" class="eng-formula-box">Formula</div>',
+    out: '<div class="eng-formula-box">Formula</div>'
   }
 ];
 
@@ -390,8 +400,9 @@ for (const icon of manifest.icons) {
 // Verify sw.js ASSETS all exist on disk and cover all fonts & core files
 const swCode = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
 const swSandbox = {
+  URL,
   self: {
-    location: { origin: 'https://example.local' },
+    location: { origin: 'https://example.local', href: 'https://example.local/sw.js' },
     addEventListener: function () {},
     skipWaiting: function () {},
     clients: { claim: function () {} }
@@ -517,7 +528,304 @@ for (const f of ['assets/theme-init.js', 'data/curriculum.js', 'assets/vendor/de
 assert(!!lessonBoot.ctx.EngLesson, 'EngLesson initializes cleanly on lesson.html?day=83');
 assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</s>'), 'lesson.html preserves <s> strikethrough grammar formatting via sanitizeCurriculumHtml');
 
-console.log(`\n==================================================`);
-console.log(`Test Summary: ${passed} passed, ${failed} failed`);
-console.log(`==================================================`);
-process.exit(failed > 0 ? 1 : 0);
+/* --------------------------------------------------------------------------
+ * 6. Deep Edge-Case Verification (MC Slash Options, Blocked IDB/LS, SW Offline & Race)
+ * -------------------------------------------------------------------------- */
+(async function runAsyncEdgeTests() {
+  section('6. Deep Edge Cases: MC Slash Options, Blocked IDB/LS, Dexie Race & SW Fetch');
+
+  // 6A. UTF-8 BOM tolerance + Round-trip Export/Import + Slash MC Options ("are / doing")
+  const bomCheck = EngDB.validateBackupJson('\uFEFF' + validExportJson);
+  assert(bomCheck.ok === true, 'UTF-8 BOM prefixed .json backup passes validateBackupJson');
+
+  let slashMcTested = 0;
+  let slashMcFailed = 0;
+  for (const d of curriculum.days) {
+    d.exercises.multipleChoice.forEach((q, idx) => {
+      if (/\s+\/\s+/.test(q.answer)) {
+        slashMcTested++;
+        const id = `d${d.day}-mc-${idx}`;
+        EngDB.recordMistake({
+          id,
+          day: d.day,
+          cefr: d.cefr,
+          part: 'mc',
+          prompt: q.q || q.sentence || 'MC',
+          userAnswer: '',
+          answer: q.answer,
+          hint: q.hint || '',
+          options: q.options
+        });
+        const r = EngDB.submitMistakeReview(id, q.answer);
+        if (!r.ok || r.expected !== q.answer) slashMcFailed++;
+      }
+    });
+  }
+  assert(slashMcTested === 23 && slashMcFailed === 0, `All ${slashMcTested} multi-blank slash MC questions (e.g. "are / doing") grade 100% accurately in Mistake Bank SRS`);
+
+  // Legacy MC healing ("are | doing" -> "are / doing")
+  EngDB.recordMistake({
+    id: 'legacy-mc-heal',
+    day: 1,
+    cefr: 'A1',
+    part: 'mc',
+    prompt: 'What ___ you ___ right now?',
+    userAnswer: 'is / doing',
+    answer: 'are | doing',
+    options: ['am / doing', 'are / doing', 'is / doing', 'do / doing']
+  });
+  const healedRes = EngDB.submitMistakeReview('legacy-mc-heal', 'are / doing');
+  assert(healedRes.ok === true && healedRes.expected === 'are / doing', 'Legacy MC mistake with " | " heals and grades accurately against " / " option');
+
+  // Full Export -> Import round-trip check
+  const roundTripRaw = JSON.stringify(EngDB.buildBackupObject(), null, 2);
+  const roundTripImport = await EngDB.importBackupFromText(roundTripRaw);
+  assert(roundTripImport.ok === true && roundTripImport.stats.completedDays >= 1, '.json Export -> Import round-trip restores all state cleanly');
+
+  // 6B. Blocked IndexedDB + Blocked/Quota-Exceeded localStorage -> In-Memory fallback without data wipe on reload()
+  const dexieSrc = fs.readFileSync(path.join(ROOT, 'assets/vendor/dexie.min.js'), 'utf8');
+  const dbFileSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
+
+  async function runBlockedStorageScenario(mode) {
+    const ctx = {
+      console, setTimeout, clearTimeout, queueMicrotask,
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
+      document: { documentElement: { setAttribute() {}, getAttribute() { return 'light'; } } },
+      navigator: {},
+      location: { protocol: 'https:', search: '?day=1', hash: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {}
+    };
+    ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+    if (mode === 'both-security-error') {
+      Object.defineProperty(ctx, 'indexedDB', { get() { throw new Error('SecurityError'); } });
+      Object.defineProperty(ctx, 'localStorage', { get() { throw new Error('SecurityError'); } });
+    } else if (mode === 'ls-quota-exceeded') {
+      Object.defineProperty(ctx, 'indexedDB', { get() { throw new Error('SecurityError'); } });
+      ctx.localStorage = {
+        getItem: () => null,
+        setItem: () => { throw new Error('QuotaExceededError'); },
+        removeItem: () => {}
+      };
+    }
+    vm.createContext(ctx);
+    vm.runInContext(dexieSrc, ctx);
+    vm.runInContext(dbFileSrc, ctx);
+    await ctx.EngDB.ready;
+    ctx.EngDB.recordDayScore(3, 33, 35, true);
+    ctx.EngDB.recordMistake({ id: 'd3-fill-0', day: 3, cefr: 'A1', part: 'fill', prompt: 'They ___ here.', userAnswer: 'is', answer: 'are' });
+    const exported = JSON.stringify(ctx.EngDB.buildBackupObject());
+    await ctx.EngDB.reload();
+    const st = ctx.EngDB.getStats();
+    assert(st.storageMode === 'In-Memory', `Scenario "${mode}" reports storageMode="In-Memory" (got ${st.storageMode})`);
+    assert(st.completedDays === 1 && st.totalMistakes === 1, `Scenario "${mode}" preserves in-memory progress & mistakes across reload()`);
+    await ctx.EngDB.clearAllData();
+    assert(ctx.EngDB.getStats().completedDays === 0, `Scenario "${mode}" clearAllData works in-memory`);
+    const reimp = await ctx.EngDB.importBackupFromText(exported);
+    assert(reimp.ok === true && ctx.EngDB.getStats().completedDays === 1, `Scenario "${mode}" .json import works in-memory`);
+  }
+
+  await runBlockedStorageScenario('both-security-error');
+  await runBlockedStorageScenario('ls-quota-exceeded');
+
+  // 6C. Slow Async Dexie Open Startup Race Condition (preserving pre-ready synchronous mutations)
+  {
+    const idbTables = {
+      profile: { main: { id: 'main', name: 'Existing', theme: 'light', streak: { count: 4, last: '2026-11-20' }, lastDay: 2, syncUrl: '', migratedAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z' } },
+      dayScores: [{ day: 2, score: 30, total: 35, pct: 86, completed: true, updatedAt: '2026-11-20T00:00:00Z' }],
+      vocabSrs: [],
+      mistakes: []
+    };
+    const lsStore = {};
+    const raceCtx = {
+      console, setTimeout, clearTimeout, queueMicrotask,
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
+      document: { documentElement: { setAttribute() {}, getAttribute() { return 'light'; } } },
+      navigator: {},
+      location: { protocol: 'https:', search: '?day=7', hash: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {},
+      localStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+        setItem: (k, v) => { lsStore[k] = String(v); },
+        removeItem: k => { delete lsStore[k]; }
+      },
+      Dexie: function SlowDexie() {
+        this.version = () => ({ stores: () => {} });
+        this.open = () => new Promise(r => setTimeout(r, 15));
+        this.profile = {
+          get: k => new Promise(r => setTimeout(() => r(JSON.parse(JSON.stringify(idbTables.profile[k]))), 10)),
+          put: v => { idbTables.profile[v.id] = JSON.parse(JSON.stringify(v)); return Promise.resolve(); },
+          clear: () => { idbTables.profile = {}; return Promise.resolve(); }
+        };
+        this.dayScores = {
+          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.dayScores))),
+          put: v => { idbTables.dayScores.push(v); return Promise.resolve(); },
+          bulkPut: arr => { arr.forEach(x => idbTables.dayScores.push(x)); return Promise.resolve(); },
+          clear: () => { idbTables.dayScores = []; return Promise.resolve(); }
+        };
+        this.vocabSrs = {
+          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.vocabSrs))),
+          put: v => { idbTables.vocabSrs.push(v); return Promise.resolve(); },
+          bulkPut: arr => { arr.forEach(x => idbTables.vocabSrs.push(x)); return Promise.resolve(); },
+          clear: () => { idbTables.vocabSrs = []; return Promise.resolve(); }
+        };
+        this.mistakes = {
+          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.mistakes))),
+          put: v => { idbTables.mistakes.push(v); return Promise.resolve(); },
+          bulkPut: arr => { arr.forEach(x => idbTables.mistakes.push(x)); return Promise.resolve(); },
+          clear: () => { idbTables.mistakes = []; return Promise.resolve(); }
+        };
+        this.transaction = (_m, ...args) => Promise.resolve(args[args.length - 1]());
+      }
+    };
+    raceCtx.window = raceCtx; raceCtx.self = raceCtx; raceCtx.globalThis = raceCtx;
+    vm.createContext(raceCtx);
+    vm.runInContext(dbFileSrc, raceCtx);
+
+    // Mutate synchronously BEFORE SlowDexie.open() resolves!
+    raceCtx.EngDB.setLastDay(7);
+    raceCtx.EngDB.setTheme('dark');
+    raceCtx.EngDB.toggleVocabMastered('resilient', { day: 140, cefr: 'B2' });
+    await raceCtx.EngDB.ready;
+
+    assert(raceCtx.EngDB.getLastDay() === 7 && raceCtx.EngDB.getTheme() === 'dark', 'Slow Dexie open preserves synchronous pre-ready lastDay & theme');
+    assert(raceCtx.EngDB.isVocabMastered('resilient') === true, 'Slow Dexie open preserves synchronous pre-ready vocab mastery & flushes to IndexedDB');
+    assert(raceCtx.EngDB.getCompletedDays().includes(2), 'Slow Dexie open also retains existing IndexedDB dayScores');
+  }
+
+  // 6D. Runtime Service Worker Fetch & Cache Key Verification (?v=7, lesson.html?day=N, subpath, blocked Cache Storage)
+  async function testSwRuntime(swHref, cacheBlocked) {
+    const cacheMap = new Map();
+    let networkOnline = true;
+    const listeners = {};
+
+    class MockRequest {
+      constructor(input, init) {
+        this.url = typeof input === 'string' ? input : input.url;
+        this.method = (init && init.method) || (typeof input === 'object' && input.method) || 'GET';
+        this.mode = (init && init.mode) || (typeof input === 'object' && input.mode) || 'cors';
+        this.headers = { get: h => ((init && init.headers && init.headers[h.toLowerCase()]) || '') };
+      }
+    }
+    class MockResponse {
+      constructor(body, init) {
+        this._body = String(body || '');
+        this.status = (init && init.status) || 200;
+        this.statusText = (init && init.statusText) || 'OK';
+        this.ok = this.status >= 200 && this.status < 300;
+        this.type = (init && init.type) || 'basic';
+        this.redirected = !!(init && init.redirected);
+        this.headers = (init && init.headers) || {};
+      }
+      clone() {
+        return new MockResponse(this._body, { status: this.status, statusText: this.statusText, type: this.type, redirected: this.redirected, headers: this.headers });
+      }
+      blob() { return Promise.resolve(this._body); }
+      text() { return Promise.resolve(this._body); }
+      static error() { return new MockResponse('', { status: 0, type: 'error' }); }
+    }
+
+    const cacheObj = {
+      put(req, res) {
+        const u = typeof req === 'string' ? req : req.url;
+        cacheMap.set(u, res);
+        return Promise.resolve();
+      },
+      match(req, opts) {
+        const target = typeof req === 'string' ? new URL(req, swHref).href : req.url;
+        if (cacheMap.has(target)) return Promise.resolve(cacheMap.get(target).clone());
+        if (opts && opts.ignoreSearch) {
+          const bare = target.split('?')[0];
+          for (const [k, v] of cacheMap.entries()) {
+            if (k.split('?')[0] === bare) return Promise.resolve(v.clone());
+          }
+        }
+        return Promise.resolve(undefined);
+      }
+    };
+
+    const swOrigin = new URL(swHref).origin;
+    const swCtx = {
+      URL, Promise, RegExp,
+      Request: MockRequest,
+      Response: MockResponse,
+      caches: {
+        open: () => cacheBlocked ? Promise.reject(new Error('SecurityError')) : Promise.resolve(cacheObj),
+        keys: () => Promise.resolve([]),
+        delete: () => Promise.resolve(true)
+      },
+      fetch: (req) => {
+        if (!networkOnline) return Promise.reject(new Error('Offline'));
+        const u = typeof req === 'string' ? req : req.url;
+        const cleanPath = new URL(u).pathname;
+        const isRedirectedCleanUrl = /\/index\.html$/.test(cleanPath);
+        return Promise.resolve(new MockResponse('BODY:' + cleanPath, { status: 200, type: 'basic', redirected: isRedirectedCleanUrl }));
+      },
+      self: {
+        location: { origin: swOrigin, href: swHref },
+        addEventListener: (type, fn) => { listeners[type] = fn; },
+        skipWaiting: () => Promise.resolve(),
+        clients: { claim: () => Promise.resolve() }
+      }
+    };
+    vm.createContext(swCtx);
+    vm.runInContext(swCode, swCtx);
+
+    let installWait = Promise.resolve();
+    listeners.install({ waitUntil: p => { installWait = p; } });
+    await installWait;
+
+    async function dispatchFetch(url, mode) {
+      let resPromise = null;
+      const req = new MockRequest(url, { method: 'GET', mode: mode || 'cors', headers: mode === 'navigate' ? { accept: 'text/html' } : {} });
+      listeners.fetch({
+        request: req,
+        respondWith: p => { resPromise = p; },
+        waitUntil: () => {}
+      });
+      return resPromise;
+    }
+
+    return { setOnline: v => { networkOnline = v; }, dispatchFetch };
+  }
+
+  // Root deployment offline checks
+  const rootSw = await testSwRuntime('https://example.local/sw.js', false);
+  const navOnline = await rootSw.dispatchFetch('https://example.local/index.html', 'navigate');
+  assert(navOnline.ok && navOnline.redirected === false, 'sw.js strips redirected=true flag on navigation responses (npx serve compatibility)');
+
+  rootSw.setOnline(false);
+  const offlineRoot = await rootSw.dispatchFetch('https://example.local/', 'navigate');
+  assert((await offlineRoot.text()) === 'BODY:/index.html', 'sw.js serves precached index.html when navigating to "/" offline');
+
+  const offlineDay1 = await rootSw.dispatchFetch('https://example.local/lesson.html?day=1', 'navigate');
+  const offlineDay180 = await rootSw.dispatchFetch('https://example.local/lesson.html?day=180', 'navigate');
+  const offlineCleanLesson = await rootSw.dispatchFetch('https://example.local/lesson?day=83', 'navigate');
+  assert((await offlineDay1.text()) === 'BODY:/lesson.html' && (await offlineDay180.text()) === 'BODY:/lesson.html', 'sw.js serves precached lesson.html for lesson.html?day=1..180 offline');
+  assert((await offlineCleanLesson.text()) === 'BODY:/lesson.html', 'sw.js serves precached lesson.html for clean URL /lesson?day=83 offline');
+
+  const offlineVersionedJs = await rootSw.dispatchFetch('https://example.local/assets/app.js?v=7', 'cors');
+  const offlineBareJs = await rootSw.dispatchFetch('https://example.local/assets/app.js', 'cors');
+  assert((await offlineVersionedJs.text()) === 'BODY:/assets/app.js' && (await offlineBareJs.text()) === 'BODY:/assets/app.js', 'sw.js matches versioned ?v=7 static URLs against bare precached assets offline');
+
+  // Subpath deployment offline checks
+  const subSw = await testSwRuntime('https://example.local/workbook/sw.js', false);
+  subSw.setOnline(false);
+  const subHome = await subSw.dispatchFetch('https://example.local/workbook/', 'navigate');
+  const subLesson = await subSw.dispatchFetch('https://example.local/workbook/lesson.html?day=42', 'navigate');
+  assert((await subHome.text()) === 'BODY:/workbook/index.html' && (await subLesson.text()) === 'BODY:/workbook/lesson.html', 'sw.js handles subpath root and lesson.html?day=42 offline');
+
+  // Blocked Cache Storage (Firefox Private Window) online fallback check
+  const blockedCacheSw = await testSwRuntime('https://example.local/sw.js', true);
+  const onlineAssetWithoutCache = await blockedCacheSw.dispatchFetch('https://example.local/assets/style.css?v=7', 'cors');
+  assert(onlineAssetWithoutCache.ok && (await onlineAssetWithoutCache.text()) === 'BODY:/assets/style.css', 'sw.js falls back cleanly to network fetch when Cache Storage is blocked');
+
+  console.log(`\n==================================================`);
+  console.log(`Test Summary: ${passed} passed, ${failed} failed`);
+  console.log(`==================================================`);
+  process.exit(failed > 0 ? 1 : 0);
+})().catch(err => {
+  console.error('Unhandled test runner error:', err);
+  process.exit(1);
+});

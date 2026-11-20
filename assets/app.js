@@ -500,6 +500,12 @@
         fb.className = 'mistake-feedback is-ok';
         fb.textContent = 'Chính xác! Đã nâng lên SRS Hộp ' + res.mistake.box + ' và đánh dấu Đã khắc phục.';
       }
+      each(card.querySelectorAll('input'), function (inp) { inp.disabled = true; });
+      var chkBtn = card.querySelector('[data-check-mistake]');
+      if (chkBtn) {
+        chkBtn.disabled = true;
+        chkBtn.textContent = 'Đã hoàn thành ôn tập';
+      }
     } else {
       card.classList.remove('is-resolved');
       if (badge) badge.textContent = 'Cần ôn · Sai ' + res.mistake.wrongCount + ' lần · Hộp 1';
@@ -511,7 +517,8 @@
     renderStats();
     var all = DB.getMistakes();
     var unres = all.filter(function (m) { return !m.resolved; }).length;
-    setText('mistake-count', 'Cần khắc phục: ' + unres + ' · Đã khắc phục: ' + (all.length - unres));
+    var shownCards = document.querySelectorAll('#mistake-list [data-mistake-card]').length;
+    setText('mistake-count', 'Hiện ' + shownCards + ' câu · Cần khắc phục: ' + unres + ' · Đã khắc phục: ' + (all.length - unres));
     scheduleSync();
   }
 

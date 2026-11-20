@@ -60,13 +60,23 @@ var ASSETS = [
 ];
 
 self.addEventListener('install', function (event) {
+  var scopeUrl = new URL('./', self.location.href);
   event.waitUntil(
     caches.open(CACHE)
       .then(function (cache) {
-        return Promise.all(ASSETS.map(function (url) {
-          return cache.add(url).catch(function () {});
+        return Promise.all(ASSETS.map(function (relUrl) {
+          var canonicalUrl = new URL(relUrl, scopeUrl).href;
+          return fetch(canonicalUrl)
+            .then(function (res) {
+              if (!res || !res.ok) return;
+              return cleanRedirectedResponse(res).then(function (cleanRes) {
+                return cache.put(new Request(canonicalUrl, { method: 'GET' }), cleanRes);
+              });
+            })
+            .catch(function () {});
         }));
       })
+      .catch(function () {})
       .then(function () { return self.skipWaiting(); })
   );
 });
@@ -80,27 +90,42 @@ self.addEventListener('activate', function (event) {
               .map(function (k) { return caches.delete(k); })
         );
       })
+      .catch(function () {})
       .then(function () { return self.clients.claim(); })
   );
 });
 
+function cleanRedirectedResponse(res) {
+  if (!res || !res.redirected) return Promise.resolve(res);
+  return res.blob().then(function (body) {
+    return new Response(body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers
+    });
+  });
+}
+
 function isHtmlNavigation(req, url) {
   if (req.mode === 'navigate') return true;
-  if (url.pathname === '/' || /\.html$/i.test(url.pathname)) return true;
+  if (url.pathname.slice(-1) === '/' || /\.html$/i.test(url.pathname)) return true;
   var accept = (req.headers && req.headers.get && req.headers.get('accept')) || '';
   return accept.indexOf('text/html') !== -1;
 }
 
-// lesson.html?day=1 ... ?day=180 shares one cached lesson.html document; "/" maps to index.html.
+// lesson.html?day=1 ... ?day=180 (and clean /lesson?day=N) share one cached lesson.html document;
+// "/" and "/subpath/" map to ".../index.html"; static assets strip ?v=... query params.
 function normalizeCacheKey(req, url, isHtml) {
+  var pathname = url.pathname;
   if (isHtml) {
-    var path = url.pathname === '/' ? '/index.html' : url.pathname;
-    return new Request(url.origin + path, { method: 'GET' });
+    if (pathname.slice(-1) === '/') {
+      pathname = pathname + 'index.html';
+    } else if (!/\.[a-z0-9]+$/i.test(pathname)) {
+      pathname = pathname + '.html';
+    }
+    return new Request(url.origin + pathname, { method: 'GET' });
   }
-  if (url.search) {
-    return new Request(url.origin + url.pathname, { method: 'GET' });
-  }
-  return req;
+  return new Request(url.origin + pathname, { method: 'GET' });
 }
 
 self.addEventListener('fetch', function (event) {
@@ -110,6 +135,7 @@ self.addEventListener('fetch', function (event) {
   if (url.origin !== self.location.origin) return;
   if (/\/sw\.js$/i.test(url.pathname)) return;
 
+  var scopeUrl = new URL('./', self.location.href);
   var isHtml = isHtmlNavigation(req, url);
   var key = normalizeCacheKey(req, url, isHtml);
 
@@ -120,15 +146,30 @@ self.addEventListener('fetch', function (event) {
         .then(function (res) {
           if (res && res.ok && res.type === 'basic') {
             var copy = res.clone();
-            caches.open(CACHE).then(function (c) { return c.put(key, copy); }).catch(function () {});
+            cleanRedirectedResponse(copy)
+              .then(function (cleanCopy) {
+                return caches.open(CACHE).then(function (c) { return c.put(key, cleanCopy); });
+              })
+              .catch(function () {});
+          }
+          if (res && res.redirected && req.mode === 'navigate') {
+            return cleanRedirectedResponse(res);
           }
           return res;
         })
         .catch(function () {
-          return caches.match(key, { ignoreSearch: true })
-            .then(function (hit) { return hit || caches.match(req, { ignoreSearch: true }); })
-            .then(function (hit) { return hit || caches.match('index.html'); })
-            .then(function (hit) { return hit || Response.error(); });
+          return caches.open(CACHE)
+            .then(function (cache) {
+              return cache.match(key, { ignoreSearch: true })
+                .then(function (hit) { return hit || cache.match(req, { ignoreSearch: true }); })
+                .then(function (hit) {
+                  if (hit) return hit;
+                  var fallbackPage = /\/lesson(?:\.html)?$/i.test(url.pathname) ? 'lesson.html' : 'index.html';
+                  return cache.match(new URL(fallbackPage, scopeUrl).href, { ignoreSearch: true });
+                });
+            })
+            .then(function (hit) { return hit || Response.error(); })
+            .catch(function () { return Response.error(); });
         })
     );
     return;
@@ -159,7 +200,8 @@ self.addEventListener('fetch', function (event) {
         });
       })
       .catch(function () {
-        return Response.error();
+        // Graceful online fallback if Cache Storage is blocked (e.g. Firefox Private Window)
+        return fetch(req).catch(function () { return Response.error(); });
       })
   );
 });
