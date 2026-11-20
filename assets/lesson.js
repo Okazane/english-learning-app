@@ -1,5 +1,6 @@
 /* English Learning App: 4-step study workbench and practice engine (lesson.html)
- * Step 1 Vocabulary, Step 2 Grammar, Step 3 Dialogue, Step 4 Practice (5 parts).
+ * Step 1 Vocabulary, Step 2 Grammar (strictly HTML-sanitized), Step 3 Dialogue,
+ * Step 4 Practice (5 parts + automatic Mistake Bank SRS recording in IndexedDB).
  */
 (function () {
   'use strict';
@@ -8,6 +9,7 @@
   var DAYS = CUR.days || [];
   var TOTAL_DAYS = DAYS.length || 180;
   var PASS_RATIO = 0.7;
+  var DB = window.EngDB;
 
   /* ---------- helpers ---------- */
   function $(id) { return document.getElementById(id); }
@@ -18,8 +20,10 @@
   }
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
   function stripHtml(s) { return String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/\*\*/g, ''); }
-  // **bold** (used by the data) becomes <b>; everything else is escaped
-  function mdInline(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'); }
+  // **bold** becomes <b> after full HTML escaping; sanitized as defense-in-depth
+  function mdInline(s) {
+    return DB.sanitizeCurriculumHtml(esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'));
+  }
   function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
   function setLabel(el, txt) {
     if (!el) return;
@@ -29,50 +33,7 @@
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
   function closest(el, sel) { return el && el.closest ? el.closest(sel) : null; }
   function icon(name) { return '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
-
-  /* ---------- storage ---------- */
-  var KEYS = {
-    streak: 'eng:streak', completed: 'eng:completed-days', scores: 'eng:day-scores',
-    mastered: 'eng:mastered-vocab', lastDay: 'eng:last-day', name: 'eng:student-name',
-    theme: 'eng:theme', syncUrl: 'eng:sync-url'
-  };
-  function load(key, fallback) {
-    try { var raw = localStorage.getItem(key); return raw == null ? fallback : JSON.parse(raw); }
-    catch (e) { return fallback; }
-  }
-  function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { } }
-  function loadStr(key, fb) { try { var v = localStorage.getItem(key); return v == null ? fb : v; } catch (e) { return fb; } }
-  function saveStr(key, v) { try { localStorage.setItem(key, v); } catch (e) { } }
-
-  function dateKey(d) {
-    d = d || new Date();
-    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-  }
-  function readStreak() {
-    var s = load(KEYS.streak, null);
-    if (typeof s === 'number') s = { count: s, last: null };
-    if (!s || typeof s !== 'object') s = { count: 0, last: null };
-    return s;
-  }
-  function currentStreak() {
-    var s = readStreak();
-    if (!s.last) return s.count || 0;
-    var y = new Date(); y.setDate(y.getDate() - 1);
-    return (s.last === dateKey() || s.last === dateKey(y)) ? (s.count || 0) : 0;
-  }
-  function bumpStreak() {
-    var s = readStreak();
-    var today = dateKey();
-    if (s.last === today) return;
-    var y = new Date(); y.setDate(y.getDate() - 1);
-    s.count = (s.last === dateKey(y)) ? (s.count || 0) + 1 : 1;
-    s.last = today;
-    save(KEYS.streak, s);
-  }
-  function getCompleted() { var c = load(KEYS.completed, []); return Array.isArray(c) ? c.map(Number) : []; }
-  function getScores() { var s = load(KEYS.scores, {}); return s && typeof s === 'object' ? s : {}; }
-  function getMastered() { var m = load(KEYS.mastered, []); return Array.isArray(m) ? m : []; }
-  function vocabKey(en) { return String(en).trim().toLowerCase(); }
+  function vocabKey(en) { return String(en || '').trim().toLowerCase(); }
 
   /* ---------- theme ---------- */
   function applyTheme(t) {
@@ -82,14 +43,12 @@
   }
   function initTheme() {
     var t = document.documentElement.getAttribute('data-theme');
-    if (t !== 'dark' && t !== 'light') {
-      t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
+    if (t !== 'dark' && t !== 'light') t = DB.getTheme();
     applyTheme(t);
     var btn = $('theme-toggle');
     if (btn) btn.addEventListener('click', function () {
       var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      saveStr(KEYS.theme, next);
+      DB.setTheme(next);
       applyTheme(next);
     });
   }
@@ -112,161 +71,57 @@
     try {
       if (window.speechSynthesis.addEventListener) window.speechSynthesis.addEventListener('voiceschanged', function () { enVoice = pickVoice(); });
       else window.speechSynthesis.onvoiceschanged = function () { enVoice = pickVoice(); };
-    } catch (e) { }
+    } catch (e) {}
   }
   function makeUtterance(text, pitch) {
     var u = new SpeechSynthesisUtterance(String(text));
     u.lang = 'en-US';
     u.rate = 0.9;
-    if (enVoice) { try { u.voice = enVoice; } catch (e) { } }   // no voices installed: the browser default is used
+    if (enVoice) { try { u.voice = enVoice; } catch (e) {} }
     if (pitch) u.pitch = pitch;
     return u;
   }
-  // cancel() directly followed by speak() is dropped by some browsers, and rapid clicks can queue
-  // a pile of utterances, so only the latest request is spoken, after a short delay.
   function safeSpeak(u, delay) {
     if (!HAS_TTS || !u) return;
     clearTimeout(speakTimer);
-    try { window.speechSynthesis.cancel(); } catch (e) { }
+    try { window.speechSynthesis.cancel(); } catch (e) {}
     speakTimer = setTimeout(function () {
       try {
         if (window.speechSynthesis.paused && window.speechSynthesis.resume) window.speechSynthesis.resume();
         window.speechSynthesis.speak(u);
-      } catch (e) { }
+      } catch (e) {}
     }, delay == null ? 60 : delay);
   }
   function speak(text) {
     if (!HAS_TTS || !text) return;
     stopDialogue();
-    try { safeSpeak(makeUtterance(stripHtml(text))); } catch (e) { }
+    try { safeSpeak(makeUtterance(stripHtml(text))); } catch (e) {}
   }
 
-  /* ---------- sync (Google Sheets) ---------- */
-  function syncUrl() {
-    // Only the URL the learner saved on this device counts. An empty value means "keep progress local only".
-    return String(loadStr(KEYS.syncUrl, '') || '').trim();
-  }
-  function syncNow() {
-    var url = syncUrl();
-    if (!url) return;
-    var payload = {
-      source: 'english-learning-app',
-      name: loadStr(KEYS.name, ''),
-      streak: currentStreak(),
-      completedDays: getCompleted(),
-      dayScores: getScores(),
-      masteredVocab: getMastered(),
-      lastDay: parseInt(loadStr(KEYS.lastDay, '0'), 10) || 0,
-      totalDays: TOTAL_DAYS,
-      updatedAt: new Date().toISOString()
-    };
-    try { fetch(url, { method: 'POST', body: JSON.stringify(payload), mode: 'no-cors' }).catch(function () { }); } catch (e) { }
-  }
+  /* ---------- sync (optional Google Sheets) ---------- */
   var syncT = null;
-  function syncSoon() { clearTimeout(syncT); syncT = setTimeout(syncNow, 1500); }
+  function syncSoon() {
+    if (!DB.getSyncUrl()) return;
+    clearTimeout(syncT);
+    syncT = setTimeout(function () { DB.syncNow(TOTAL_DAYS); }, 1500);
+  }
 
-  /* ---------- answer normalisation (contraction aware) ---------- */
-  var IRREGULAR = [
-    [/\bwon['’]t\b/g, 'will not'],
-    [/\bcan['’]t\b/g, 'can not'],
-    [/\bcannot\b/g, 'can not'],
-    [/\bshan['’]t\b/g, 'shall not'],
-    [/\bain['’]t\b/g, 'is not'],
-    [/\blet['’]s\b/g, 'let us']
-  ];
-  // Past participles that follow "'s" (= has) / "'d" (= had), e.g. "he's gone", "she's never seen".
-  var V3 = /^(been|got|gotten|gone|done|seen|taken|given|eaten|made|known|written|spoken|broken|chosen|driven|begun|come|become|run|met|heard|read|said|told|found|lost|left|lived|bought|brought|thought|taught|caught|built|sent|spent|paid|won|had|put|set|let|cut|hit|worn|drunk|sung|swum|flown|grown|shown|thrown|drawn|ridden|forgotten|fallen|hidden|stolen|woken|sold|kept|felt|held|stood|slept|sat|lent|meant|led|fed|dug)$/;
-  var HAS_ADV = /^(never|already|just|ever|always|recently|lately|yet|still|not|really|finally)$/;
-  function nextWord(str, from) {
-    var m = /^\s*([a-z]+)/.exec(str.slice(from));
-    return m ? m[1] : '';
-  }
-  function looksPerfect(w) {
-    return V3.test(w) || HAS_ADV.test(w) || /ed$/.test(w);
-  }
-  // mode 0: guess is/has and would/had from context; 1: always is / would; 2: always has / had.
-  // "he's tired" can be read both ways, so textMatches() compares all three readings.
-  function normalizeMode(s, mode) {
-    var t = String(s == null ? '' : s).replace(/\*\*/g, '').replace(/<[^>]*>/g, ' ');
-    t = t.toLowerCase().replace(/[\u2018\u2019\u02bc`\u00b4]/g, "'");
-    IRREGULAR.forEach(function (r) { t = t.replace(r[0], r[1]); });
-    t = t.replace(/\b([a-z]+)n't\b/g, '$1 not');            // don't, doesn't, didn't, isn't, aren't, wasn't, mustn't ...
-    t = t.replace(/\bi'm\b/g, 'i am');
-    t = t.replace(/\b([a-z]+)'re\b/g, '$1 are');            // you're, we're, they're
-    t = t.replace(/\b([a-z]+)'ve\b/g, '$1 have');           // I've, we've, they've
-    t = t.replace(/\b([a-z]+)'ll\b/g, '$1 will');           // I'll, she'll
-    t = t.replace(/\b(he|she|it|that|there|here|what|who|where|how|when|why)'s\b/g, function (m, w, off, str) {
-      var has = mode === 2 || (mode === 0 && looksPerfect(nextWord(str, off + m.length)));
-      return w + (has ? ' has' : ' is');                    // he's been = he has been, he's happy = he is happy
-    });
-    t = t.replace(/\b([a-z]+)'d\b/g, function (m, w, off, str) {
-      var nx = nextWord(str, off + m.length);
-      var had = mode === 2 || (mode === 0 && (nx === 'better' || looksPerfect(nx)));
-      return w + (had ? ' had' : ' would');                 // I'd better = I had better, I'd like = I would like
-    });
-    t = t.replace(/[^a-z0-9'\s\-\u00c0-\u1ef9]/g, ' ');     // punctuation becomes a space (possessive apostrophes stay)
-    t = t.replace(/(^|\s)'+|'+(\s|$)/g, ' ');               // stray quote marks
-    return t.replace(/\s+/g, ' ').trim();
-  }
-  function normalizeAnswer(s) { return normalizeMode(s, 0); }
-  function normalizeVariants(s) {
-    var out = [];
-    [0, 1, 2].forEach(function (m) { var v = normalizeMode(s, m); if (out.indexOf(v) === -1) out.push(v); });
-    return out;
-  }  function splitAlternatives(a) {
-    if (a == null) return [];
-    if (Array.isArray(a)) return a.reduce(function (acc, x) { return acc.concat(splitAlternatives(x)); }, []);
-    return String(a).split(/\s+\|\s+|\s+\/\s+/).filter(function (x) { return x.trim(); });
-  }
-  function answerList(q) {
-    var out = splitAlternatives(q.answer);
-    ['answers', 'alt', 'alternatives', 'acceptable'].forEach(function (k) {
-      if (q[k] != null) out = out.concat(splitAlternatives(q[k]));
-    });
-    return out;
-  }
+  /* ---------- answer helpers (delegated to shared EngDB) ---------- */
+  var normalizeAnswer = DB.normalizeAnswer;
+  var textMatches = DB.textMatches;
+  var displayAnswer = DB.displayAnswer;
+  var acceptedAnswers = DB.acceptedAnswers;
+
   var BLANK_G = /_{2,}/g;
+  var BLANK_RE = /_{2,}/;
   function countBlanks(s) { var m = String(s == null ? '' : s).match(BLANK_G); return m ? m.length : 0; }
-  // "___ you ___ (look)": the learner may type only the verb ("are looking") or the whole phrase
-  // including the words between the blanks ("are you looking"), so both are accepted.
-  function middleWords(q) {
-    var s = String(promptOf(q));
-    var parts = s.split(BLANK_G);
-    if (parts.length !== 3) return '';                     // exactly two blanks
-    var mid = parts[1].replace(/\s+/g, ' ').trim();
-    if (!/^[A-Za-z' ]{1,40}$/.test(mid) || mid.split(' ').length > 3) return '';
-    return mid;
-  }
-  function withMiddle(ans, mid) {
-    var w = String(ans).trim().split(/\s+/);
-    if (w.length < 2) return null;
-    return [w[0], mid].concat(w.slice(1)).join(' ');
-  }
-  function acceptedAnswers(q) {
-    var list = answerList(q);
-    var mid = middleWords(q);
-    if (mid) list.slice().forEach(function (a) { var f = withMiddle(a, mid); if (f) list.push(f); });
-    return list;
-  }
-  function textMatches(user, q) {
-    var uv = normalizeVariants(user);
-    if (!uv[0]) return false;
-    return acceptedAnswers(q).some(function (a) {
-      var av = normalizeVariants(a);
-      return av.some(function (x) { return uv.indexOf(x) !== -1; });
-    });
-  }
-  function displayAnswer(q) {
-    var l = splitAlternatives(q.answer);
-    return l.length ? l[0].replace(/\*\*/g, '') : '';
-  }
   function promptOf(q) { return q.sentence || q.q || q.question || q.prompt || q.text || ''; }
 
   /* ---------- state ---------- */
   var D = null;
   var EX = { mc: [], fill: [], build: [], trans: [], review: [] };
   var buildState = [];
-  var locked = {};            // 'mc-0' is true once that question has been graded
+  var locked = {};
   var submitted = false;
   var hasDialogue = false;
 
@@ -290,17 +145,17 @@
     renderScoreBadge();
   }
   function renderScoreBadge() {
-    var sc = getScores()[D.day];
+    if (!D) return;
+    var sc = DB.getDayScoresMap()[D.day];
     var txt = 'Chưa làm bài';
-    if (sc) txt = 'Cao nhất ' + (sc.score != null ? sc.score : sc.correct) + '/' + sc.total;
-    var streak = currentStreak();
+    if (sc) txt = 'Cao nhất ' + sc.score + '/' + sc.total;
+    var streak = DB.getStreak();
     if (streak > 0) txt += ', chuỗi ' + streak + ' ngày';
     setText('lesson-score-badge', txt);
   }
 
   /* ---------- tabs ---------- */
   var TAB_ORDER = ['vocab', 'grammar', 'dialogue', 'practice'];
-  var TAB_LABEL = { vocab: 'Từ vựng', grammar: 'Ngữ pháp', dialogue: 'Hội thoại', practice: 'Bài tập' };
 
   function availableTabs() {
     return TAB_ORDER.filter(function (t) { return t !== 'dialogue' || hasDialogue; });
@@ -324,7 +179,6 @@
   function initTabs() {
     var tabs = $('lesson-tabs');
     if (!hasDialogue) {
-      // Milestone exam days have no dialogue: hide step 3 and skip it in the step buttons.
       var dlgBtn = tabs && tabs.querySelector('[data-tab="dialogue"]');
       if (dlgBtn) { dlgBtn.hidden = true; dlgBtn.disabled = true; dlgBtn.setAttribute('aria-hidden', 'true'); }
       var empty = $('dialogue-empty'); if (empty) empty.hidden = false;
@@ -364,19 +218,17 @@
   var deckIndex = 0;
 
   function updateMasteredCounter() {
+    if (!D) return;
     var vocab = D.vocab || [];
-    var m = getMastered();
-    var n = vocab.filter(function (v) { return m.indexOf(vocabKey(v.en)) !== -1; }).length;
+    var n = vocab.filter(function (v) { return DB.isVocabMastered(v.en); }).length;
     setText('vocab-mastered-count', n + '/' + vocab.length);
   }
-  function isMastered(en) { return getMastered().indexOf(vocabKey(en)) !== -1; }
+  function isMastered(en) { return DB.isVocabMastered(en); }
   function toggleMastered(en) {
-    var list = getMastered(), k = vocabKey(en), i = list.indexOf(k);
-    if (i === -1) list.push(k); else list.splice(i, 1);
-    save(KEYS.mastered, list);
+    var on = DB.toggleVocabMastered(en, { day: D.day, cefr: D.cefr });
     updateMasteredCounter();
     syncSoon();
-    return i === -1;
+    return on;
   }
   function masterBtn(v, cls) {
     var on = isMastered(v.en);
@@ -405,7 +257,7 @@
 
   function renderVocabGrid() {
     var grid = $('vocab-grid');
-    if (!grid) return;
+    if (!grid || !D) return;
     grid.innerHTML = (D.vocab || []).map(function (v) {
       var on = isMastered(v.en);
       return '<article class="vcard vcard-open' + (on ? ' is-mastered' : '') + '" data-en="' + esc(v.en) + '">' +
@@ -435,7 +287,7 @@
 
   function renderDeck(keepFlip) {
     var deck = $('vocab-deck');
-    if (!deck) return;
+    if (!deck || !D) return;
     var vocab = D.vocab || [];
     if (!vocab.length) { deck.innerHTML = ''; return; }
     deckIndex = Math.max(0, Math.min(vocab.length - 1, deckIndex));
@@ -491,7 +343,6 @@
       if (mb) {
         var en = mb.getAttribute('data-master');
         var on = toggleMastered(en);
-        // keep the grid card and the deck card in step with each other
         each(tab.querySelectorAll('[data-master]'), function (b) {
           if (b.getAttribute('data-master') === en) {
             b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -524,7 +375,6 @@
       if (c && ev.target === c) { ev.preventDefault(); flip(c); }
     });
 
-    // Deck shortcuts: Left = previous card, Right = next card, Space = flip.
     document.addEventListener('keydown', function (ev) {
       if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return;
       var k = ev.key;
@@ -534,10 +384,9 @@
       var t = ev.target;
       var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
-      if (closest(t, '#lesson-tabs')) return;            // the step bar has its own arrow-key handling
+      if (closest(t, '#lesson-tabs')) return;
       var vocab = D.vocab || [];
       if (k === ' ' || k === 'Spacebar') {
-        // buttons and the focused card already react to Space themselves
         if (tag === 'button' || tag === 'a' || closest(t, '.vcard')) return;
         ev.preventDefault();
         flip(deck.querySelector('.vcard-deck'));
@@ -553,17 +402,20 @@
     });
   }
 
-  /* ---------- Step 2: grammar ---------- */
+  /* ---------- Step 2: grammar (strictly sanitized via sanitizeCurriculumHtml) ---------- */
   function renderGrammar() {
     var g = D.grammar || {};
     var pt = $('grammar-point'); if (pt) pt.textContent = stripHtml(g.point || 'Điểm ngữ pháp');
-    var ex = $('grammar-explanation'); if (ex) ex.innerHTML = g.explanation || '';
+    var ex = $('grammar-explanation');
+    if (ex) {
+      ex.innerHTML = DB.sanitizeCurriculumHtml(g.explanation || '');
+    }
     var exs = $('grammar-examples');
     if (exs) {
       exs.innerHTML = (g.examples || []).map(function (e) {
         var en = typeof e === 'string' ? e : (e.en || '');
         var vi = typeof e === 'object' && e.vi ? '<span class="ex-vi">' + esc(e.vi) + '</span>' : '';
-        var html = en.indexOf('<') !== -1 ? en : mdInline(en);
+        var html = en.indexOf('<') !== -1 ? DB.sanitizeCurriculumHtml(en) : mdInline(en);
         return '<li class="ex-item">' + speakBtn(stripHtml(en), 'Nghe câu ví dụ') +
           '<span class="ex-text"><span>' + html + '</span>' + vi + '</span></li>';
       }).join('');
@@ -612,7 +464,7 @@
     if (dlgPlaying) {
       dlgPlaying = false;
       clearTimeout(speakTimer);
-      if (HAS_TTS) try { window.speechSynthesis.cancel(); } catch (e) { }
+      if (HAS_TTS) try { window.speechSynthesis.cancel(); } catch (e) {}
       highlightLine(-1);
       setPlayLabel();
     }
@@ -627,7 +479,7 @@
     dlgPlaying = true;
     setPlayLabel();
     clearTimeout(speakTimer);
-    try { window.speechSynthesis.cancel(); } catch (e) { }
+    try { window.speechSynthesis.cancel(); } catch (e) {}
     var i = 0;
     (function next() {
       if (token !== dlgToken) return;
@@ -672,7 +524,7 @@
           u.onend = function () { highlightLine(-1); };
           u.onerror = function () { highlightLine(-1); };
           safeSpeak(u);
-        } catch (e) { }
+        } catch (e) {}
       });
     }
     var play = $('dialogue-play-all');
@@ -706,10 +558,6 @@
   function qid(type, i) { return type + '-' + i; }
   function qEl(type, i) { return $('q-' + type + '-' + i); }
 
-  var BLANK_RE = /_{2,}/;
-  // Put an input where each "___" is; fall back to appending one input after the sentence.
-  // makeInput is either a function (partIndex, totalParts) => html, or a ready-made html string
-  // (only sensible for a single blank).
   function sentenceWithInput(sentence, makeInput) {
     var s = String(sentence);
     var segs = s.split(BLANK_G);
@@ -846,8 +694,6 @@
     var inps = el.querySelectorAll('input[type=text]');
     if (!inps.length) return false;
     if (inps.length === 1) return !!inps[0].value.trim();
-    // several blanks: answered when every box has text, or when the first box already holds a
-    // multi-word answer (e.g. "are you looking" typed into box 1)
     var all = true;
     each(inps, function (x) { if (!x.value.trim()) all = false; });
     return all || inps[0].value.trim().split(/\s+/).length > 1;
@@ -889,7 +735,6 @@
       expected = displayAnswer(q);
     } else {
       var inputs = Array.prototype.slice.call(el.querySelectorAll('input[type=text]'));
-      // "are" + "looking" and "are you looking" in box 1 both grade as the same answer
       given = inputs.map(function (x) { return x.value.trim(); }).filter(Boolean).join(' ');
       ok = textMatches(given, q);
       expected = displayAnswer(q);
@@ -897,10 +742,20 @@
     return { ok: ok, expected: String(expected), given: String(given), selected: selected, correctIdx: correctIdx };
   }
 
+  function buildMistakePrompt(type, i, q) {
+    if (type === 'build') {
+      var st = buildState[i];
+      var wordsText = st ? st.words.map(function (o) { return o.w; }).join(' / ') : (q.words || []).join(' / ');
+      var lead = q.vi || q.translation || q.hint || 'Sắp xếp các từ sau thành câu hoàn chỉnh';
+      return lead + ' [' + wordsText + ']';
+    }
+    return promptOf(q);
+  }
+
   function lockQuestion(type, i, on) {
     var el = qEl(type, i);
     if (on) locked[qid(type, i)] = true; else delete locked[qid(type, i)];
-    each(el.querySelectorAll('input'), function (inp) { inp.disabled = !!on; });   // every box of a multi-blank question
+    each(el.querySelectorAll('input'), function (inp) { inp.disabled = !!on; });
     if (type === 'build') renderBuildQuestion(i);
   }
 
@@ -938,10 +793,27 @@
     lastWrong = [];
     TYPES.forEach(function (t) {
       EX[t.key].forEach(function (q, i) {
-        // retryWrong() unlocks only wrong questions, so a locked one is a correct answer kept from an earlier round
         if (locked[qid(t.key, i)]) { correct++; return; }
         var res = gradeOne(t.key, i);
-        if (res.ok) correct++; else lastWrong.push({ type: t.key, i: i });
+        var mId = DB.mistakeId(D.day, t.key, i);
+        if (res.ok) {
+          correct++;
+          DB.promoteMistakeFromLesson(mId);
+        } else {
+          lastWrong.push({ type: t.key, i: i });
+          var allAccepted = acceptedAnswers(q);
+          DB.recordMistake({
+            id: mId,
+            day: D.day,
+            cefr: D.cefr,
+            part: t.key,
+            prompt: buildMistakePrompt(t.key, i, q),
+            userAnswer: res.given,
+            answer: allAccepted.length ? allAccepted.join(' | ') : res.expected,
+            hint: q.hint || q.note || '',
+            options: t.key === 'mc' ? (q.options || q.choices) : undefined
+          });
+        }
         showFeedback(t.key, i, res);
         lockQuestion(t.key, i, true);
       });
@@ -949,17 +821,19 @@
     submitted = true;
     var pct = Math.round(correct / total * 100);
     var passed = correct / total >= PASS_RATIO;
-    recordScore(correct, total, passed);
+    DB.recordDayScore(D.day, correct, total, passed);
+    DB.syncNow(TOTAL_DAYS);
 
     var out = $('eng-result');
     if (out) {
       out.classList.toggle('is-pass', passed);
       out.classList.toggle('is-fail', !passed);
-      var best = getScores()[D.day];
+      var best = DB.getDayScoresMap()[D.day];
       out.innerHTML = '<strong class="result-score">' + correct + '/' + total + '</strong> <span class="result-pct">(' + pct + '%)</span>. ' +
         (passed
           ? 'Đạt. Day ' + pad2(D.day) + ' đã được đánh dấu hoàn thành.'
           : 'Cần ít nhất ' + Math.ceil(total * PASS_RATIO) + '/' + total + ' để hoàn thành bài. Hãy sửa các câu sai và nộp lại.') +
+        (lastWrong.length ? ' Đã lưu ' + lastWrong.length + ' câu sai vào Sổ tay SRS.' : '') +
         (best ? ' Điểm cao nhất: ' + best.score + '/' + best.total + '.' : '');
     }
     var submit = $('eng-submit'); if (submit) submit.disabled = true;
@@ -971,22 +845,6 @@
     renderScoreBadge();
     updateProgress();
     if (out && out.scrollIntoView) out.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-
-  function recordScore(correct, total, passed) {
-    var scores = getScores();
-    var prev = scores[D.day];
-    var prevRatio = prev && prev.total ? (prev.score != null ? prev.score : prev.correct) / prev.total : -1;
-    if (correct / total > prevRatio) {
-      scores[D.day] = { score: correct, total: total, pct: Math.round(correct / total * 100), at: new Date().toISOString() };
-      save(KEYS.scores, scores);
-    }
-    if (passed) {
-      var done = getCompleted();
-      if (done.indexOf(D.day) === -1) { done.push(D.day); done.sort(function (a, b) { return a - b; }); save(KEYS.completed, done); }
-      bumpStreak();
-    }
-    syncNow();
   }
 
   function retryWrong() {
@@ -1029,11 +887,8 @@
     var tab = $('tab-practice');
     if (tab) {
       tab.addEventListener('input', updateProgress);
-      tab.addEventListener('change', function (ev) {
-        updateProgress();
-      });
+      tab.addEventListener('change', function () { updateProgress(); });
       tab.addEventListener('keydown', function (ev) {
-        // Enter in a text box jumps to the next open text box
         if (ev.key !== 'Enter' || !ev.target || ev.target.type !== 'text') return;
         ev.preventDefault();
         var inputs = Array.prototype.filter.call(tab.querySelectorAll('input[type=text]'), function (x) { return !x.disabled; });
@@ -1053,7 +908,7 @@
         else {
           var id = parseInt(rem.getAttribute('data-build-remove'), 10);
           var pos = st.chosen.indexOf(id);
-          if (pos !== -1) st.chosen.splice(pos, 1);   // remove exactly that word, the others keep their order
+          if (pos !== -1) st.chosen.splice(pos, 1);
         }
         renderBuildQuestion(i);
         updateProgress();
@@ -1099,7 +954,7 @@
     var day = parseDay();
     D = DAYS.filter(function (d) { return d.day === day; })[0] || DAYS[day - 1];
     if (!D) { setText('lesson-title', 'Không tìm thấy dữ liệu bài học.'); return; }
-    saveStr(KEYS.lastDay, String(D.day));
+    DB.setLastDay(D.day);
     hasDialogue = !!(D.dialogue && D.dialogue.lines && D.dialogue.lines.length);
 
     renderHeader();
@@ -1110,21 +965,35 @@
     initPractice();
     renderNav();
 
+    DB.ready.then(function () {
+      DB.setLastDay(D.day);
+      applyTheme(DB.getTheme());
+      renderScoreBadge();
+      renderVocabGrid();
+      updateMasteredCounter();
+      var deck = $('vocab-deck');
+      if (deck && !deck.hidden) renderDeck(false);
+    });
+
     window.addEventListener('pagehide', stopDialogue);
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'hidden') { stopDialogue(); syncNow(); }
+      if (document.visibilityState === 'hidden') {
+        stopDialogue();
+        DB.syncOnHidden(TOTAL_DAYS);
+      }
     });
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-      navigator.serviceWorker.register('sw.js').then(function (r) { if (r && r.update) r.update(); }).catch(function () { });
-      if (navigator.serviceWorker.getRegistrations) {
-        navigator.serviceWorker.getRegistrations().then(function (regs) {
-          regs.forEach(function (r) { if (r && r.update) r.update(); });
-        }).catch(function () { });
-      }
+      navigator.serviceWorker.register('sw.js').then(function (r) { if (r && r.update) r.update(); }).catch(function () {});
     }
   }
 
-  window.EngLesson = { normalizeAnswer: normalizeAnswer, textMatches: textMatches, sentenceWithInput: sentenceWithInput, countBlanks: countBlanks };
+  window.EngLesson = {
+    normalizeAnswer: normalizeAnswer,
+    textMatches: textMatches,
+    sentenceWithInput: sentenceWithInput,
+    countBlanks: countBlanks,
+    sanitizeCurriculumHtml: DB.sanitizeCurriculumHtml
+  };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

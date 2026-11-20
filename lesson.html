@@ -4,24 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bài học | English Learning App</title>
-<meta name="description" content="Bài học tiếng Anh hàng ngày theo phương pháp 4 bước: Từ vựng, Ngữ pháp trọng tâm, Hội thoại ngữ cảnh và Bài tập thực hành.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%278%27 fill=%27%23D92D20%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27system-ui,-apple-system,sans-serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FFFFFF%27%3EE%3C/text%3E%3C/svg%3E">
+<meta name="description" content="Bài học tiếng Anh hàng ngày theo phương pháp 4 bước: Từ vựng, Ngữ pháp trọng tâm, Hội thoại ngữ cảnh và Bài tập thực hành lưu Offline.">
+<meta name="theme-color" content="#C81E1E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%278%27 fill=%27%23C81E1E%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27system-ui,-apple-system,sans-serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FFFFFF%27%3EE%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:opsz,wght@14..32,400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css?v=6">
-<script>
-(function () {
-  try {
-    var t = (localStorage.getItem('eng:theme') || '').replace(/"/g, '');
-    if (t !== 'dark' && t !== 'light') {
-      t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    document.documentElement.setAttribute('data-theme', t);
-  } catch (e) {}
-})();
-</script>
+<link rel="stylesheet" href="assets/fonts.css">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/theme-init.js"></script>
 </head>
 <body class="page-lesson">
 
@@ -209,7 +199,9 @@
   <nav class="lesson-nav" id="lesson-nav" aria-label="Chuyển ngày học"></nav>
 </main>
 
-<script src="data/curriculum.js?v=6"></script>
-<script src="assets/lesson.js?v=6"></script>
+<script src="data/curriculum.js"></script>
+<script src="assets/vendor/dexie.min.js"></script>
+<script src="assets/db.js"></script>
+<script src="assets/lesson.js"></script>
 </body>
 </html>
