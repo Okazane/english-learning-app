@@ -801,25 +801,25 @@
     var mediaBack = VISUAL ? VISUAL.renderCardMedia(v, { compact: true }) : '';
 
     deck.innerHTML =
-      '<div class="deck-count" aria-live="polite">Thẻ ' + (deckIndex + 1) + ' / ' + VOCAB_ITEMS.length + ' · Flashcard &amp; Truy hồi SRS</div>' +
-      '<article class="vcard vcard-deck' + (DB.isVocabMastered(v.en) ? ' is-mastered' : '') + '">' +
-        '<div class="srs-card-front">' +
-          mediaFront +
-          (visualClueOn ? '<p class="srs-vi">' + esc(v.vi || '') + '</p>' : '<p class="srs-word">' + esc(v.en) + '</p>') +
-          (v.pos ? '<span class="vcard-pos">' + esc(v.pos) + '</span>' : '') +
-          '<button type="button" class="btn btn-ghost btn-sm" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-          (!deckFlipped && isSingle ? (
-            '<div class="srs-recall-row">' +
-              '<input type="text" class="input" id="deck-recall-input" placeholder="Gõ lại từ tiếng Anh để truy hồi..." autocomplete="off" spellcheck="false">' +
-              '<button type="button" class="btn btn-soft btn-sm" data-deck="check-recall">Kiểm tra</button>' +
-            '</div>'
-          ) : '') +
-          (deckRecallFb ? '<p class="srs-recall-fb ' + (deckRecallFb.ok ? 'is-ok' : 'is-bad') + '">' + esc(deckRecallFb.text) + '</p>' : '') +
-          (!deckFlipped ? '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật xem đầy đủ &amp; Chấm SRS</span></button>' : '') +
-        '</div>' +
-        (deckFlipped ? (
-          '<div class="srs-card-back">' +
+      '<div class="deck-count" aria-live="polite">Thẻ ' + (deckIndex + 1) + ' / ' + VOCAB_ITEMS.length + ' · Flashcard 3D &amp; Truy hồi SRS</div>' +
+      '<div class="flashcard-scene">' +
+        '<article class="flashcard-3d' + (deckFlipped ? ' is-flipped' : '') + (DB.isVocabMastered(v.en) ? ' is-mastered' : '') + '">' +
+          '<div class="flashcard-face flashcard-face--front">' +
+            mediaFront +
+            (visualClueOn ? '<p class="srs-vi">' + esc(v.vi || '') + '</p>' : '<p class="srs-word">' + esc(v.en) + '</p>') +
+            (v.pos ? '<span class="vcard-pos">' + esc(v.pos) + '</span>' : '') +
+            '<button type="button" class="btn btn-ghost btn-sm" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+            (isSingle ? (
+              '<div class="srs-recall-row">' +
+                '<input type="text" class="input" id="deck-recall-input" placeholder="Gõ lại từ tiếng Anh để truy hồi..." autocomplete="off" spellcheck="false">' +
+                '<button type="button" class="btn btn-soft btn-sm" data-deck="check-recall">Kiểm tra</button>' +
+              '</div>'
+            ) : '') +
+            '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật xem đáp án &amp; Chấm SRS</span></button>' +
+          '</div>' +
+          '<div class="flashcard-face flashcard-face--back">' +
             (!visualClueOn ? mediaBack : '') +
+            (deckRecallFb ? '<p class="srs-recall-fb ' + (deckRecallFb.ok ? 'is-ok' : 'is-bad') + '">' + esc(deckRecallFb.text) + '</p>' : '') +
             '<p class="srs-word">' + esc(v.en) + '</p>' +
             (v.ipa ? '<span class="vcard-ipa">' + esc(v.ipa) + '</span>' : '') +
             '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
@@ -830,9 +830,9 @@
               '<button type="button" class="srs-rate-btn rate-good" data-deck-rate="3"><span>Tốt</span><span class="srs-rate-sub">+1 hộp</span></button>' +
               '<button type="button" class="srs-rate-btn rate-easy" data-deck-rate="4"><span>Dễ</span><span class="srs-rate-sub">+2 hộp</span></button>' +
             '</div>' +
-          '</div>'
-        ) : '') +
-      '</article>' +
+          '</div>' +
+        '</article>' +
+      '</div>' +
       '<div class="deck-controls">' +
         '<button type="button" class="btn btn-ghost btn-sm" data-deck="prev"' + (deckIndex === 0 ? ' disabled' : '') + '>' + icon('arrow-left', 'icon-sm') + '<span>Thẻ trước</span></button>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ</span></button>' +
@@ -943,7 +943,12 @@
           var act = dk.getAttribute('data-deck');
           if (act === 'prev') { deckIndex--; deckFlipped = false; deckRecallFb = null; renderVocabDeck(); }
           else if (act === 'next') { deckIndex++; deckFlipped = false; deckRecallFb = null; renderVocabDeck(); }
-          else if (act === 'flip') { deckFlipped = !deckFlipped; renderVocabDeck(); }
+          else if (act === 'flip') {
+            deckFlipped = !deckFlipped;
+            var card3d = tab.querySelector('.flashcard-3d');
+            if (card3d) card3d.classList.toggle('is-flipped', deckFlipped);
+            else renderVocabDeck();
+          }
           else if (act === 'check-recall') {
             var inp = $('deck-recall-input');
             var v = VOCAB_ITEMS[deckIndex];
@@ -1767,7 +1772,7 @@
           if (flg) cls += ' is-flagged';
           else if (ans) cls += ' is-answered';
         }
-        btns.push('<button type="button" class="' + cls + '" data-jump-q="q-' + t.key + '-' + i + '" aria-label="Câu ' + gNum + (flg ? ', đã gắn cờ' : '') + '">' + gNum + (flg ? '🚩' : '') + '</button>');
+        btns.push('<button type="button" class="' + cls + '" data-jump-q="q-' + t.key + '-' + i + '" aria-label="Câu ' + gNum + (flg ? ', đã gắn cờ' : '') + '">' + gNum + (flg ? '*' : '') + '</button>');
       });
     });
     grid.innerHTML = btns.join('');

@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>English Learning App — Lộ trình 180 ngày từ A1 đến B2</title>
 <meta name="description" content="Hệ thống tự học tiếng Anh Offline-First 180 ngày từ A1 đến B2: 1.142 từ vựng lõi có hình ảnh minh họa, 72 chủ điểm ngữ pháp, hội thoại thực tế, bài tập dẫn dắt và ôn tập SRS thông minh.">
-<meta name="theme-color" content="#2563EB">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%232563EB%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27system-ui,-apple-system,sans-serif%27 font-size=%2736%27 font-weight=%27700%27 fill=%27%23FFFFFF%27%3EE%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#1E40AF">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%231E40AF%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FFFEFB%27%3EE%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
 <link rel="stylesheet" href="assets/fonts.css">
@@ -49,7 +49,7 @@
 <div class="banner-stack">
   <div class="sys-banner" id="pwa-update-banner" role="status" aria-live="polite" hidden>
     <div class="sys-banner-inner">
-      <p class="sys-banner-msg">Đã tải sẵn phiên bản mới của English Learning App (dữ liệu &amp; giao diện mới).</p>
+      <p class="sys-banner-msg">Có phiên bản mới của ứng dụng sẵn sàng.</p>
       <div class="sys-banner-actions">
         <button class="btn btn-primary btn-sm" id="pwa-update-btn" type="button">Cập nhật &amp; tải lại</button>
         <button class="btn btn-ghost btn-sm" id="pwa-update-dismiss" type="button">Để sau</button>
@@ -69,7 +69,7 @@
 
   <div class="sys-banner sys-banner-warn" id="backup-reminder-banner" role="status" aria-live="polite" hidden>
     <div class="sys-banner-inner">
-      <p class="sys-banner-msg">Nhắc sao lưu 7 ngày: Hãy tải bản sao lưu <code>.json</code> để bảo vệ tiến độ học (đặc biệt trên Safari chưa cài PWA).</p>
+      <p class="sys-banner-msg">Nhắc sao lưu 7 ngày: Tải tệp <code>.json</code> để giữ an toàn tiến độ học tập.</p>
       <div class="sys-banner-actions">
         <button class="btn btn-primary btn-sm" id="reminder-export-btn" type="button">Sao lưu ngay</button>
         <button class="btn btn-ghost btn-sm" id="reminder-dismiss-btn" type="button">Nhắc lại sau</button>
@@ -87,12 +87,12 @@
   </div>
 </div>
 
-<!-- Top Navigation Bar -->
+<!-- Editorial Masthead Topbar -->
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="#/today" aria-label="English Learning App, về Hôm nay">
       <span class="brand-name">English Learning App</span>
-      <span class="brand-sub">180 ngày A1 → B2 · Offline PWA</span>
+      <span class="brand-sub">180 Ngày · A1 → B2 · Offline</span>
     </a>
 
     <nav class="desk-nav" id="desk-nav" aria-label="Điều hướng chính">
@@ -116,7 +116,7 @@
     </nav>
 
     <div class="toolbar">
-      <a class="streak-chip" href="#/profile" title="Chuỗi ngày học &amp; Khiên bảo vệ" aria-label="Chuỗi ngày học">
+      <a class="streak-chip" href="#/profile" title="Chuỗi ngày học" aria-label="Chuỗi ngày học">
         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flame"/></svg>
         <span id="topbar-streak-count">0</span>
       </a>
@@ -137,32 +137,74 @@
   <section class="view-panel" id="view-today" aria-labelledby="today-heading" hidden>
     <h1 class="sr-only" id="today-heading">Bàn học hôm nay</h1>
 
-    <!-- Layer 1: Session Composer Hero Card (Single Primary CTA) -->
+    <!-- Layer 1: Magazine Cover Hero (Asymmetric 2-Column Editorial Spread) -->
     <article class="today-hero" id="today-hero" aria-labelledby="today-title">
-      <div class="today-hero-meta">
-        <span class="pill-tag pill-accent" id="today-day-pill">Day 01</span>
-        <span class="cefr-tag" id="today-cefr" data-cefr="A1">A1</span>
-        <span class="pill-tag" id="today-mode-pill">Ngày học mới</span>
-        <span class="today-hero-time">
-          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>
-          <span id="today-minutes">~25 phút</span>
-        </span>
+      <div class="hero-editorial">
+        <div class="hero-dateline">
+          <span class="dateline-text" id="today-dateline">ẤN PHẨM HỌC TẬP · DAY 01 / 180</span>
+          <div class="today-hero-meta">
+            <span class="cefr-tag" id="today-cefr" data-cefr="A1">A1</span>
+            <span class="today-hero-time">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>
+              <span id="today-minutes">~25 phút</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="hero-title-group">
+          <span class="sr-only" id="today-day-pill">Day 01</span>
+          <span class="sr-only" id="today-mode-pill">Ngày học mới</span>
+          <h2 class="today-title" id="today-title">Đang chuẩn bị phiên học hôm nay...</h2>
+          <p class="today-title-en" id="today-title-en"></p>
+          <p class="today-goal" id="today-goal"></p>
+        </div>
+
+        <ol class="session-steps" id="today-session-steps" aria-label="Cấu trúc phiên học hôm nay"></ol>
+
+        <div class="today-cta-row">
+          <a class="btn btn-primary btn-lg" id="today-start-btn" href="lesson.html?day=1">
+            <span class="btn-label" id="today-cta-label">Bắt đầu phiên hôm nay · ~25 phút</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+          </a>
+          <p class="today-cta-hint" id="today-cta-hint">Tự động lưu nháp và tiến độ trên thiết bị.</p>
+        </div>
       </div>
 
-      <div>
-        <h2 class="today-title" id="today-title">Đang chuẩn bị phiên học hôm nay...</h2>
-        <p class="today-goal" id="today-goal"></p>
-      </div>
+      <!-- Right Visual Editorial Column: SVG Progress Ring + Featured Vocab Photo Spotlight -->
+      <aside class="hero-spotlight" aria-label="Tiến độ chương và Từ vựng tiêu điểm">
+        <div class="hero-ring-card">
+          <div class="ring-wrap">
+            <svg class="progress-ring" viewBox="0 0 88 88" aria-hidden="true">
+              <circle class="ring-track" cx="44" cy="44" r="36"/>
+              <circle class="ring-fill" id="hero-ring-fill" cx="44" cy="44" r="36" stroke-dasharray="226.19" stroke-dashoffset="226.19"/>
+            </svg>
+            <span class="ring-pct" id="hero-ring-pct">0%</span>
+          </div>
+          <div class="ring-info">
+            <span class="ring-kicker">Tiến độ chương hiện tại</span>
+            <span class="ring-stage-name" id="hero-ring-stage">Chương I · Nền tảng A1</span>
+            <span class="ring-sub" id="hero-ring-sub">0 / 14 ngày hoàn thành</span>
+          </div>
+        </div>
 
-      <ol class="session-steps" id="today-session-steps" aria-label="Cấu trúc phiên học hôm nay"></ol>
-
-      <div class="today-cta-row">
-        <a class="btn btn-primary btn-lg" id="today-start-btn" href="lesson.html?day=1">
-          <span class="btn-label" id="today-cta-label">Bắt đầu phiên hôm nay · ~25 phút</span>
-          <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
-        </a>
-        <p class="today-cta-hint" id="today-cta-hint">Tiến độ và bản nháp được tự động lưu 100% offline trên máy.</p>
-      </div>
+        <div class="hero-vocab-card" id="hero-vocab-spotlight" aria-live="polite">
+          <div class="hero-vocab-kicker">
+            <span>Từ vựng tiêu điểm hôm nay</span>
+            <span id="hero-vocab-day">Day 01</span>
+          </div>
+          <div id="hero-vocab-media"></div>
+          <div class="hero-vocab-meta">
+            <div>
+              <p class="hero-vocab-word" id="hero-vocab-word">Đang tải từ vựng...</p>
+              <p class="vocab-ipa" id="hero-vocab-ipa"></p>
+            </div>
+            <button class="icon-btn icon-btn-sm" id="hero-vocab-speak" type="button" aria-label="Nghe phát âm từ tiêu điểm">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+            </button>
+          </div>
+          <p class="hero-vocab-vi" id="hero-vocab-vi"></p>
+        </div>
+      </aside>
     </article>
 
     <!-- Layer 2: Compact SRS Status Strip -->
@@ -187,21 +229,21 @@
       </a>
     </section>
 
-    <!-- Layer 3: Current Stage Progress + Stage Skip Challenge -->
+    <!-- Layer 3: Current Stage Chapter Card + Stage Skip Challenge -->
     <section class="stage-focus-card" aria-labelledby="active-stage-title">
       <div class="stage-focus-top">
         <div class="stage-focus-title-row">
           <span class="cefr-tag" id="active-stage-cefr" data-cefr="A1">A1</span>
-          <h2 class="stage-focus-title" id="active-stage-title">Chặng 1 · Nền tảng A1</h2>
+          <h2 class="stage-focus-title" id="active-stage-title">Chương I · Nền tảng A1</h2>
         </div>
         <span class="stage-focus-count" id="active-stage-count">0 / 14 ngày</span>
       </div>
-      <progress class="meter-bar" id="active-stage-progress" value="0" max="100" aria-label="Tiến độ chặng hiện tại"></progress>
+      <progress class="meter-bar" id="active-stage-progress" value="0" max="100" aria-label="Tiến độ chương hiện tại"></progress>
       <div class="stage-focus-actions">
-        <a class="btn btn-ghost btn-sm" href="#/roadmap">Xem toàn bộ lộ trình 180 ngày</a>
+        <a class="btn btn-ghost btn-sm" href="#/roadmap">Xem mục lục 6 chương</a>
         <button class="btn btn-ghost btn-sm" id="open-stage-skip-btn" type="button" aria-haspopup="dialog" aria-controls="stage-skip-modal">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-trophy"/></svg>
-          <span>Kiểm tra vượt chặng (Stage Skip)</span>
+          <span>Kiểm tra vượt chặng</span>
         </button>
       </div>
     </section>
@@ -211,15 +253,15 @@
   <section class="view-panel" id="view-roadmap" aria-labelledby="roadmap-heading" hidden>
     <div class="view-head">
       <div>
-        <h1 class="section-title" id="roadmap-heading">Lộ trình 180 ngày (A1 → B2)</h1>
-        <p class="section-sub">6 Chặng CEFR · Nhóm theo cặp Ngày học ↔ Ngày thực hành &amp; Ôn SRS</p>
+        <h1 class="section-title" id="roadmap-heading">Mục lục 180 ngày (A1 → B2)</h1>
+        <p class="section-sub">6 chương CEFR · Cặp Ngày học mới và Ngày thực hành SRS</p>
       </div>
       <div class="roadmap-progress-wrap">
         <span class="roadmap-progress-label" id="roadmap-progress-text">0 / 180 ngày</span>
         <progress class="meter-bar meter-compact" id="roadmap-progress-bar" value="0" max="100" aria-label="Tổng tiến độ 180 ngày"></progress>
         <button class="btn btn-soft btn-sm" id="open-grammar-dict-btn" type="button" aria-haspopup="dialog" aria-controls="grammar-dict-modal">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-book"/></svg>
-          <span>Từ điển 72 Chủ điểm Ngữ pháp</span>
+          <span>Từ điển 72 Ngữ pháp</span>
         </button>
       </div>
     </div>
@@ -248,8 +290,8 @@
   <section class="view-panel" id="view-review" aria-labelledby="review-heading" hidden>
     <div class="view-head">
       <div>
-        <h1 class="section-title" id="review-heading">Trung tâm Ôn tập &amp; Kho từ vựng</h1>
-        <p class="section-sub">Ôn SRS chống quá tải (trần ≤ 40 thẻ/ngày) · 1.142 từ lõi · Luyện tập nhanh</p>
+        <h1 class="section-title" id="review-heading">Ôn tập &amp; Kho từ vựng</h1>
+        <p class="section-sub">Hàng đợi SRS ≤ 40 thẻ/ngày · 1.142 từ vựng lõi · Luyện tập nhanh</p>
       </div>
       <div class="segmented" id="review-subtabs" role="tablist" aria-label="Chế độ ôn tập">
         <button class="seg is-active" type="button" role="tab" data-subtab="srs" aria-selected="true" aria-controls="review-sub-srs">Phiên ôn SRS</button>
@@ -271,7 +313,7 @@
               <input type="checkbox" id="srs-visual-clue-toggle" checked>
               <span>Gợi ý bằng hình ảnh</span>
             </label>
-            <button class="btn btn-ghost btn-sm" id="srs-refresh-btn" type="button">Làm mới hàng đợi</button>
+            <button class="btn btn-ghost btn-sm" id="srs-refresh-btn" type="button">Làm mới</button>
           </div>
         </div>
         <div class="srs-stage" id="srs-session-stage" aria-live="polite"></div>
@@ -338,7 +380,7 @@
         <div class="card-box-head">
           <div>
             <h2 class="card-box-title">Luyện tập nhanh (Custom Drill)</h2>
-            <p class="field-hint">Tạo đề ngẫu nhiên 10 hoặc 15 câu rút từ các bài đã học hoặc theo chặng và dạng bài bạn chọn.</p>
+            <p class="field-hint">Tạo đề 10 hoặc 15 câu ngẫu nhiên theo chương và dạng bài.</p>
           </div>
         </div>
         <div class="drill-controls">
@@ -353,12 +395,12 @@
             <label class="field-label" for="drill-stage">Phạm vi bài học</label>
             <select class="input" id="drill-stage">
               <option value="learned">Các bài đã mở / đã học</option>
-              <option value="1">Chặng 1 · A1</option>
-              <option value="2">Chặng 2 · A2</option>
-              <option value="3">Chặng 3 · A2+</option>
-              <option value="4">Chặng 4 · B1</option>
-              <option value="5">Chặng 5 · B1+</option>
-              <option value="6">Chặng 6 · B2</option>
+              <option value="1">Chương I · A1</option>
+              <option value="2">Chương II · A2</option>
+              <option value="3">Chương III · A2+</option>
+              <option value="4">Chương IV · B1</option>
+              <option value="5">Chương V · B1+</option>
+              <option value="6">Chương VI · B2</option>
             </select>
           </div>
           <div class="field">
@@ -386,8 +428,8 @@
   <section class="view-panel" id="view-profile" aria-labelledby="profile-heading" hidden>
     <div class="view-head">
       <div>
-        <h1 class="section-title" id="profile-heading">Hồ sơ, Thống kê &amp; Dữ liệu Offline</h1>
-        <p class="section-sub">Tùy chỉnh trải nghiệm học tập, theo dõi tiến độ 12 tuần và sao lưu dữ liệu IndexedDB v2</p>
+        <h1 class="section-title" id="profile-heading">Hồ sơ &amp; Thống kê học tập</h1>
+        <p class="section-sub">Cài đặt cá nhân, lịch sử 12 tuần và sao lưu dữ liệu IndexedDB v2</p>
       </div>
     </div>
 
@@ -395,7 +437,7 @@
       <!-- Learning Preferences -->
       <section class="card-box profile-span-2" aria-labelledby="prefs-heading">
         <div class="card-box-head">
-          <h2 class="card-box-title" id="prefs-heading">Thông tin &amp; Tùy chọn học tập</h2>
+          <h2 class="card-box-title" id="prefs-heading">Tùy chọn học tập</h2>
           <span class="sync-status" id="prefs-status" role="status" aria-live="polite"></span>
         </div>
 
@@ -449,7 +491,7 @@
         </div>
 
         <div>
-          <button class="btn btn-primary btn-sm" id="save-profile-btn" type="button">Lưu thiết lập hồ sơ</button>
+          <button class="btn btn-primary btn-sm" id="save-profile-btn" type="button">Lưu thiết lập</button>
         </div>
       </section>
 
@@ -494,14 +536,14 @@
 
       <!-- 6-Stage CEFR Progress -->
       <section class="card-box" aria-labelledby="stage-stats-heading">
-        <h2 class="card-box-title" id="stage-stats-heading">Tiến độ 6 Chặng CEFR</h2>
+        <h2 class="card-box-title" id="stage-stats-heading">Tiến độ 6 Chương CEFR</h2>
         <div class="stats-bars-list" id="stage-stats-list"></div>
       </section>
 
       <!-- Accuracy across 5 Exercise Types (explicitly labeled 5 dạng bài) -->
       <section class="card-box" aria-labelledby="part-stats-heading">
         <h2 class="card-box-title" id="part-stats-heading">Độ chính xác theo 5 dạng bài</h2>
-        <p class="field-hint">Tính trên lần thử đầu tiên để phản ánh đúng khả năng truy hồi kiến thức.</p>
+        <p class="field-hint">Tính trên lần thử đầu tiên.</p>
         <div class="stats-bars-list" id="part-accuracy-list"></div>
       </section>
 
@@ -522,10 +564,10 @@
       <!-- Offline IndexedDB & Backup .json v2 -->
       <section class="card-box" aria-labelledby="db-section-heading">
         <div class="card-box-head">
-          <h2 class="card-box-title" id="db-section-heading">Cơ sở dữ liệu Offline &amp; Sao lưu (.json)</h2>
+          <h2 class="card-box-title" id="db-section-heading">Dữ liệu Offline &amp; Sao lưu (.json)</h2>
           <span class="pill-tag" id="db-storage-mode">IndexedDB v2</span>
         </div>
-        <p class="field-hint">Tương thích cả bản sao lưu v1 và v2. Xuất định kỳ 7 ngày/lần để an toàn dữ liệu trên mọi thiết bị.</p>
+        <p class="field-hint">Hỗ trợ nhập cả sao lưu v1 và v2. Nên xuất bản sao lưu định kỳ mỗi 7 ngày.</p>
         <div class="db-actions">
           <button class="btn btn-ghost btn-sm" id="export-backup-btn" type="button">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-download"/></svg>
@@ -538,13 +580,13 @@
           <input type="file" id="import-backup-input" accept=".json,application/json" hidden>
           <button class="btn btn-danger-ghost btn-sm" id="clear-data-btn" type="button">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"/></svg>
-            <span>Xoá toàn bộ dữ liệu</span>
+            <span>Xoá dữ liệu</span>
           </button>
         </div>
         <p class="sync-status" id="backup-status" role="status" aria-live="polite"></p>
 
         <details class="sync-details">
-          <summary class="sync-summary">Đồng bộ Google Sheets (Tùy chọn phụ trợ khi có mạng)</summary>
+          <summary class="sync-summary">Đồng bộ Google Sheets (Tùy chọn khi có mạng)</summary>
           <div class="sync-details-body">
             <div class="field">
               <label class="field-label" for="acc-sync-url-input">Google Apps Script Web App (/exec)</label>
@@ -566,7 +608,7 @@
 </main>
 
 <footer class="site-foot">
-  <p>English Learning App v4.0 · Hoạt động 100% Offline trên Cloudflare Workers Static Assets · Dữ liệu lưu bền vững tại IndexedDB trên thiết bị.</p>
+  <p>English Learning App v4.0 · 100% Offline PWA · Lưu trữ bền vững bằng IndexedDB trên thiết bị.</p>
 </footer>
 
 <!-- Mobile Bottom Navigation Bar (4 Tabs — hidden on desktop, never present on lesson.html) -->
@@ -606,15 +648,15 @@
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
         <input class="input" id="grammar-dict-search" type="search" placeholder="Tìm thì, mệnh đề, bị động, đảo ngữ..." autocomplete="off">
       </div>
-      <label class="sr-only" for="grammar-dict-stage">Lọc theo chặng</label>
+      <label class="sr-only" for="grammar-dict-stage">Lọc theo chương</label>
       <select class="input" id="grammar-dict-stage">
-        <option value="all">Tất cả 6 chặng (72 chủ điểm)</option>
-        <option value="1">Chặng 1 · A1</option>
-        <option value="2">Chặng 2 · A2</option>
-        <option value="3">Chặng 3 · A2+</option>
-        <option value="4">Chặng 4 · B1</option>
-        <option value="5">Chặng 5 · B1+</option>
-        <option value="6">Chặng 6 · B2</option>
+        <option value="all">Tất cả 6 chương (72 chủ điểm)</option>
+        <option value="1">Chương I · A1</option>
+        <option value="2">Chương II · A2</option>
+        <option value="3">Chương III · A2+</option>
+        <option value="4">Chương IV · B1</option>
+        <option value="5">Chương V · B1+</option>
+        <option value="6">Chương VI · B2</option>
       </select>
       <p class="field-hint" id="grammar-dict-count" aria-live="polite"></p>
     </div>
@@ -622,18 +664,18 @@
   </div>
 </div>
 
-<!-- Dialog: Stage Skip Challenge (using Milestone Exams) -->
+<!-- Dialog: Stage Skip Challenge -->
 <div class="modal modal-dialog" id="stage-skip-modal" role="dialog" aria-modal="true" aria-labelledby="stage-skip-title" hidden>
   <div class="modal-scrim" data-close-modal></div>
   <div class="modal-sheet">
     <header class="modal-head">
-      <h2 class="modal-title" id="stage-skip-title">Kiểm tra vượt chặng (Stage Skip)</h2>
+      <h2 class="modal-title" id="stage-skip-title">Kiểm tra vượt chặng</h2>
       <button class="btn btn-icon btn-sm" id="close-stage-skip-btn" type="button" aria-label="Đóng kiểm tra vượt chặng">
         <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
       </button>
     </header>
     <div class="modal-body">
-      <p class="field-hint">Nếu bạn đã có nền tảng ở trình độ nào, hãy làm trực tiếp <strong>Bài thi Cột mốc cuối chặng</strong> đó. Đạt <strong>≥ 80%</strong> sẽ đánh dấu chặng đó là <em>Đã vượt</em> và rải từ vựng chặng đó vào SRS ở mức ưu tiên thấp.</p>
+      <p class="field-hint">Làm trực tiếp <strong>Bài thi Cột mốc cuối chương</strong>. Đạt <strong>≥ 80%</strong> để đánh dấu chương là <em>Đã vượt</em> và rải từ vựng vào SRS ở mức ưu tiên thấp.</p>
       <div class="skip-stage-list" id="stage-skip-list"></div>
     </div>
     <footer class="modal-foot">

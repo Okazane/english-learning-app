@@ -498,7 +498,7 @@ assert(dbSource.includes('navigator.sendBeacon') && dbSource.includes('keepalive
 const recSource = fs.readFileSync(path.join(ROOT, 'assets/recorder.js'), 'utf8');
 assert(recSource.includes('createObjectURL') && recSource.includes('revokeObjectURL'), 'assets/recorder.js revokes MediaRecorder ObjectURLs');
 
-// Verify fonts.css references 39 valid .woff2 files with wOF2 magic bytes
+// Verify fonts.css references 51 valid .woff2 files (incl. 12 Lora serif subsets) with wOF2 magic bytes
 const fontsCss = fs.readFileSync(path.join(ROOT, 'assets/fonts.css'), 'utf8');
 const fontUrlRe = /url\(['"]?([^'")]+)['"]?\)/g;
 let fm;
@@ -512,7 +512,19 @@ while ((fm = fontUrlRe.exec(fontsCss)) !== null) {
     assert(buf.slice(0, 4).toString('ascii') === 'wOF2', `Valid wOFF2 magic header on ${fm[1]}`);
   }
 }
-assert(referencedFonts.size === 39, `Expected 39 self-hosted .woff2 subset files in fonts.css, got ${referencedFonts.size}`);
+const loraFonts = [...referencedFonts].filter(f => f.startsWith('lora-'));
+assert(referencedFonts.size === 51, `Expected 51 self-hosted .woff2 subset files in fonts.css, got ${referencedFonts.size}`);
+assert(loraFonts.length === 12, `Expected 12 self-hosted Lora serif .woff2 subsets in fonts.css, got ${loraFonts.length}`);
+
+// Zero-AI-Slop CSS & UI copy checks (no gradients, no backdrop-filter, no decorative emoji clutter)
+const styleCss = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
+assert(!/(?:linear|radial|conic)-gradient\s*\(/i.test(styleCss), 'assets/style.css has zero CSS gradients (anti-slop)');
+assert(!/backdrop-filter\s*:/i.test(styleCss), 'assets/style.css has zero backdrop-filter/glassmorphism (anti-slop)');
+const SLOP_EMOJI_RE = /[✨🚀🔥💡🎯🎉⭐🏆📚💪🧠⚡🌟💯👏🙌]/u;
+for (const uiRel of ['index.html', 'lesson.html', '404.html', 'assets/app.js', 'assets/lesson.js']) {
+  const uiTxt = fs.readFileSync(path.join(ROOT, uiRel), 'utf8');
+  assert(!SLOP_EMOJI_RE.test(uiTxt), `${uiRel} has zero decorative AI-slop emojis`);
+}
 
 // Verify manifest.json icons exist and have exact PNG dimensions
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
@@ -718,7 +730,9 @@ assert(distCoreAssets.includes(indexJsonObj.files.vocab) && distCoreAssets.inclu
 const swDayChunks = distCoreAssets.filter(a => /^data\/days\/\d{3}\.[a-f0-9]{8}\.json$/.test(a));
 assert(swDayChunks.length === 180, `dist/sw.js CORE_ASSETS includes all 180 hashed day JSON chunks (got ${swDayChunks.length})`);
 const diskFonts = fs.readdirSync(path.join(DIST, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
-assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts`);
+const distLoraFonts = diskFonts.filter(f => f.startsWith('lora-'));
+assert(diskFonts.length === 51 && distLoraFonts.length === 12, `dist/assets/fonts/ contains all 51 .woff2 files including 12 Lora serif subsets (got ${diskFonts.length}, lora=${distLoraFonts.length})`);
+assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts (incl. Lora)`);
 
 /* --------------------------------------------------------------------------
  * 6. Vocabulary Image Manifest & WebP Asset Integrity

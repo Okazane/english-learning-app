@@ -13,13 +13,16 @@
   var VISUAL = window.EngVocabVisual;
 
   var STAGE_NAMES = {
-    1: 'Chặng 1 · Nền tảng A1',
-    2: 'Chặng 2 · Xây dựng câu A2',
-    3: 'Chặng 3 · Cầu nối Trung cấp A2+',
-    4: 'Chặng 4 · Làm chủ B1',
-    5: 'Chặng 5 · Bứt phá Trung cấp B1+',
-    6: 'Chặng 6 · Tinh thông Học thuật B2'
+    1: 'Chương I · Nền tảng A1',
+    2: 'Chương II · Xây dựng câu A2',
+    3: 'Chương III · Cầu nối A2+',
+    4: 'Chương IV · Làm chủ B1',
+    5: 'Chương V · Bứt phá B1+',
+    6: 'Chương VI · Tinh thông B2'
   };
+
+  var RING_CIRCUMFERENCE = 2 * Math.PI * 36;
+  var spotlightRequestToken = 0;
 
   var STAGE_CEFR = {
     1: 'A1',
@@ -488,42 +491,50 @@
     var estMin = d.isExam ? Math.max(35, d.estimatedMinutes || 40) : (d.estimatedMinutes || goalMin);
 
     setText('today-day-pill', 'Day ' + pad2(d.day));
+    var datelineKind = d.isExam
+      ? 'KỲ THI CỘT MỐC'
+      : (d.isPractice ? 'THỰC HÀNH & ÔN SRS' : 'ẤN PHẨM HỌC TẬP');
+    setText('today-dateline', datelineKind + ' · DAY ' + pad2(d.day) + ' / ' + TOTAL_DAYS);
     var cefrEl = $('today-cefr');
     if (cefrEl) { cefrEl.textContent = d.cefr; cefrEl.setAttribute('data-cefr', d.cefr); }
 
     var modeEl = $('today-mode-pill');
     if (modeEl) {
-      modeEl.className = 'pill-tag ' + (d.isExam ? 'pill-exam' : (d.isPractice ? 'pill-accent' : ''));
       modeEl.textContent = d.isExam
         ? 'Bài thi Cột mốc · Exam Mode'
         : (d.isPractice ? ('Ngày Thực hành & Ôn SRS · Ôn Day ' + pad2(d.reviewOfDay || (d.day - 1))) : 'Ngày học mới');
     }
 
     setText('today-minutes', '~' + estMin + ' phút');
-    setText('today-title', d.title + (d.titleEn ? ' — ' + d.titleEn : ''));
+    setText('today-title', d.title || '');
+    var titleEnEl = $('today-title-en');
+    if (titleEnEl) {
+      titleEnEl.textContent = d.titleEn || '';
+      titleEnEl.hidden = !d.titleEn;
+    }
     setText('today-goal', d.dailyGoal || '');
 
     var steps = [];
     if (d.isExam) {
       steps = [
-        { no: '1', name: 'Ôn nhanh', note: d.vocabCount ? (d.vocabCount + ' từ tổng hợp') : 'Tóm tắt điểm ngữ pháp' },
-        { no: '2', name: 'Đề thi Cột mốc', note: (d.questionCount || 40) + ' câu tổng hợp 5 dạng' },
-        { no: '3', name: 'Bảng câu hỏi & Cờ', note: 'Exam Mode · Lưu nháp 2 lần ngồi' },
-        { no: '4', name: 'Phân tích kết quả', note: 'Đạt ≥ 70% hoàn thành (≥ 80% vượt chặng)' }
+        { no: '01', name: 'Ôn nhanh', note: d.vocabCount ? (d.vocabCount + ' từ tổng hợp') : 'Tóm tắt trọng tâm' },
+        { no: '02', name: 'Đề thi Cột mốc', note: (d.questionCount || 40) + ' câu tổng hợp 5 dạng' },
+        { no: '03', name: 'Bảng câu hỏi', note: 'Gắn cờ & lưu nháp 2 lần ngồi' },
+        { no: '04', name: 'Đánh giá', note: 'Đạt ≥ 70% (≥ 80% vượt chương)' }
       ];
     } else if (d.isPractice) {
       steps = [
-        { no: '1', name: 'Ôn SRS Hợp nhất', note: qFull.items.length ? (qFull.items.length + ' thẻ đến hạn · ≤ 10′') : 'Từ lõi Day ' + pad2(d.reviewOfDay || (d.day - 1)) },
-        { no: '2', name: 'Hệ thống Ngữ pháp', note: 'Tóm tắt & sửa lỗi kinh điển' },
-        { no: '3', name: 'Dictation & Ghi âm', note: 'Nghe chép chính tả & so sánh phát âm' },
-        { no: '4', name: 'Thực hành mới 100%', note: (d.questionCount || 18) + ' câu mới · Guided Mode' }
+        { no: '01', name: 'Ôn SRS Hợp nhất', note: qFull.items.length ? (qFull.items.length + ' thẻ đến hạn · ≤ 10′') : 'Từ lõi Day ' + pad2(d.reviewOfDay || (d.day - 1)) },
+        { no: '02', name: 'Hệ thống Ngữ pháp', note: 'Tóm tắt & sửa lỗi thường gặp' },
+        { no: '03', name: 'Dictation & Ghi âm', note: 'Nghe chép chính tả & so sánh giọng' },
+        { no: '04', name: 'Thực hành mới', note: (d.questionCount || 18) + ' câu mới · Guided Mode' }
       ];
     } else {
       steps = [
-        { no: '1', name: 'Từ vựng minh họa', note: (d.vocabCount || 12) + ' từ lõi + ' + (qWarmup.items.length ? (qWarmup.items.length + ' thẻ khởi động SRS') : 'Flashcard truy hồi') },
-        { no: '2', name: 'Ngữ pháp trọng tâm', note: 'Lý thuyết + 1 Quick Concept Check' },
-        { no: '3', name: 'Hội thoại & Nói', note: (d.dialogueLines || 6) + ' câu · Shadowing & Ghi âm' },
-        { no: '4', name: 'Guided Practice', note: 'Chấm lần thử đầu · ~20 câu cân bằng' }
+        { no: '01', name: 'Từ vựng minh họa', note: (d.vocabCount || 12) + ' từ lõi' + (qWarmup.items.length ? (' · ' + qWarmup.items.length + ' thẻ SRS') : '') },
+        { no: '02', name: 'Ngữ pháp trọng tâm', note: 'Lý thuyết & 1 câu kiểm tra nhanh' },
+        { no: '03', name: 'Hội thoại & Nói', note: (d.dialogueLines || 6) + ' câu · Đóng vai & Ghi âm' },
+        { no: '04', name: 'Thực hành dẫn dắt', note: 'Chấm lần thử đầu · ~20 câu cân bằng' }
       ];
     }
 
@@ -531,8 +542,11 @@
     if (stepsEl) {
       stepsEl.innerHTML = steps.map(function (s) {
         return '<li class="session-step">' +
-          '<div class="session-step-head"><span class="session-step-no">' + esc(s.no) + '</span><span class="session-step-name">' + esc(s.name) + '</span></div>' +
-          '<span class="session-step-note">' + esc(s.note) + '</span>' +
+          '<span class="session-step-no">' + esc(s.no) + '</span>' +
+          '<div class="session-step-body">' +
+            '<span class="session-step-name">' + esc(s.name) + '</span>' +
+            '<span class="session-step-note">' + esc(s.note) + '</span>' +
+          '</div>' +
         '</li>';
       }).join('');
     }
@@ -546,8 +560,8 @@
 
     var draft = DB.getDraft(d.day, DATA.getContentVersion());
     setText('today-cta-hint', draft
-      ? 'Đang có bản nháp dở của Day ' + pad2(d.day) + ' — bấm để tiếp tục ngay vị trí đang làm.'
-      : 'Session Composer tự ghép nhịp học ~25–30 phút/ngày, chống quá tải SRS.');
+      ? 'Đang có bản nháp Day ' + pad2(d.day) + ' — tiếp tục ngay từ vị trí đang làm.'
+      : 'Nhịp học gọn ~25–30 phút/ngày, tự động lưu tiến độ trên thiết bị.');
 
     // Layer 2: Compact SRS Status Strip
     var streakInfo = DB.getStreakInfo();
@@ -555,18 +569,61 @@
     setText('strip-streak-count', String(streakInfo.count));
     setText('strip-freeze-count', streakInfo.freezes + '/' + streakInfo.maxFreezes);
 
-    // Layer 3: Current Stage Progress Card
+    // Layer 3 & Hero Right Column: Current Stage Progress Ring + Card
     var st = d.stage || 1;
     var stageDays = DAYS.filter(function (x) { return x.stage === st; });
     var stageDone = stageDays.filter(function (x) { return doneSet.has(x.day); }).length;
     var stagePct = stageDays.length ? Math.round((stageDone / stageDays.length) * 100) : 0;
 
+    var ringFill = $('hero-ring-fill');
+    if (ringFill) {
+      var dashOffset = RING_CIRCUMFERENCE * (1 - stagePct / 100);
+      ringFill.setAttribute('stroke-dasharray', RING_CIRCUMFERENCE.toFixed(2));
+      ringFill.setAttribute('stroke-dashoffset', dashOffset.toFixed(2));
+    }
+    setText('hero-ring-pct', stagePct + '%');
+    setText('hero-ring-stage', STAGE_NAMES[st] || ('Chương ' + st));
+    setText('hero-ring-sub', stageDone + ' / ' + stageDays.length + ' ngày hoàn thành');
+
     var stCefr = $('active-stage-cefr');
     if (stCefr) { stCefr.textContent = STAGE_CEFR[st] || d.cefr; stCefr.setAttribute('data-cefr', STAGE_CEFR[st] || d.cefr); }
-    setText('active-stage-title', STAGE_NAMES[st] || ('Chặng ' + st));
+    setText('active-stage-title', STAGE_NAMES[st] || ('Chương ' + st));
     setText('active-stage-count', stageDone + ' / ' + stageDays.length + ' ngày (' + stagePct + '%)');
     var prog = $('active-stage-progress');
     if (prog) prog.value = stagePct;
+
+    renderTodayVocabSpotlight(d);
+  }
+
+  function renderTodayVocabSpotlight(dayObj) {
+    var mediaBox = $('hero-vocab-media');
+    var speakBtn = $('hero-vocab-speak');
+    if (!mediaBox || !dayObj) return;
+    var reqId = ++spotlightRequestToken;
+    var targetDay = dayObj.isPractice ? (dayObj.reviewOfDay || Math.max(1, dayObj.day - 1)) : dayObj.day;
+
+    ensureVocabLoaded().then(function (list) {
+      if (reqId !== spotlightRequestToken || !Array.isArray(list) || !list.length) return;
+      var dayVocab = list.filter(function (v) { return v && Number(v.day) === Number(targetDay); });
+      var spot = dayVocab.find(function (v) { return !!v.img; }) ||
+        dayVocab[0] ||
+        list.find(function (v) { return !!v.img; }) ||
+        list[0];
+      if (!spot) return;
+
+      setText('hero-vocab-day', 'Day ' + pad2(spot.day || targetDay));
+      setText('hero-vocab-word', spot.en || '');
+      setText('hero-vocab-ipa', spot.ipa || '');
+      setText('hero-vocab-vi', spot.vi || '');
+      if (speakBtn) {
+        speakBtn.setAttribute('data-speak', spot.en || '');
+        speakBtn.setAttribute('aria-label', 'Nghe phát âm ' + (spot.en || ''));
+      }
+      if (VISUAL) {
+        mediaBox.innerHTML = VISUAL.renderCardMedia(spot, { eager: true });
+        VISUAL.attachImageFallbackHandler(mediaBox);
+      }
+    }).catch(function () {});
   }
 
   /* ---------- Stage Skip Modal ---------- */
@@ -641,21 +698,24 @@
       (d.day === todayDayNum ? ' is-today' : '');
 
     var kindLabel = d.isExam
-      ? 'Bài thi Cột mốc'
-      : (d.isPractice ? 'Thực hành & Ôn SRS' : 'Ngày học mới');
+      ? 'Kỳ thi Cột mốc'
+      : (d.isPractice ? 'Thực hành & SRS' : 'Bài học');
 
     var statusText = isDone
       ? icon('check', 'icon-sm') + ' Hoàn thành'
-      : (d.isExam ? 'Đề thi tổng hợp · ' + (d.questionCount || 0) + ' câu'
+      : (d.isExam ? 'Đề tổng hợp · ' + (d.questionCount || 0) + ' câu'
         : (d.isPractice ? 'Ôn Day ' + pad2(d.reviewOfDay || (d.day - 1)) + ' · ' + (d.questionCount || 0) + ' câu mới'
           : (d.vocabCount || 0) + ' từ lõi · ' + (d.questionCount || 0) + ' câu'));
 
     return '<a class="' + cls + '" href="' + esc(lessonHref(d.day)) + '" data-day="' + d.day + '"' + (d.day === todayDayNum ? ' aria-current="step"' : '') + '>' +
       '<div class="day-card-top">' +
-        '<span class="day-num">Day ' + pad2(d.day) + ' · ' + esc(kindLabel) + '</span>' +
+        '<span class="day-num-wrap">' +
+          '<span class="day-serif-no">' + pad2(d.day) + '</span>' +
+          '<span class="day-num">' + esc(kindLabel) + '</span>' +
+        '</span>' +
         '<span class="day-card-badges">' +
-          (isBm ? '<span class="pill-tag pill-accent" title="Đã đánh dấu">' + icon('bookmark-fill', 'icon-sm') + '</span>' : '') +
-          '<span class="cefr-tag" data-cefr="' + esc(d.cefr) + '">' + esc(d.cefr) + '</span>' +
+          (isBm ? icon('bookmark-fill', 'icon-sm') : '') +
+          (d.isExam ? '<span class="pill-tag pill-exam">Cột mốc</span>' : '<span class="cefr-tag" data-cefr="' + esc(d.cefr) + '">' + esc(d.cefr) + '</span>') +
         '</span>' +
       '</div>' +
       '<span class="day-title">' + esc(d.title) + '</span>' +
@@ -748,9 +808,9 @@
         '</summary>' +
         '<div class="stage-acc-body">' +
           '<div class="stage-acc-tools">' +
-            '<span class="stage-acc-status" data-prefetch-status="' + st + '">Hiển thị ' + visible.length + ' ngày học (nhóm theo cặp Ngày học ↔ Ngày thực hành).</span>' +
+            '<span class="stage-acc-status" data-prefetch-status="' + st + '">' + visible.length + ' ngày học · Cặp Ngày lẻ (Học mới) và Ngày chẵn (Thực hành &amp; SRS)</span>' +
             '<button class="btn btn-ghost btn-xs" type="button" data-prefetch-stage="' + st + '">' +
-              icon('image', 'icon-sm') + '<span>Tải trước ảnh Chặng ' + st + '</span>' +
+              icon('image', 'icon-sm') + '<span>Tải trước ảnh Chương ' + st + '</span>' +
             '</button>' +
           '</div>' +
           '<div class="unit-pairs-grid">' + pairsHtml + '</div>' +
@@ -1297,11 +1357,9 @@
 
       return '<li class="mistake-card' + (m.resolved ? ' is-resolved' : '') + '" data-mistake-card="' + esc(m.id) + '">' +
         '<div class="mistake-meta">' +
-          '<span class="pill-tag">Day ' + pad2(m.day) + '</span>' +
-          '<span class="cefr-tag" data-cefr="' + esc(m.cefr) + '">' + esc(m.cefr) + '</span>' +
-          '<span class="pill-tag">' + esc(PART_LABELS[m.part] || m.part) + '</span>' +
-          '<span class="pill-tag ' + (m.resolved ? 'pill-done' : 'pill-exam') + '" data-srs-badge="' + esc(m.id) + '">' +
-            (m.resolved ? 'Đã khắc phục · Hộp ' + (m.box || 2) : 'Sai ' + (m.wrongCount || 1) + ' lần · Hộp ' + (m.box || 1)) +
+          '<span class="cefr-tag" data-cefr="' + esc(m.cefr) + '">' + esc(m.cefr) + ' · Day ' + pad2(m.day) + '</span>' +
+          '<span class="field-hint">' + esc(PART_LABELS[m.part] || m.part) + ' · ' +
+            (m.resolved ? 'Đã khắc phục (Hộp ' + (m.box || 2) + ')' : 'Sai ' + (m.wrongCount || 1) + ' lần (Hộp ' + (m.box || 1) + ')') +
           '</span>' +
           '<a class="mistake-day-link" href="' + esc(lessonHref(m.day, 'practice')) + '">Mở Day ' + pad2(m.day) + ' →</a>' +
         '</div>' +
@@ -1811,7 +1869,7 @@
         var isSkip = !!(skipped[st] && skipped[st].passed);
         return '<div class="stat-bar-row">' +
           '<div class="stat-bar-head">' +
-            '<span class="stat-bar-name"><span class="cefr-tag" data-cefr="' + esc(cefr) + '">' + esc(cefr) + '</span><span>Chặng ' + st + '</span>' +
+            '<span class="stat-bar-name"><span class="cefr-tag" data-cefr="' + esc(cefr) + '">' + esc(cefr) + '</span><span>' + esc(STAGE_NAMES[st]) + '</span>' +
               (isSkip ? '<span class="pill-tag pill-skipped">Đã vượt</span>' : '') + '</span>' +
             '<span class="stat-bar-val">' + doneC + '/' + sDays.length + ' (' + pct + '%)</span>' +
           '</div>' +
@@ -1865,7 +1923,7 @@
 
       return '<div class="annotation-item">' +
         '<div class="annotation-body">' +
-          '<a class="annotation-title" href="' + esc(href) + '">' + (a.bookmarked ? '★ ' : '') + esc(label) + '</a>' +
+          '<a class="annotation-title" href="' + esc(href) + '">' + (a.bookmarked ? '[Đã đánh dấu] ' : '') + esc(label) + '</a>' +
           (a.note ? '<p class="annotation-note">' + esc(a.note) + '</p>' : '') +
         '</div>' +
         '<button type="button" class="btn btn-ghost btn-xs" data-del-ann="' + esc(a.kind) + '|' + esc(a.refId) + '">Xoá</button>' +
@@ -2118,6 +2176,14 @@
     initDrillEvents();
     initProfileEvents();
     initStageSkipEvents();
+
+    var heroSpeakBtn = $('hero-vocab-speak');
+    if (heroSpeakBtn) {
+      heroSpeakBtn.addEventListener('click', function () {
+        var w = heroSpeakBtn.getAttribute('data-speak');
+        if (w) speakText(w);
+      });
+    }
 
     Promise.all([DATA.getIndex(), DB.ready]).then(function (pair) {
       INDEX = pair[0];
