@@ -1,8 +1,8 @@
 node_modules/
+dist/
+.wrangler/
 .vercel/
 .env
+.env*
 .DS_Store
 scripts/extracted-s1-s15.json
-
-.vercel
-.env*

@@ -1,14 +1,15 @@
 {
-  "name": "English Learning App · A1 to B2 180-Day Workbook",
+  "id": "./",
+  "name": "English Learning App · Lộ trình 180 ngày A1 → B2",
   "short_name": "English A1→B2",
-  "description": "180-day offline-first English workbook from A1 to B2 (90 lessons + 90 dedicated practice/review days): vocabulary, grammar, dialogue, 5-part practice, and Mistake Bank SRS.",
-  "start_url": "index.html",
+  "description": "Ứng dụng tự học tiếng Anh Offline-First 180 ngày từ A1 đến B2: 1.142 từ vựng lõi có hình ảnh minh họa, 72 chủ điểm ngữ pháp, hội thoại luyện nghe/nói, bài tập dẫn dắt và hệ thống ôn tập SRS thông minh.",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
   "lang": "vi",
-  "background_color": "#F4F6F8",
-  "theme_color": "#C81E1E",
+  "background_color": "#FAF9F6",
+  "theme_color": "#2563EB",
   "categories": [
     "education"
   ],
@@ -23,7 +24,13 @@
       "src": "assets/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

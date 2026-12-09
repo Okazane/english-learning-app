@@ -1,80 +1,100 @@
-# English Learning App: A1 to B2 180-Day Offline-First Workbook
+# English Learning App v4.0: A1 → B2 180-Day Offline-First Workbook
 
-A **100% Offline-First, Zero-Build Static PWA** 180-day English course (90 base lessons & milestone exams interleaved with 90 dedicated practice/review days). Each day is a four-step workbook (vocabulary, grammar, dialogue, five-part practice) climbing from CEFR A1 to B2 across 6 structured stages, backed by a durable local **IndexedDB database (`Dexie.js`)**, **Mistake Bank Spaced Repetition (SRS)**, and **`.json` Export/Import backup**.
+A **100% Offline-First Static PWA** 180-day English course (CEFR A1 → B2 across 6 structured stages), deployed on **Cloudflare Workers Static Assets**. Features **1,142 core illustrated vocabulary words** (711 curated open-license WebP photos + 431 Semantic Concept Cards), **72 core grammar topics**, **5,038 unique exercises** with stable content-hashed IDs, an **anti-avalanche Unified SRS engine**, **offline `MediaRecorder` pronunciation comparison**, **Draft Autosave**, and **Dexie v2 IndexedDB** with backward-compatible **`.json` v1/v2 backup**.
 
-No bundler, build step, or runtime server is required: serve `.` on any static host or Vercel.
+## Quick Start & Commands
 
-## Run Locally
+Requires **Node.js 24+** (see `.node-version`).
 
 ```powershell
 cd english-learning-app
-npx serve .          # or: python -m http.server 8080
+npm install
+
+# 1. Rebuild & validate the 180-day curriculum (data/curriculum.js + legacy-id-map.json)
+npm run build:curriculum
+npm run validate
+
+# 2. Build production content-hashed static bundle into dist/
+npm run build
+
+# 3. Run full validation + offline PWA, security, SRS & dist/ integrity test suite (409+ assertions)
+npm test
+
+# 4. Run locally with Cloudflare Workers Static Assets runtime (serves dist/ + _headers + 404.html)
+npm run dev                  # http://127.0.0.1:8787
+
+# 5. Dry-run & deploy to Cloudflare Workers Static Assets
+npm run deploy:dry-run
+npx wrangler deploy
 ```
 
-Open `http://localhost:3000` (or `:8080`). Opening `index.html` directly from disk also works (Service Worker and PWA installation activate when served over `http(s)`).
+> **Optional — Refresh Vocabulary Illustrations:**
+> `node scripts/fetch-vocab-images.js --concurrency=4` (resumable; sources CC0/PD/CC-BY/CC-BY-SA images from Wikimedia Commons & Openverse — plus optional `PEXELS_API_KEY` — strips EXIF, and compresses to `480×320` WebP via `sharp`).
 
-## Validation & Security Test Suites
+## Key v4.0 Features
 
-```powershell
-node scripts/validate-curriculum.js
-node scripts/test-offline-and-security.js
-```
+### 1. Clean 180-Day Curriculum & Stable Content IDs
+- **90 Odd Learning Days** (72 lessons + 18 milestone exams) paired with **90 Even Practice & Review Hub Days** (`vocab: []`, referencing `reviewVocabIds`).
+- **1,142 unique core vocabulary words** on Odd Days (zero synthetic prefixed practice words), each identified by deterministic `vid = v_<sha256_8>`.
+- **5,038 unique exercises** (zero duplicate exercises between Odd & paired Even days), each identified by deterministic `qid = q_<sha256_8>`, with 100% Vietnamese MC & Sentence Build explanations and `data/legacy-id-map.json` (3,636 v3 → v4 mappings) for seamless Mistake Bank migration.
+
+### 2. Illustrated Core Vocabulary (Dual Coding, 100% Offline)
+- **711 curated `480×320` WebP photos** (91.7% photo coverage across Stages 1–4 A1–B1, zero EXIF metadata, ~13.9 MB total) + **431 Semantic Concept Cards** (CSP-safe inline SVG + collocation cues for abstract B1+/B2 concepts).
+- **Zero runtime hotlinking:** Every WebP is content-hashed into `dist/assets/vocab-img/<vid>.<hash>.webp`, served from Cloudflare Static Assets, cached lazily in persistent **`ela-media-v1`**, prefetched automatically for the current day + next 3 days (plus per-stage *"Tải trước ảnh Chặng X"*), and gracefully falls back to a Semantic Concept Card if offline and uncached.
+
+### 3. Anti-Avalanche Learning Loop (~25–30 min/day)
+- **4-Tab Warm Academic Studio UI (`WCAG 2.2 AA+` Light & Dark):** `#/today` (Session Composer Hero with 1 primary CTA, compact SRS strip, Stage Progress & Stage Skip Challenge), `#/roadmap` (6 Stage Accordions with 2-day Unit Pairs, debounced search, 72-topic Grammar Dictionary), `#/review` (Unified SRS Queue, paginated 1,142 Core Vocab Bank, Custom Drill), `#/profile` (12-week Heatmap, 5 exercise-type accuracy, Bookmarks/Notes, Preferences & Backup).
+- **Focused Lesson Workbench (`lesson.html`):** Bottom bar hidden on mobile; Sticky 4-step Stepper; Slide-over Grammar Cheat Sheet (auto-disabled in Exam Mode); **Quick Concept Check** from `commonMistake`; **Dictation Cloze** + **Shadowing/Roleplay** + offline **`MediaRecorder` Record & Compare**; **Guided Practice** (first-attempt scoring, hidden `H` hints, contraction-aware Word-level Diff, 500ms **Draft Autosave**) & **Exam Mode** (Question Palette, Flagging, optional Timer, Stage Skip `>= 80%`).
+- **Unified Anti-Avalanche SRS:** Local-date (`YYYY-MM-DD`) scheduling, 4 ratings (`Quên / Khó / Tốt / Dễ`), ±10% fuzz, hard cap **`<= 40 cards / <= 10 min p95`** (15 cards for Odd-day warmup), automatic Catch-up mode after breaks, and humane Streak + Streak Freeze shields.
+
+### 4. Cloudflare Workers Static Assets & Atomic Offline PWA
+- **Content-Hashed Split Data:** `scripts/build-dist.js` splits the curriculum into `dist/data/index.<hash>.json`, `search-vocab.<hash>.json`, `grammar.<hash>.json`, `legacy-id-map.<hash>.json`, and 180 daily chunks (`dist/data/days/001..180.<hash>.json`, 8–19 KB each), plus hashed JS/CSS (`~954` total files in `dist/`, < 5% of Cloudflare's 20,000 Free limit).
+- **Two-Tier Service Worker (`dist/sw.js`):**
+  1. **`ela-core-<BUILD_ID>`:** Fail-fast `install` (`cache: 'reload'`) precaching all ~239 core files (HTML, hashed JS/CSS, 39 self-hosted `.woff2` fonts, index & all 180 day JSON chunks). Updates hold in `waiting` state and display an in-app update banner (`SKIP_WAITING`) instead of interrupting active lessons.
+  2. **`ela-media-v1`:** Persistent Cache-First storage for content-hashed vocab WebPs surviving app code deploys.
+- **Strict Security Headers (`dist/_headers`):** Explicit `! Cache-Control` overrides on `/assets/*`, `/data/*`, and `/sw.js` (zero duplicate header concatenation); strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'` with **zero `'unsafe-inline'`** and zero inline `style=`/`on*=` attributes); `X-Content-Type-Options: nosniff`; `Referrer-Policy: strict-origin-when-cross-origin`; `Cross-Origin-Opener-Policy: same-origin`; `Permissions-Policy: ..., microphone=(self)` (requested only on click).
+- **Clean Routing (`wrangler.jsonc`):** `html_handling: "auto-trailing-slash"`, `not_found_handling: "404-page"` (`404.html` served with HTTP 404).
 
 ## Architecture & Key Files
 
-| File | Role |
+| File / Directory | Role |
 | --- | --- |
-| `index.html` | Study desk: today's lesson, 180-day roadmap, vocabulary bank, **Mistake Bank SRS (`#mistake-modal`)**, and **Offline Profile & `.json` Backup (`#account-modal`)** |
-| `lesson.html` | Four-step daily workbench (`lesson.html?day=1` to `?day=180`) |
-| `assets/theme-init.js` | External synchronous `<head>` theme loader (zero inline scripts for strict CSP) |
-| `assets/fonts.css` & `assets/fonts/*.woff2` | 39 self-hosted `.woff2` font subsets (`Be Vietnam Pro`, `Inter`, `JetBrains Mono` in Latin, Latin-Ext & Vietnamese) — zero external Google Fonts requests |
-| `assets/icons/icon-192.png`, `icon-512.png` | Installable PWA & iOS `apple-touch-icon` PNG icons |
-| `assets/vendor/dexie.min.js` | Vendored official `Dexie.js` IndexedDB wrapper |
-| `assets/db.js` | `window.EngDB`: `EnglishWorkbookDB` IndexedDB engine, `localStorage` migration & write-through, Mistake Bank SRS, `.json` backup schema validator, strict HTML sanitizer (`sanitizeCurriculumHtml`), and hardened sync engine |
-| `assets/app.js` | Study desk, roadmap, vocabulary bank, Mistake Bank SRS drawer & backup controller |
-| `assets/lesson.js` | Lesson workbench, practice grading & automatic SRS mistake capture |
-| `assets/style.css` | Editorial workbook design system (light & dark themes) |
-| `data/curriculum.js` | `window.ENGLISH_CURRICULUM`: `meta`, `stages`, `days` (180 lessons, 2,222 unique words, 6,480 exercises) |
-| `sw.js`, `manifest.json`, `vercel.json` | Offline Service Worker (`v7`), PWA manifest, and strict CSP/security headers |
+| `wrangler.jsonc`, `.node-version` | Cloudflare Workers Static Assets config (`./dist`, `404-page`, `auto-trailing-slash`) & pinned Node 24 |
+| `scripts/build-dist.js` | Builds content-hashed `dist/`, splits 180 daily JSON chunks, hashes WebP media, generates `dist/sw.js`, `dist/_headers`, `dist/.assetsignore` |
+| `scripts/build-curriculum.js`, `scripts/generate-practice-days.js`, `scripts/validate-curriculum.js` | Curriculum compiler, deduplicated Even-day generator, deterministic `vid`/`qid` + legacy map emitter, and Content Lint |
+| `scripts/fetch-vocab-images.js` | Resumable build-time Wikimedia/Openverse/(optional Pexels) image pipeline + `sharp` `480×320` WebP optimizer |
+| `scripts/test-offline-and-security.js` | Automated v4 test suite (HTML sanitizer, strict CSP, `dist/` 180-day round-trip parity, `_headers` & `sw.js`, Dexie v2 / Backup v1+v2 / 60-day SRS simulation, WebP manifest integrity) |
+| `index.html`, `lesson.html`, `404.html` | 4-tab Study Portal, focused 4-step Lesson Workbench, and custom 404 page |
+| `assets/theme-init.js` | Synchronous `<head>` theme & font-size initializer (zero inline script) |
+| `assets/data-loader.js` | `window.EngData`: async hashed chunk loader (`getIndex`, `getDay`, `getVocabIndex`, `getGrammarIndex`, `getLegacyIdMap`, `prefetchDayMedia`, `prefetchStageMedia`) |
+| `assets/db.js` | `window.EngDB`: Dexie v2 IndexedDB engine (`8` tables), anti-avalanche SRS, `wordDiff`, `sanitizeCurriculumHtml`, Backup v1/v2 validator & multi-tab `versionchange` safety |
+| `assets/audio.js`, `assets/recorder.js` | Offline-first `speechSynthesis` (`localService` priority) & client-only `MediaRecorder` wrapper |
+| `assets/vocab-concepts.js` | `window.EngVocabVisual`: lazy WebP card renderer with attribution popover, CSP-safe SVG Concept Card & capturing `error` offline fallback |
+| `assets/app.js`, `assets/lesson.js`, `assets/style.css` | 4-tab Study Portal controller, Dual Guided/Exam Lesson Workbench, and Warm Academic Studio WCAG AA+ CSS |
+| `data/curriculum.js`, `data/legacy-id-map.json`, `data/vocab-images-manifest.json`, `media/vocab/*.webp` | Compiled curriculum, v3→v4 migration map, and curated vocabulary media |
 
-## Local IndexedDB Schema (`EnglishWorkbookDB`)
+## Local IndexedDB Schema (`EnglishWorkbookDB` v2)
 
-`assets/db.js` initializes `EnglishWorkbookDB` via Dexie (requesting `navigator.storage.persist()` safely), automatically migrates existing `eng:*` `localStorage` data on first run, and maintains write-through sync across tabs:
+Only 4 lightweight instant-paint keys (`theme`, `name`, `lastDay`, `fontSize`) mirror to `localStorage`; all learning data lives durably in IndexedDB (Dexie 4.4.7):
 
-| Table | Primary Key & Indexes | Stored Fields |
+| Table | Primary Key & Indexes | Purpose |
 | --- | --- | --- |
-| `profile` | `id` (`'main'`) | `{ id, name, theme, streak: { count, last }, lastDay, syncUrl, migratedAt, updatedAt }` |
-| `dayScores` | `day, completed, updatedAt` | `{ day, score, total, pct, completed, updatedAt }` |
-| `vocabSrs` | `word, day, cefr, mastered, box, nextReviewAt, updatedAt` | `{ word, day, cefr, mastered, box, nextReviewAt, updatedAt }` |
-| `mistakes` | `id, day, cefr, part, resolved, nextReviewAt, updatedAt` | `{ id, day, cefr, part, prompt, userAnswer, answer, hint, options?, wrongCount, box, nextReviewAt, resolved, updatedAt }` |
-
-## Mistake Bank & Spaced Repetition (`#mistake-modal`)
-
-* **Automatic Capture:** Every wrong answer submitted in `lesson.html` Step 4 is automatically saved into `mistakes` (`box = 1`, `resolved = false`, `wrongCount++`).
-* **SRS Progression:** Retrying and answering right inside a lesson promotes the question's Leitner SRS box (`box 1 → 2 → 3`). Answering right inside **Sổ tay câu sai** (`#mistake-modal` on `index.html`) using contraction-aware matching (`won't` = `will not`, `I've` = `I have`, etc.) promotes its SRS box, schedules `nextReviewAt`, and marks it **Đã khắc phục (`resolved = true`)**.
-
-## `.json` Backup Export / Import
-
-Open **Học viên** (`#account-modal` — *Hồ sơ & Dữ liệu Offline*) on `index.html`:
-
-* **Xuất file sao lưu (`.json`):** Downloads `english-workbook-backup-YYYY-MM-DD.json` containing all 4 IndexedDB tables and immediately revokes the temporary `ObjectURL`.
-* **Nhập file sao lưu (`.json`):** Enforces a `<= 5 MB` size cap, blocks `__proto__`, `constructor`, and `prototype` keys at every nesting level, validates day bounds (`1..180`), score bounds (`0 <= score <= total`), CEFR enums, string lengths, and `syncUrl` format before writing to IndexedDB.
-* **Xoá dữ liệu trên máy:** Clears IndexedDB and `localStorage` after user confirmation.
-
-## Security & Offline Hardening
-
-1. **100% Self-Hosted Offline PWA (`sw.js` `english-learning-app-v7`):** Precaches the HTML shell, JS/CSS, Dexie, all 39 `.woff2` font files, icons, and `data/curriculum.js`. Uses **Network-First** (with synchronous `res.clone()`) for HTML navigation and **Stale-While-Revalidate** (with `Response.error()` fallback) for static assets and curriculum data.
-2. **Strict Content-Security-Policy (`vercel.json`):** Zero inline scripts (`assets/theme-init.js` handles `<head>` theme setup), enforcing `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`.
-3. **Allowlist HTML Sanitizer (`sanitizeCurriculumHtml`):** Strips `<script>`, `<iframe>`, `<object>`, `<svg>`, `style` attributes, `on*` handlers, and `javascript:`/`data:` URLs before any `innerHTML` rendering of curriculum grammar explanations or examples, preserving only allowlisted formatting tags and validated `class` tokens.
-4. **Optional Google Sheets Sync Hardening:** Only accepts empty string (offline-only default) or valid HTTPS URLs matching `^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$`. Uses `navigator.sendBeacon` on `visibilitychange` (`hidden`) with `fetch(..., { mode: 'no-cors', keepalive: true })` fallback so tab-close sync is never dropped.
+| `profile` | `id` (`'main'`) | Learner name, theme, streak & freeze shields, `lastDay`, `skippedStages`, optional `syncUrl` |
+| `dayScores` | `day, completed, updatedAt` | Best score, completion state & timestamp per day (`1..180`) |
+| `vocabSrs` | `word, vid, day, cefr, mastered, box, dueDate, nextReviewAt, updatedAt` | Local-date SRS state, interval, lapses & priority for core vocabulary |
+| `mistakes` | `id, qid, day, cefr, part, resolved, box, dueDate, nextReviewAt, updatedAt` | First-attempt captured mistakes & SRS progression |
+| `drafts` | `day, contentVersion, updatedAt` | 500ms debounced practice answers, first-attempt records, flags & mode |
+| `studyLogs` | `date` (`YYYY-MM-DD`) | Active minutes, sessions, reviewed cards & per-part accuracy (`mc/fill/build/trans/review`) |
+| `settings` | `key` | `fontSize`, `dailyGoalMinutes`, `ttsRate`, `ttsAccent`, `showVocabImages`, `flashcardVisualClue`, `lastBackupPromptDate` |
+| `annotations` | `id, kind, refId, bookmarked, updatedAt` | Personal bookmarks & notes (`<= 2,000` chars) on days and vocabulary |
 
 ## Course Structure
 
-| Stage | CEFR | Days | Base Days | Name |
+| Stage | CEFR | Days | Core Vocab | Name |
 | --- | --- | --- | --- | --- |
-| 1 | A1 | 1 to 14 | 1 to 7 | Chặng 1 · Nền tảng A1 (A1 Foundation) |
-| 2 | A2 | 15 to 30 | 8 to 15 | Chặng 2 · Xây dựng câu A2 (A2 Building Blocks) |
-| 3 | A2+ | 31 to 46 | 16 to 23 | Chặng 3 · Cầu nối Trung cấp A2+ (A2+ Bridge) |
-| 4 | B1 | 47 to 60 | 24 to 30 | Chặng 4 · Làm chủ B1 (B1 Mastery) |
-| 5 | B1+ | 61 to 120 | 31 to 60 | Chặng 5 · Bứt phá Trung cấp B1+ (B1+ Upper-Intermediate) |
-| 6 | B2 | 121 to 180 | 61 to 90 | Chặng 6 · Tinh thông Học thuật B2 (B2 Academic Mastery) |
+| 1 | A1 | 1–14 | 100 | Chặng 1 · Nền tảng A1 (A1 Foundation) |
+| 2 | A2 | 15–30 | 110 | Chặng 2 · Xây dựng câu A2 (A2 Building Blocks) |
+| 3 | A2+ | 31–46 | 112 | Chặng 3 · Cầu nối Trung cấp A2+ (A2+ Bridge) |
+| 4 | B1 | 47–60 | 100 | Chặng 4 · Làm chủ B1 (B1 Mastery) |
+| 5 | B1+ | 61–120 | 360 | Chặng 5 · Bứt phá Trung cấp B1+ (B1+ Upper-Intermediate) |
+| 6 | B2 | 121–180 | 360 | Chặng 6 · Tinh thông Học thuật B2 (B2 Academic Mastery) |

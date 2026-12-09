@@ -1,21 +1,33 @@
-/* English Learning App: Roadmap, Study Desk, Mistake Bank SRS & Offline DB Backup Controller (index.html)
- * Backed by window.EngDB (Dexie IndexedDB + write-through localStorage + strict .json backup).
+/* English Learning App v4.0 — 4-Tab Study Portal Controller (index.html)
+ * Hash-routed (#/today, #/roadmap, #/review, #/profile), async split-data (EngData),
+ * Dexie v2 + Unified Anti-Avalanche SRS (EngDB), Offline TTS (EngAudio),
+ * Illustrated Vocab + Semantic Concept Cards (EngVocabVisual).
+ * Strictly CSP-safe: no inline styles, no inline DOM event attributes.
  */
 (function () {
   'use strict';
 
-  var CUR = window.ENGLISH_CURRICULUM || { days: [], stages: [], meta: {} };
-  var DAYS = CUR.days || [];
-  var TOTAL_DAYS = DAYS.length || 180;
   var DB = window.EngDB;
+  var DATA = window.EngData;
+  var AUDIO = window.EngAudio;
+  var VISUAL = window.EngVocabVisual;
 
   var STAGE_NAMES = {
-    1: 'Chặng 1 · Nền tảng A1 (A1 Foundation)',
-    2: 'Chặng 2 · Xây dựng câu A2 (A2 Building Blocks)',
-    3: 'Chặng 3 · Cầu nối Trung cấp A2+ (A2+ Bridge)',
-    4: 'Chặng 4 · Làm chủ B1 (B1 Mastery)',
-    5: 'Chặng 5 · Bứt phá Trung cấp B1+ (B1+ Upper-Intermediate)',
-    6: 'Chặng 6 · Tinh thông Học thuật B2 (B2 Academic Mastery)'
+    1: 'Chặng 1 · Nền tảng A1',
+    2: 'Chặng 2 · Xây dựng câu A2',
+    3: 'Chặng 3 · Cầu nối Trung cấp A2+',
+    4: 'Chặng 4 · Làm chủ B1',
+    5: 'Chặng 5 · Bứt phá Trung cấp B1+',
+    6: 'Chặng 6 · Tinh thông Học thuật B2'
+  };
+
+  var STAGE_CEFR = {
+    1: 'A1',
+    2: 'A2',
+    3: 'A2+',
+    4: 'B1',
+    5: 'B1+',
+    6: 'B2'
   };
 
   var PART_LABELS = {
@@ -25,6 +37,49 @@
     trans: 'Viết lại câu',
     review: 'Ôn tập'
   };
+
+  var VALID_TABS = ['today', 'roadmap', 'review', 'profile'];
+  var VALID_REVIEW_SUBTABS = ['srs', 'vocab', 'drill'];
+  var VOCAB_PAGE_SIZE = 100;
+
+  /* ---------- state ---------- */
+  var INDEX = null;
+  var DAYS = [];
+  var TOTAL_DAYS = 180;
+  var VOCAB_LIST = null;       // lazy-loaded array of 1,142 core vocab
+  var VOCAB_BY_WORD = {};
+  var VOCAB_BY_VID = {};
+  var VOCAB_HAY_BY_DAY = null; // lazy-loaded map day -> normalized vocab text
+  var GRAMMAR_LIST = null;     // lazy-loaded array of 72 grammar topics
+
+  var activeTab = 'today';
+  var activeReviewSubtab = 'srs';
+
+  var roadmapState = { status: 'all', q: '', openStages: {} };
+  var vocabState = { q: '', filter: 'all', page: 1 };
+  var mistakeState = { q: '', filter: 'unresolved' };
+  var grammarDictState = { q: '', stage: 'all' };
+  var annotationFilter = 'all';
+
+  var srsSession = {
+    queue: [],
+    index: 0,
+    completed: 0,
+    revealed: false,
+    recallChecked: false,
+    recallFeedback: null,
+    meta: null
+  };
+
+  var drillSession = {
+    items: [],
+    buildState: [],
+    results: {},
+    submitted: false
+  };
+
+  var waitingSwWorker = null;
+  var swReloading = false;
 
   /* ---------- tiny helpers ---------- */
   function $(id) { return document.getElementById(id); }
@@ -38,521 +93,1231 @@
     return String(s == null ? '' : s).toLowerCase()
       .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0111/g, 'd');
   }
-  function stripHtml(s) { return String(s == null ? '' : s).replace(/<[^>]*>/g, ' '); }
+  function stripHtml(s) { return String(s == null ? '' : s).replace(/<[^>]*>/g, ' ').replace(/\*\*/g, ''); }
   function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
   function closest(el, sel) { return el && el.closest ? el.closest(sel) : null; }
-  function icon(name) { return '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+  function icon(name, cls) {
+    return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  }
   function vocabKey(en) { return String(en || '').trim().toLowerCase(); }
+  function debounce(fn, ms) {
+    var t = null;
+    return function () {
+      var args = arguments, ctx = this;
+      clearTimeout(t);
+      t = setTimeout(function () { fn.apply(ctx, args); }, ms);
+    };
+  }
+  function lessonHref(dayNum, hash, extraParams) {
+    if (DATA && typeof DATA.getCleanLessonUrl === 'function') {
+      return DATA.getCleanLessonUrl(dayNum, hash, extraParams);
+    }
+    var q = 'day=' + dayNum;
+    if (extraParams) {
+      Object.keys(extraParams).forEach(function (k) {
+        if (extraParams[k] != null && extraParams[k] !== '') {
+          q += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(String(extraParams[k]));
+        }
+      });
+    }
+    return 'lesson.html?' + q + (hash ? '#' + String(hash).replace(/^#/, '') : '');
+  }
+  function speakText(text) {
+    if (!text) return;
+    if (AUDIO && typeof AUDIO.speak === 'function') {
+      AUDIO.speak(text);
+    }
+  }
+  function mdInline(s) {
+    var html = esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    return DB && DB.sanitizeCurriculumHtml ? DB.sanitizeCurriculumHtml(html) : html;
+  }
 
-  /* ---------- derived data ---------- */
-  var EX_FIELDS = ['multipleChoice', 'fillBlank', 'sentenceBuild', 'transformation', 'review'];
-  function dayVocabCount(d) { return (d.vocab || []).length; }
-  function dayQuestionCount(d) {
-    var e = d.exercises || {};
-    return EX_FIELDS.reduce(function (n, k) { return n + ((e[k] || []).length); }, 0);
-  }
-  function hasDialogue(d) { return !!(d.dialogue && d.dialogue.lines && d.dialogue.lines.length); }
-  function scoreText(day) {
-    var sc = DB.getDayScoresMap()[day];
-    if (!sc) return '';
-    return sc.score + '/' + sc.total;
-  }
-  function dayHaystack(d) {
-    var parts = [d.title, d.titleEn, d.dailyGoal, d.cefr, 'day ' + d.day, 'ngay ' + d.day];
-    if (d.grammar) parts.push(d.grammar.point);
-    (d.vocab || []).forEach(function (v) { parts.push(v.en, v.vi); });
-    return norm(stripHtml(parts.join(' | ')));
-  }
-  var HAY = {};
-  DAYS.forEach(function (d) { HAY[d.day] = dayHaystack(d); });
-
-  /* ---------- theme ---------- */
+  /* ---------- Theme & Font Size ---------- */
   function applyTheme(t) {
-    document.documentElement.setAttribute('data-theme', t);
+    var theme = t === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', theme);
     var btn = $('theme-toggle');
-    if (btn) btn.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
+    if (btn) btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
   }
+
+  function applyFontSize(fs) {
+    var size = (fs === 'sm' || fs === 'lg') ? fs : 'md';
+    document.documentElement.setAttribute('data-font-size', size);
+    var grp = $('pref-font-size');
+    if (grp) {
+      each(grp.querySelectorAll('[data-font-size]'), function (b) {
+        var on = b.getAttribute('data-font-size') === size;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+  }
+
   function initTheme() {
     var t = document.documentElement.getAttribute('data-theme');
     if (t !== 'dark' && t !== 'light') t = DB.getTheme();
     applyTheme(t);
     var btn = $('theme-toggle');
-    if (btn) btn.addEventListener('click', function () {
-      var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      DB.setTheme(next);
-      applyTheme(next);
-    });
+    if (btn) {
+      btn.addEventListener('click', function () {
+        var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        DB.setTheme(next);
+        applyTheme(next);
+      });
+    }
   }
 
-  /* ---------- speech ---------- */
-  var speakTimer = null;
-  function pickVoice() {
-    try {
-      var vs = window.speechSynthesis.getVoices() || [], pick = null, k;
-      for (k = 0; k < vs.length && !pick; k++) if (/^en[-_]US$/i.test(vs[k].lang || '')) pick = vs[k];
-      for (k = 0; k < vs.length && !pick; k++) if (/^en/i.test(vs[k].lang || '')) pick = vs[k];
-      return pick;
-    } catch (e) { return null; }
-  }
-  function speak(text) {
-    if (!('speechSynthesis' in window) || typeof window.SpeechSynthesisUtterance === 'undefined' || !text) return;
-    clearTimeout(speakTimer);
-    try { window.speechSynthesis.cancel(); } catch (e) {}
-    speakTimer = setTimeout(function () {
-      try {
-        var u = new SpeechSynthesisUtterance(String(text));
-        u.lang = 'en-US';
-        u.rate = 0.9;
-        var v = pickVoice();
-        if (v) u.voice = v;
-        if (window.speechSynthesis.paused && window.speechSynthesis.resume) window.speechSynthesis.resume();
-        window.speechSynthesis.speak(u);
-      } catch (e) {}
-    }, 60);
-  }
-
-  /* ---------- modals ---------- */
-  var lastOpener = null;
+  /* ---------- Modals / Drawers ---------- */
+  var lastModalOpener = null;
   function openModal(el, opener) {
     if (!el) return;
-    lastOpener = opener || document.activeElement;
+    lastModalOpener = opener || document.activeElement;
     el.hidden = false;
     document.body.classList.add('modal-open');
-    var first = el.querySelector('input:not([hidden]), select, button:not([data-close-modal])');
-    if (first && first.focus) setTimeout(function () { first.focus(); }, 0);
+    var focusable = el.querySelector('input:not([hidden]), select, button:not([data-close-modal])');
+    if (focusable && focusable.focus) setTimeout(function () { focusable.focus(); }, 0);
   }
   function closeModal(el) {
     if (!el || el.hidden) return;
     el.hidden = true;
-    if (!document.querySelector('.modal:not([hidden])')) document.body.classList.remove('modal-open');
-    if (lastOpener && lastOpener.focus) { try { lastOpener.focus(); } catch (e) {} }
-  }
-  function wireModal(el, openBtnId, closeIds, onOpen) {
-    if (!el) return;
-    var openBtn = $(openBtnId);
-    if (openBtn) openBtn.addEventListener('click', function () {
-      if (onOpen) onOpen();
-      openModal(el, openBtn);
-    });
-    closeIds.forEach(function (id) {
-      var b = $(id);
-      if (b) b.addEventListener('click', function () { closeModal(el); });
-    });
-    each(el.querySelectorAll('[data-close-modal]'), function (b) {
-      b.addEventListener('click', function () { closeModal(el); });
-    });
+    if (!document.querySelector('.modal:not([hidden])')) {
+      document.body.classList.remove('modal-open');
+    }
+    if (lastModalOpener && lastModalOpener.focus) {
+      try { lastModalOpener.focus(); } catch (e) {}
+    }
   }
   document.addEventListener('keydown', function (ev) {
-    if (ev.key !== 'Escape') return;
-    each(document.querySelectorAll('.modal:not([hidden])'), closeModal);
+    if (ev.key === 'Escape') {
+      each(document.querySelectorAll('.modal:not([hidden])'), closeModal);
+    }
   });
 
-  /* ---------- header stats & mistake badge ---------- */
-  function renderStats() {
-    setText('streak-count', String(DB.getStreak()));
-    setText('completed-count', DB.getCompletedDays().length + '/' + TOTAL_DAYS);
-    var nm = (DB.getProfile().name || '').trim();
-    setText('student-name-label', nm || 'Học viên');
+  /* ---------- PWA Update Banner, DB Status Banner & Migration Receiver ---------- */
+  function showPwaUpdateBanner(worker) {
+    waitingSwWorker = worker;
+    var b = $('pwa-update-banner');
+    if (b) b.hidden = false;
+  }
 
-    var unresolved = DB.getUnresolvedMistakeCount();
-    var pill = $('mistake-badge-count');
-    if (pill) {
-      pill.hidden = unresolved === 0;
-      pill.textContent = String(unresolved);
+  function initServiceWorker() {
+    var updBtn = $('pwa-update-btn');
+    if (updBtn) {
+      updBtn.addEventListener('click', function () {
+        if (waitingSwWorker) {
+          waitingSwWorker.postMessage({ type: 'SKIP_WAITING' });
+        } else {
+          window.location.reload();
+        }
+      });
     }
-    var todayMistakeBtn = $('today-mistake-btn');
-    if (todayMistakeBtn) {
-      todayMistakeBtn.hidden = unresolved === 0;
-      setText('today-mistake-label', 'Ôn ' + unresolved + ' câu sai');
+    var disBtn = $('pwa-update-dismiss');
+    if (disBtn) {
+      disBtn.addEventListener('click', function () {
+        var b = $('pwa-update-banner');
+        if (b) b.hidden = true;
+      });
+    }
+
+    if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (swReloading) return;
+      swReloading = true;
+      window.location.reload();
+    });
+
+    navigator.serviceWorker.register('sw.js').then(function (reg) {
+      if (!reg) return;
+      if (reg.waiting) showPwaUpdateBanner(reg.waiting);
+      reg.addEventListener('updatefound', function () {
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', function () {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            showPwaUpdateBanner(nw);
+          }
+        });
+      });
+      if (typeof reg.update === 'function') reg.update().catch(function () {});
+    }).catch(function () {});
+  }
+
+  function initDbStatusBanner() {
+    var reloadBtn = $('db-reload-btn');
+    if (reloadBtn) reloadBtn.addEventListener('click', function () { window.location.reload(); });
+    var expBtn = $('db-emergency-export-btn');
+    if (expBtn) expBtn.addEventListener('click', function () { DB.exportBackupToFile(); });
+
+    function handleStatus(st) {
+      if (!st) return;
+      var banner = $('db-status-banner');
+      if (!banner) return;
+      if (st.status === 'versionchange' || st.status === 'blocked' || st.status === 'error') {
+        setText('db-status-msg', st.message || 'Cơ sở dữ liệu vừa thay đổi phiên bản ở tab khác. Hãy tải lại trang.');
+        banner.hidden = false;
+      } else if (st.status === 'ready') {
+        banner.hidden = true;
+      }
+    }
+    if (typeof DB.onStatusChange === 'function') {
+      DB.onStatusChange(handleStatus);
+    }
+    if (typeof DB.getStorageStatus === 'function') {
+      handleStatus(DB.getStorageStatus());
     }
   }
 
-  /* ---------- today card ---------- */
-  function pickToday() {
-    var done = DB.getCompletedDays();
+  function initBackupReminder() {
+    var expBtn = $('reminder-export-btn');
+    if (expBtn) {
+      expBtn.addEventListener('click', function () {
+        if (DB.exportBackupToFile()) {
+          DB.markBackupPrompted();
+          var b = $('backup-reminder-banner');
+          if (b) b.hidden = true;
+        }
+      });
+    }
+    var disBtn = $('reminder-dismiss-btn');
+    if (disBtn) {
+      disBtn.addEventListener('click', function () {
+        DB.markBackupPrompted();
+        var b = $('backup-reminder-banner');
+        if (b) b.hidden = true;
+      });
+    }
+  }
+
+  function refreshBackupReminder() {
+    var b = $('backup-reminder-banner');
+    if (!b || typeof DB.shouldPromptBackup !== 'function') return;
+    b.hidden = !DB.shouldPromptBackup();
+  }
+
+  function initMigrationReceiver() {
+    var disBtn = $('migration-dismiss-btn');
+    if (disBtn) {
+      disBtn.addEventListener('click', function () {
+        var b = $('migration-banner');
+        if (b) b.hidden = true;
+      });
+    }
+
+    function isAllowedMigrationOrigin(origin) {
+      if (!origin || typeof origin !== 'string') return false;
+      if (origin === window.location.origin) return true;
+      return /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
+    }
+
+    window.addEventListener('message', function (ev) {
+      if (!ev || !isAllowedMigrationOrigin(ev.origin)) return;
+      var data = ev.data;
+      if (!data || typeof data !== 'object') return;
+      var payload = (data.type === 'ELA_MIGRATE_BACKUP' && data.backup) ? data.backup : data;
+      var check = DB.validateBackupObject(payload);
+      if (!check.ok) return;
+
+      var msg = 'Nhận được dữ liệu sao lưu từ ' + ev.origin + ' (' +
+        (check.clean.dayScores.length) + ' bài học, ' +
+        (check.clean.vocabSrs.length) + ' từ vựng, ' +
+        (check.clean.mistakes.length) + ' câu sai). Nhập vào ứng dụng ngay?';
+      if (!window.confirm(msg)) return;
+
+      DB.importBackupObject(payload, { keepExtendedOnV1Import: true }).then(function (res) {
+        if (!res || !res.ok) return;
+        applyTheme(DB.getTheme());
+        applyFontSize(DB.getSetting('fontSize'));
+        refreshAll();
+        var b = $('migration-banner');
+        setText('migration-msg', 'Đã chuyển dữ liệu thành công từ địa chỉ cũ (' + res.stats.completedDays + ' bài hoàn thành, ' + res.stats.masteredVocab + ' từ vựng).');
+        if (b) b.hidden = false;
+        try {
+          if (ev.source && typeof ev.source.postMessage === 'function') {
+            ev.source.postMessage({ type: 'ELA_IMPORT_OK' }, ev.origin);
+          }
+        } catch (e) {}
+      });
+    });
+
+    if (location.hash === '#import' || location.hash === '#/import') {
+      var b = $('migration-banner');
+      setText('migration-msg', 'Sẵn sàng nhận dữ liệu chuyển từ phiên bản Vercel cũ. Nếu trang cũ không tự gửi, bạn có thể nhập tệp .json trong tab Hồ sơ.');
+      if (b) b.hidden = false;
+      try {
+        if (window.opener && typeof window.opener.postMessage === 'function') {
+          window.opener.postMessage({ type: 'ELA_IMPORT_READY' }, '*');
+        }
+      } catch (e) {}
+    }
+  }
+
+  /* ---------- Hash Router (#/today, #/roadmap, #/review, #/profile) ---------- */
+  function parseHashRoute() {
+    var raw = String(location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+    if (!raw || raw === 'import') return { tab: 'today', sub: null };
+    var parts = raw.split('/');
+    var tab = VALID_TABS.indexOf(parts[0]) !== -1 ? parts[0] : 'today';
+    var sub = parts[1] || null;
+    return { tab: tab, sub: sub };
+  }
+
+  function activateTab(tab, sub, shouldFocus) {
+    if (VALID_TABS.indexOf(tab) === -1) tab = 'today';
+    activeTab = tab;
+
+    VALID_TABS.forEach(function (t) {
+      var sec = $('view-' + t);
+      if (sec) sec.hidden = (t !== tab);
+    });
+
+    each(document.querySelectorAll('[data-nav]'), function (a) {
+      var on = a.getAttribute('data-nav') === tab;
+      a.classList.toggle('is-active', on);
+      if (on) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    });
+
+    if (tab === 'review') {
+      var nextSub = (sub && VALID_REVIEW_SUBTABS.indexOf(sub) !== -1) ? sub : activeReviewSubtab;
+      activateReviewSubtab(nextSub);
+    } else if (tab === 'today') {
+      renderToday();
+    } else if (tab === 'roadmap') {
+      renderRoadmap();
+    } else if (tab === 'profile') {
+      renderProfile();
+    }
+
+    if (shouldFocus) {
+      var heading = $('view-' + tab) && $('view-' + tab).querySelector('h1, h2');
+      if (heading) {
+        heading.setAttribute('tabindex', '-1');
+        try { heading.focus({ preventScroll: true }); } catch (e) {}
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  function initRouter() {
+    window.addEventListener('hashchange', function () {
+      var r = parseHashRoute();
+      activateTab(r.tab, r.sub, true);
+    });
+  }
+
+  /* ---------- Lazy Vocab & Grammar Loaders ---------- */
+  function ensureVocabLoaded() {
+    if (VOCAB_LIST) return Promise.resolve(VOCAB_LIST);
+    return DATA.getVocabIndex().then(function (list) {
+      VOCAB_LIST = Array.isArray(list) ? list : [];
+      VOCAB_BY_WORD = {};
+      VOCAB_BY_VID = {};
+      VOCAB_HAY_BY_DAY = {};
+      VOCAB_LIST.forEach(function (v) {
+        if (!v) return;
+        if (v.vid) VOCAB_BY_VID[v.vid] = v;
+        var wk = vocabKey(v.en);
+        if (wk && !VOCAB_BY_WORD[wk]) VOCAB_BY_WORD[wk] = v;
+        if (v.day) {
+          VOCAB_HAY_BY_DAY[v.day] = (VOCAB_HAY_BY_DAY[v.day] || '') + ' ' + norm((v.en || '') + ' ' + (v.vi || ''));
+        }
+      });
+      return VOCAB_LIST;
+    });
+  }
+
+  function ensureGrammarLoaded() {
+    if (GRAMMAR_LIST) return Promise.resolve(GRAMMAR_LIST);
+    return DATA.getGrammarIndex().then(function (list) {
+      GRAMMAR_LIST = Array.isArray(list) ? list : [];
+      return GRAMMAR_LIST;
+    });
+  }
+
+  /* ---------- Topbar Stats & Due Badges ---------- */
+  function renderTopbarMeta() {
+    var streakInfo = DB.getStreakInfo();
+    setText('topbar-streak-count', String(streakInfo.count));
+    var nm = (DB.getProfile().name || '').trim();
+    setText('desk-profile-label', nm ? nm.slice(0, 18) : 'Hồ sơ');
+
+    var q = DB.getUnifiedReviewQueue({ cap: 40, catchUp: true });
+    var due = q.totalDue || 0;
+    ['desk-due-badge', 'mobile-due-badge'].forEach(function (id) {
+      var pill = $(id);
+      if (!pill) return;
+      pill.hidden = due === 0;
+      pill.textContent = due > 99 ? '99+' : String(due);
+    });
+  }
+
+  /* ---------- TAB 1: HÔM NAY (#/today) — Session Composer ---------- */
+  function pickTodayDay() {
+    if (!DAYS.length) return null;
+    var doneSet = new Set(DB.getCompletedDays());
+    var skipped = DB.getSkippedStages();
     var last = DB.getLastDay();
-    if (last && done.indexOf(last) === -1) return last;
-    for (var i = (last || 0) + 1; i <= TOTAL_DAYS; i++) if (done.indexOf(i) === -1) return i;
-    for (var j = 1; j <= TOTAL_DAYS; j++) if (done.indexOf(j) === -1) return j;
-    return last || 1;
+
+    if (last) {
+      var lastObj = DAYS.find(function (d) { return d.day === last; });
+      if (lastObj && !doneSet.has(last) && !skipped[lastObj.stage]) return lastObj;
+    }
+    for (var i = 0; i < DAYS.length; i++) {
+      var d = DAYS[i];
+      if (!doneSet.has(d.day) && !skipped[d.stage]) return d;
+    }
+    for (var j = 0; j < DAYS.length; j++) {
+      if (!doneSet.has(DAYS[j].day)) return DAYS[j];
+    }
+    return DAYS[Math.max(0, Math.min(DAYS.length - 1, (last || 1) - 1))];
   }
 
   function renderToday() {
-    var n = pickToday();
-    var d = DAYS[n - 1];
+    var d = pickTodayDay();
     if (!d) return;
-    var done = DB.getCompletedDays().indexOf(d.day) !== -1;
+
+    var doneSet = new Set(DB.getCompletedDays());
+    var isDone = doneSet.has(d.day);
     var last = DB.getLastDay();
-    setText('today-day-badge', pad2(d.day));
-    var todayLabel = done ? 'Ôn lại bài đã xong' : (last === d.day ? 'Tiếp tục bài đang học' : 'Bài học hôm nay');
-    if (d.isPractice) {
-      todayLabel = 'Ngày bài tập ôn luyện (Ôn Ngày ' + pad2(d.reviewOfDay || (d.day - 1)) + ')';
+    var qWarmup = DB.getUnifiedReviewQueue({ cap: 15, maxMinutes: 5 });
+    var qFull = DB.getUnifiedReviewQueue({ cap: 40, maxMinutes: 10 });
+    var goalMin = DB.getSetting('dailyGoalMinutes') || 25;
+    var estMin = d.isExam ? Math.max(35, d.estimatedMinutes || 40) : (d.estimatedMinutes || goalMin);
+
+    setText('today-day-pill', 'Day ' + pad2(d.day));
+    var cefrEl = $('today-cefr');
+    if (cefrEl) { cefrEl.textContent = d.cefr; cefrEl.setAttribute('data-cefr', d.cefr); }
+
+    var modeEl = $('today-mode-pill');
+    if (modeEl) {
+      modeEl.className = 'pill-tag ' + (d.isExam ? 'pill-exam' : (d.isPractice ? 'pill-accent' : ''));
+      modeEl.textContent = d.isExam
+        ? 'Bài thi Cột mốc · Exam Mode'
+        : (d.isPractice ? ('Ngày Thực hành & Ôn SRS · Ôn Day ' + pad2(d.reviewOfDay || (d.day - 1))) : 'Ngày học mới');
     }
-    setText('today-label-text', todayLabel);
-    var cefr = $('today-cefr');
-    if (cefr) { cefr.textContent = d.cefr; cefr.setAttribute('data-cefr', d.cefr); }
-    setText('today-title', d.title + (d.titleEn ? ' / ' + d.titleEn : ''));
+
+    setText('today-minutes', '~' + estMin + ' phút');
+    setText('today-title', d.title + (d.titleEn ? ' — ' + d.titleEn : ''));
     setText('today-goal', d.dailyGoal || '');
-    setText('today-vocab-count', dayVocabCount(d) + ' từ mới');
-    setText('today-grammar-note', 'Công thức & cấu trúc');
-    setText('today-dialogue-note', hasDialogue(d) ? (d.dialogue.lines.length + ' câu hội thoại') : 'bài thi, không có hội thoại');
-    setText('today-practice-count', dayQuestionCount(d) + ' câu hỏi');
-    setText('today-minutes', 'Khoảng ' + (d.estimatedMinutes || 20) + ' phút');
-    var btn = $('today-start-btn');
-    if (btn) {
-      btn.setAttribute('href', 'lesson.html?day=' + d.day);
-      var label = btn.querySelector('.btn-label');
-      var txt = done ? 'Ôn lại Day ' + pad2(d.day) : (last === d.day ? 'Tiếp tục Day ' + pad2(d.day) : 'Bắt đầu Day ' + pad2(d.day));
-      if (label) label.textContent = txt; else btn.textContent = txt;
+
+    var steps = [];
+    if (d.isExam) {
+      steps = [
+        { no: '1', name: 'Ôn nhanh', note: d.vocabCount ? (d.vocabCount + ' từ tổng hợp') : 'Tóm tắt điểm ngữ pháp' },
+        { no: '2', name: 'Đề thi Cột mốc', note: (d.questionCount || 40) + ' câu tổng hợp 5 dạng' },
+        { no: '3', name: 'Bảng câu hỏi & Cờ', note: 'Exam Mode · Lưu nháp 2 lần ngồi' },
+        { no: '4', name: 'Phân tích kết quả', note: 'Đạt ≥ 70% hoàn thành (≥ 80% vượt chặng)' }
+      ];
+    } else if (d.isPractice) {
+      steps = [
+        { no: '1', name: 'Ôn SRS Hợp nhất', note: qFull.items.length ? (qFull.items.length + ' thẻ đến hạn · ≤ 10′') : 'Từ lõi Day ' + pad2(d.reviewOfDay || (d.day - 1)) },
+        { no: '2', name: 'Hệ thống Ngữ pháp', note: 'Tóm tắt & sửa lỗi kinh điển' },
+        { no: '3', name: 'Dictation & Ghi âm', note: 'Nghe chép chính tả & so sánh phát âm' },
+        { no: '4', name: 'Thực hành mới 100%', note: (d.questionCount || 18) + ' câu mới · Guided Mode' }
+      ];
+    } else {
+      steps = [
+        { no: '1', name: 'Từ vựng minh họa', note: (d.vocabCount || 12) + ' từ lõi + ' + (qWarmup.items.length ? (qWarmup.items.length + ' thẻ khởi động SRS') : 'Flashcard truy hồi') },
+        { no: '2', name: 'Ngữ pháp trọng tâm', note: 'Lý thuyết + 1 Quick Concept Check' },
+        { no: '3', name: 'Hội thoại & Nói', note: (d.dialogueLines || 6) + ' câu · Shadowing & Ghi âm' },
+        { no: '4', name: 'Guided Practice', note: 'Chấm lần thử đầu · ~20 câu cân bằng' }
+      ];
     }
-    var card = $('today-card');
-    if (card) card.setAttribute('data-day', String(d.day));
-    return n;
+
+    var stepsEl = $('today-session-steps');
+    if (stepsEl) {
+      stepsEl.innerHTML = steps.map(function (s) {
+        return '<li class="session-step">' +
+          '<div class="session-step-head"><span class="session-step-no">' + esc(s.no) + '</span><span class="session-step-name">' + esc(s.name) + '</span></div>' +
+          '<span class="session-step-note">' + esc(s.note) + '</span>' +
+        '</li>';
+      }).join('');
+    }
+
+    var ctaBtn = $('today-start-btn');
+    if (ctaBtn) {
+      ctaBtn.setAttribute('href', lessonHref(d.day));
+      var prefix = isDone ? 'Ôn lại Day ' + pad2(d.day) : (last === d.day ? 'Tiếp tục phiên hôm nay' : 'Bắt đầu phiên hôm nay');
+      setText('today-cta-label', prefix + ' · ~' + estMin + ' phút');
+    }
+
+    var draft = DB.getDraft(d.day, DATA.getContentVersion());
+    setText('today-cta-hint', draft
+      ? 'Đang có bản nháp dở của Day ' + pad2(d.day) + ' — bấm để tiếp tục ngay vị trí đang làm.'
+      : 'Session Composer tự ghép nhịp học ~25–30 phút/ngày, chống quá tải SRS.');
+
+    // Layer 2: Compact SRS Status Strip
+    var streakInfo = DB.getStreakInfo();
+    setText('strip-due-count', String(qFull.totalDue || 0));
+    setText('strip-streak-count', String(streakInfo.count));
+    setText('strip-freeze-count', streakInfo.freezes + '/' + streakInfo.maxFreezes);
+
+    // Layer 3: Current Stage Progress Card
+    var st = d.stage || 1;
+    var stageDays = DAYS.filter(function (x) { return x.stage === st; });
+    var stageDone = stageDays.filter(function (x) { return doneSet.has(x.day); }).length;
+    var stagePct = stageDays.length ? Math.round((stageDone / stageDays.length) * 100) : 0;
+
+    var stCefr = $('active-stage-cefr');
+    if (stCefr) { stCefr.textContent = STAGE_CEFR[st] || d.cefr; stCefr.setAttribute('data-cefr', STAGE_CEFR[st] || d.cefr); }
+    setText('active-stage-title', STAGE_NAMES[st] || ('Chặng ' + st));
+    setText('active-stage-count', stageDone + ' / ' + stageDays.length + ' ngày (' + stagePct + '%)');
+    var prog = $('active-stage-progress');
+    if (prog) prog.value = stagePct;
   }
 
-  /* ---------- roadmap ---------- */
-  var filterState = { stage: 'all', q: '' };
+  /* ---------- Stage Skip Modal ---------- */
+  function renderStageSkipModal() {
+    var box = $('stage-skip-list');
+    if (!box) return;
+    var doneSet = new Set(DB.getCompletedDays());
+    var skipped = DB.getSkippedStages();
 
-  function dayVisible(d, doneList) {
-    var done = doneList.indexOf(d.day) !== -1;
-    var st = filterState.stage;
-    if (st === 'practice' && !d.isPractice) return false;
+    box.innerHTML = [1, 2, 3, 4, 5, 6].map(function (st) {
+      var stDays = DAYS.filter(function (d) { return d.stage === st; });
+      var exams = stDays.filter(function (d) { return d.isExam; });
+      var milestone = exams.length ? exams[exams.length - 1] : stDays[stDays.length - 1];
+      var doneCount = stDays.filter(function (d) { return doneSet.has(d.day); }).length;
+      var skipInfo = skipped[st];
+      var cefr = STAGE_CEFR[st] || 'A1';
+
+      var statusBadge = '';
+      if (skipInfo && skipInfo.passed) {
+        statusBadge = '<span class="pill-tag pill-skipped">Đã vượt · ' + skipInfo.pct + '%</span>';
+      } else if (stDays.length && doneCount === stDays.length) {
+        statusBadge = '<span class="pill-tag pill-done">Đã hoàn thành</span>';
+      } else {
+        statusBadge = '<span class="pill-tag">Xong ' + doneCount + '/' + stDays.length + ' ngày</span>';
+      }
+
+      var href = milestone ? lessonHref(milestone.day, 'practice', { skipStage: st }) : '#';
+      return '<div class="skip-stage-row">' +
+        '<div class="skip-stage-info">' +
+          '<div class="stage-focus-title-row">' +
+            '<span class="cefr-tag" data-cefr="' + esc(cefr) + '">' + esc(cefr) + '</span>' +
+            '<strong>' + esc(STAGE_NAMES[st]) + '</strong>' +
+            statusBadge +
+          '</div>' +
+          '<span class="field-hint">Bài thi cột mốc: Day ' + (milestone ? pad2(milestone.day) : '--') + ' — ' + esc(milestone ? milestone.title : '') + '</span>' +
+        '</div>' +
+        '<a class="btn btn-soft btn-sm" href="' + esc(href) + '">' + (skipInfo ? 'Thi lại vượt chặng' : 'Thi vượt chặng') + '</a>' +
+      '</div>';
+    }).join('');
+  }
+
+  /* ---------- TAB 2: LỘ TRÌNH (#/roadmap) — 6 Accordions & 2-Day Unit Pairs ---------- */
+  function dayMatchesRoadmapFilter(d, doneSet, bookmarkSet, scoresMap, queryNorm) {
+    var st = roadmapState.status;
+    var isDone = doneSet.has(d.day);
+    if (st === 'incomplete' && isDone) return false;
+    if (st === 'completed' && !isDone) return false;
     if (st === 'exam' && !d.isExam) return false;
-    if (st === 'completed' && !done) return false;
-    if (/^[1-6]$/.test(st) && String(d.stage) !== st) return false;
-    if (filterState.q) {
-      var q = norm(filterState.q).trim();
-      if (q && HAY[d.day].indexOf(q) === -1) return false;
+    if (st === 'bookmarked' && !bookmarkSet.has(String(d.day))) return false;
+
+    if (queryNorm) {
+      var hay = norm([
+        d.title, d.titleEn, d.dailyGoal, d.grammarPoint, d.cefr,
+        'day ' + d.day, 'ngay ' + d.day, 'day ' + pad2(d.day)
+      ].join(' '));
+      var vocabHay = (VOCAB_HAY_BY_DAY && VOCAB_HAY_BY_DAY[d.day]) || '';
+      if (hay.indexOf(queryNorm) === -1 && vocabHay.indexOf(queryNorm) === -1) return false;
     }
     return true;
   }
 
-  function dayCardHtml(d, todayNo, doneList) {
-    var done = doneList.indexOf(d.day) !== -1;
-    var sc = scoreText(d.day);
-    var status = '';
-    var reviewDayStr = pad2(d.reviewOfDay || (d.day - 1));
-    if (done) status = '<span class="day-status">' + icon('check') + 'Hoàn thành</span>';
-    else if (d.isExam) status = '<span class="day-status">Bài thi Cột mốc</span>';
-    else if (d.isPractice) status = '<span class="day-status">Bài tập ôn luyện · Ngày ' + reviewDayStr + '</span>';
-    else if (d.day === todayNo) status = '<span class="day-status">Bài học hôm nay</span>';
-    else status = '<span class="day-status">' + dayVocabCount(d) + ' từ · ' + dayQuestionCount(d) + ' câu hỏi</span>';
-    var cls = 'day-card' + (done ? ' is-done' : '') + (d.isPractice ? ' is-practice' : '') + (d.isExam ? ' is-exam' : '') + (d.day === todayNo ? ' is-today' : '');
-    var extraDoneBadge = '';
-    if (done && d.isExam) extraDoneBadge = '<span class="day-status">Bài thi Cột mốc</span>';
-    else if (done && d.isPractice) extraDoneBadge = '<span class="day-status">Bài tập ôn luyện · Ngày ' + reviewDayStr + '</span>';
-    return '<li><a class="' + cls + '" href="lesson.html?day=' + d.day + '" data-day="' + d.day + '"' + (d.day === todayNo ? ' aria-current="step"' : '') + '>' +
-      '<span class="day-num">Day ' + pad2(d.day) + '</span>' +
-      '<span class="cefr-tag">' + esc(d.cefr) + '</span>' +
+  function renderDayCardHtml(d, todayDayNum, doneSet, bookmarkSet, scoresMap) {
+    var isDone = doneSet.has(d.day);
+    var isBm = bookmarkSet.has(String(d.day));
+    var sc = scoresMap[d.day];
+    var scoreStr = sc ? (sc.score + '/' + sc.total) : '';
+
+    var cls = 'day-card' +
+      (isDone ? ' is-done' : '') +
+      (d.isPractice ? ' is-practice' : '') +
+      (d.isExam ? ' is-exam' : '') +
+      (d.day === todayDayNum ? ' is-today' : '');
+
+    var kindLabel = d.isExam
+      ? 'Bài thi Cột mốc'
+      : (d.isPractice ? 'Thực hành & Ôn SRS' : 'Ngày học mới');
+
+    var statusText = isDone
+      ? icon('check', 'icon-sm') + ' Hoàn thành'
+      : (d.isExam ? 'Đề thi tổng hợp · ' + (d.questionCount || 0) + ' câu'
+        : (d.isPractice ? 'Ôn Day ' + pad2(d.reviewOfDay || (d.day - 1)) + ' · ' + (d.questionCount || 0) + ' câu mới'
+          : (d.vocabCount || 0) + ' từ lõi · ' + (d.questionCount || 0) + ' câu'));
+
+    return '<a class="' + cls + '" href="' + esc(lessonHref(d.day)) + '" data-day="' + d.day + '"' + (d.day === todayDayNum ? ' aria-current="step"' : '') + '>' +
+      '<div class="day-card-top">' +
+        '<span class="day-num">Day ' + pad2(d.day) + ' · ' + esc(kindLabel) + '</span>' +
+        '<span class="day-card-badges">' +
+          (isBm ? '<span class="pill-tag pill-accent" title="Đã đánh dấu">' + icon('bookmark-fill', 'icon-sm') + '</span>' : '') +
+          '<span class="cefr-tag" data-cefr="' + esc(d.cefr) + '">' + esc(d.cefr) + '</span>' +
+        '</span>' +
+      '</div>' +
       '<span class="day-title">' + esc(d.title) + '</span>' +
-      '<span class="day-title-en">' + esc(d.titleEn || '') + '</span>' +
+      (d.titleEn ? '<span class="day-title-en">' + esc(d.titleEn) + '</span>' : '') +
       '<span class="day-goal">' + esc(d.dailyGoal || '') + '</span>' +
-      '<span class="day-meta">' + status + extraDoneBadge +
-        (sc ? '<span class="day-score" title="Điểm cao nhất">' + esc(sc) + '</span>' : '') + '</span>' +
-    '</a></li>';
+      '<div class="day-meta">' +
+        '<span class="day-status">' + statusText + '</span>' +
+        (scoreStr ? '<span class="day-score" title="Điểm cao nhất">' + esc(scoreStr) + '</span>' : '') +
+      '</div>' +
+    '</a>';
+  }
+
+  function groupStageIntoUnitPairs(daysList) {
+    var pairs = [];
+    var i = 0;
+    while (i < daysList.length) {
+      var cur = daysList[i];
+      var next = daysList[i + 1];
+      // Pair Odd Lesson Day + immediately following Even Practice Day
+      if (!cur.isPractice && !cur.isExam && next && next.isPractice && next.day === cur.day + 1) {
+        pairs.push([cur, next]);
+        i += 2;
+      } else {
+        pairs.push([cur]);
+        i += 1;
+      }
+    }
+    return pairs;
   }
 
   function renderRoadmap() {
     var box = $('roadmap-container');
-    if (!box) return;
-    var todayNo = pickToday();
-    var html = '';
-    var shown = 0;
+    if (!box || !DAYS.length) return;
+
+    var todayObj = pickTodayDay();
+    var todayDayNum = todayObj ? todayObj.day : 1;
+    var activeStage = todayObj ? todayObj.stage : 1;
+
     var doneList = DB.getCompletedDays();
-    [1, 2, 3, 4, 5, 6].forEach(function (stageNo) {
-      var all = DAYS.filter(function (d) { return d.stage === stageNo; });
-      var days = all.filter(function (d) { return dayVisible(d, doneList); });
-      if (!days.length) return;
-      shown += days.length;
-      var doneCount = all.filter(function (d) { return doneList.indexOf(d.day) !== -1; }).length;
-      var first = all[0], last = all[all.length - 1];
-      html += '<section class="stage" data-stage="' + stageNo + '" aria-labelledby="stage-h-' + stageNo + '">' +
-        '<header class="stage-head">' +
-          '<h3 class="stage-title" id="stage-h-' + stageNo + '">' + esc(STAGE_NAMES[stageNo] || ('Stage ' + stageNo)) + '</h3>' +
-          '<p class="stage-range">Ngày ' + (first ? first.day : '') + ' đến ' + (last ? last.day : '') + ', xong ' + doneCount + ' trên ' + all.length + '</p>' +
-        '</header>' +
-        '<ol class="day-list">' + days.map(function (d) { return dayCardHtml(d, todayNo, doneList); }).join('') + '</ol>' +
-      '</section>';
-    });
+    var doneSet = new Set(doneList);
+    var scoresMap = DB.getDayScoresMap();
+    var skippedStages = DB.getSkippedStages();
+    var bookmarkSet = new Set(
+      DB.getAnnotations({ kind: 'day', bookmarkedOnly: true }).map(function (a) { return String(a.refId); })
+    );
+
+    var qNorm = norm(roadmapState.q).trim();
+    var isFiltering = roadmapState.status !== 'all' || !!qNorm;
+
+    var totalShown = 0;
+    var html = [1, 2, 3, 4, 5, 6].map(function (st) {
+      var allInStage = DAYS.filter(function (d) { return d.stage === st; });
+      var visible = allInStage.filter(function (d) {
+        return dayMatchesRoadmapFilter(d, doneSet, bookmarkSet, scoresMap, qNorm);
+      });
+      if (!visible.length) return '';
+      totalShown += visible.length;
+
+      var doneCount = allInStage.filter(function (d) { return doneSet.has(d.day); }).length;
+      var pct = allInStage.length ? Math.round((doneCount / allInStage.length) * 100) : 0;
+      var first = allInStage[0], last = allInStage[allInStage.length - 1];
+      var cefr = STAGE_CEFR[st] || (first ? first.cefr : 'A1');
+      var isSkipped = !!(skippedStages[st] && skippedStages[st].passed);
+
+      var shouldOpen = isFiltering
+        ? true
+        : (roadmapState.openStages[st] !== undefined ? roadmapState.openStages[st] : (st === activeStage));
+
+      var pairs = groupStageIntoUnitPairs(visible);
+      var pairsHtml = pairs.map(function (pair) {
+        var singleCls = pair.length === 1 ? ' is-single' : '';
+        return '<div class="unit-pair' + singleCls + '">' +
+          pair.map(function (d) { return renderDayCardHtml(d, todayDayNum, doneSet, bookmarkSet, scoresMap); }).join('') +
+        '</div>';
+      }).join('');
+
+      return '<details class="stage-acc" data-stage="' + st + '"' + (shouldOpen ? ' open' : '') + '>' +
+        '<summary class="stage-acc-summary">' +
+          '<div class="stage-acc-left">' +
+            icon('chevron-down', 'stage-acc-chevron') +
+            '<span class="cefr-tag" data-cefr="' + esc(cefr) + '">' + esc(cefr) + '</span>' +
+            '<span class="stage-acc-title">' + esc(STAGE_NAMES[st]) + '</span>' +
+            (isSkipped ? '<span class="pill-tag pill-skipped">Đã vượt chặng</span>' : '') +
+            '<span class="stage-acc-range">Day ' + (first ? pad2(first.day) : '') + '–' + (last ? pad2(last.day) : '') + '</span>' +
+          '</div>' +
+          '<div class="stage-acc-right">' +
+            '<span class="roadmap-progress-label">' + doneCount + '/' + allInStage.length + '</span>' +
+            '<progress class="meter-bar meter-compact" value="' + pct + '" max="100" aria-label="Tiến độ Chặng ' + st + '"></progress>' +
+          '</div>' +
+        '</summary>' +
+        '<div class="stage-acc-body">' +
+          '<div class="stage-acc-tools">' +
+            '<span class="stage-acc-status" data-prefetch-status="' + st + '">Hiển thị ' + visible.length + ' ngày học (nhóm theo cặp Ngày học ↔ Ngày thực hành).</span>' +
+            '<button class="btn btn-ghost btn-xs" type="button" data-prefetch-stage="' + st + '">' +
+              icon('image', 'icon-sm') + '<span>Tải trước ảnh Chặng ' + st + '</span>' +
+            '</button>' +
+          '</div>' +
+          '<div class="unit-pairs-grid">' + pairsHtml + '</div>' +
+        '</div>' +
+      '</details>';
+    }).join('');
+
     box.innerHTML = html;
     var empty = $('roadmap-empty');
-    if (empty) empty.hidden = shown > 0;
+    if (empty) empty.hidden = totalShown > 0;
 
-    var allChip = document.querySelector('#stage-filters [data-stage="all"]');
-    if (allChip) allChip.textContent = 'Tất cả (' + TOTAL_DAYS + ')';
-    var n = doneList.length;
-    setText('roadmap-progress-text', n + ' trên ' + TOTAL_DAYS + ' ngày');
+    setText('roadmap-progress-text', doneList.length + ' / ' + TOTAL_DAYS + ' ngày');
     var bar = $('roadmap-progress-bar');
-    if (bar) bar.style.width = Math.round(n / TOTAL_DAYS * 100) + '%';
+    if (bar) bar.value = Math.round((doneList.length / TOTAL_DAYS) * 100);
   }
 
-  function initFilters() {
-    var bar = $('stage-filters');
-    if (bar) {
-      bar.addEventListener('click', function (ev) {
-        var btn = closest(ev.target, '[data-stage]');
-        if (!btn || !bar.contains(btn)) return;
-        filterState.stage = btn.getAttribute('data-stage');
-        each(bar.querySelectorAll('[data-stage]'), function (b) {
-          var on = b === btn;
-          b.classList.toggle('is-active', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        });
+  function initRoadmap() {
+    var statusSel = $('roadmap-status-filter');
+    if (statusSel) {
+      statusSel.addEventListener('change', function () {
+        roadmapState.status = statusSel.value || 'all';
         renderRoadmap();
       });
     }
-    var search = $('lesson-search');
-    if (search) search.addEventListener('input', function () {
-      filterState.q = search.value || '';
-      renderRoadmap();
-    });
-  }
 
-  /* ---------- vocabulary bank ---------- */
-  var ALL_VOCAB = [];
-  var SEEN_VOCAB = {};
-  DAYS.forEach(function (d) {
-    (d.vocab || []).forEach(function (v) {
-      if (!v || !v.en) return;
-      var key = vocabKey(v.en);
-      if (SEEN_VOCAB[key]) return;
-      SEEN_VOCAB[key] = true;
-      ALL_VOCAB.push({ day: d.day, cefr: d.cefr, en: v.en, pos: v.pos, ipa: v.ipa, vi: v.vi, example: v.example });
-    });
-  });
-  var vocabState = { q: '', cefr: 'all' };
-
-  function renderVocab() {
-    var list = $('vocab-list');
-    if (!list) return;
-    var mastered = DB.getMasteredVocab();
-    var q = norm(vocabState.q).trim();
-    var items = ALL_VOCAB.filter(function (v) {
-      var f = vocabState.cefr;
-      if (f === 'mastered') { if (mastered.indexOf(vocabKey(v.en)) === -1) return false; }
-      else if (f === 'unmastered') { if (mastered.indexOf(vocabKey(v.en)) !== -1) return false; }
-      else if (f !== 'all' && v.cefr !== f) return false;
-      if (q && norm([v.en, v.vi, v.example, v.pos].join(' ')).indexOf(q) === -1) return false;
-      return true;
-    });
-    setText('vocab-count', items.length + ' trên ' + ALL_VOCAB.length + ' từ, đã thuộc ' + mastered.length);
-    if (!items.length) {
-      list.innerHTML = '<li class="empty">Không có từ vựng nào khớp.</li>';
-      return;
+    var searchInp = $('lesson-search');
+    if (searchInp) {
+      var onSearch = debounce(function () {
+        roadmapState.q = searchInp.value || '';
+        if (roadmapState.q.trim() && !VOCAB_HAY_BY_DAY) {
+          ensureVocabLoaded().then(function () { renderRoadmap(); }).catch(function () { renderRoadmap(); });
+        } else {
+          renderRoadmap();
+        }
+      }, 150);
+      searchInp.addEventListener('input', onSearch);
     }
-    list.innerHTML = items.map(function (v) {
-      var isM = mastered.indexOf(vocabKey(v.en)) !== -1;
-      return '<li class="vocab-item' + (isM ? ' is-mastered' : '') + '">' +
-        '<div class="vocab-main">' +
-          '<span class="vocab-word">' + esc(v.en) + '</span>' +
-          '<span class="vocab-pos">' + esc(v.pos || '') + '</span>' +
-          '<span class="vocab-ipa">' + esc(v.ipa || '') + '</span>' +
-          '<span class="cefr-tag">' + esc(v.cefr) + '</span>' +
-          '<span class="cefr-tag vocab-day" title="Từ này thuộc bài Day ' + pad2(v.day) + '">Day ' + pad2(v.day) + '</span>' +
-        '</div>' +
-        '<p class="vocab-vi">' + esc(v.vi || '') + '</p>' +
-        (v.example ? '<p class="vocab-example">' + esc(v.example) + '</p>' : '') +
-        '<div class="vocab-actions">' +
-          '<button type="button" class="btn btn-icon btn-sm" data-speak="' + esc(v.en) + '" aria-label="Phát âm ' + esc(v.en) + '">' + icon('speaker') + '</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-master="' + esc(v.en) + '" data-day="' + v.day + '" data-cefr="' + esc(v.cefr) + '" aria-pressed="' + (isM ? 'true' : 'false') + '">Đã thuộc</button>' +
-        '</div>' +
-      '</li>';
-    }).join('');
+
+    var container = $('roadmap-container');
+    if (container) {
+      container.addEventListener('toggle', function (ev) {
+        var det = ev.target;
+        if (!det || !det.classList || !det.classList.contains('stage-acc')) return;
+        var st = parseInt(det.getAttribute('data-stage'), 10);
+        if (st && roadmapState.status === 'all' && !roadmapState.q.trim()) {
+          roadmapState.openStages[st] = !!det.open;
+        }
+      }, true);
+
+      container.addEventListener('click', function (ev) {
+        var btn = closest(ev.target, '[data-prefetch-stage]');
+        if (!btn) return;
+        var st = parseInt(btn.getAttribute('data-prefetch-stage'), 10);
+        var statusEl = container.querySelector('[data-prefetch-status="' + st + '"]');
+        btn.disabled = true;
+        if (statusEl) statusEl.textContent = 'Đang chuẩn bị tải trước ảnh Chặng ' + st + '...';
+        DATA.prefetchStageMedia(st).then(function (res) {
+          btn.disabled = false;
+          if (statusEl) {
+            if (res && res.requested > 0) {
+              statusEl.textContent = res.swActive
+                ? 'Đã gửi tải trước ' + res.requested + ' ảnh minh họa Chặng ' + st + ' vào bộ nhớ Offline.'
+                : 'Tìm thấy ' + res.requested + ' ảnh Chặng ' + st + ' (tự động cache khi Service Worker sẵn sàng).';
+            } else {
+              statusEl.textContent = 'Chặng ' + st + ' hiện dùng thẻ khái niệm nhẹ hoặc chưa có ảnh WebP mới.';
+            }
+          }
+        }).catch(function () {
+          btn.disabled = false;
+          if (statusEl) statusEl.textContent = 'Không thể tải trước ảnh lúc này (kiểm tra kết nối mạng).';
+        });
+      });
+    }
+
+    // Grammar 72-Topic Dictionary Drawer
+    var gramModal = $('grammar-dict-modal');
+    var openGramBtn = $('open-grammar-dict-btn');
+    var closeGramBtn = $('close-grammar-dict-btn');
+    if (openGramBtn && gramModal) {
+      openGramBtn.addEventListener('click', function () {
+        openModal(gramModal, openGramBtn);
+        setText('grammar-dict-count', 'Đang tải 72 chủ điểm ngữ pháp...');
+        ensureGrammarLoaded().then(renderGrammarDict).catch(function () {
+          var list = $('grammar-dict-list');
+          if (list) list.innerHTML = '<p class="empty">Không thể tải từ điển ngữ pháp lúc này.</p>';
+        });
+      });
+    }
+    if (closeGramBtn && gramModal) {
+      closeGramBtn.addEventListener('click', function () { closeModal(gramModal); });
+    }
+    if (gramModal) {
+      each(gramModal.querySelectorAll('[data-close-modal]'), function (el) {
+        el.addEventListener('click', function () { closeModal(gramModal); });
+      });
+    }
+    var gSearch = $('grammar-dict-search');
+    if (gSearch) {
+      gSearch.addEventListener('input', debounce(function () {
+        grammarDictState.q = gSearch.value || '';
+        renderGrammarDict();
+      }, 150));
+    }
+    var gStage = $('grammar-dict-stage');
+    if (gStage) {
+      gStage.addEventListener('change', function () {
+        grammarDictState.stage = gStage.value || 'all';
+        renderGrammarDict();
+      });
+    }
   }
 
-  function initVocab() {
-    var modal = $('vocab-modal');
-    wireModal(modal, 'open-vocab-bank', ['close-vocab-btn'], renderVocab);
+  function renderGrammarDict() {
+    var listEl = $('grammar-dict-list');
+    if (!listEl || !GRAMMAR_LIST) return;
+    var q = norm(grammarDictState.q).trim();
+    var st = grammarDictState.stage;
 
-    var search = $('vocab-search');
-    if (search) search.addEventListener('input', function () { vocabState.q = search.value; renderVocab(); });
-    var sel = $('vocab-cefr-filter');
-    if (sel) sel.addEventListener('change', function () { vocabState.cefr = sel.value || 'all'; renderVocab(); });
-
-    var list = $('vocab-list');
-    if (list) list.addEventListener('click', function (ev) {
-      var sp = closest(ev.target, '[data-speak]');
-      if (sp) { speak(sp.getAttribute('data-speak')); return; }
-      var mb = closest(ev.target, '[data-master]');
-      if (mb) {
-        var word = mb.getAttribute('data-master');
-        var dayNo = parseInt(mb.getAttribute('data-day'), 10) || 1;
-        var cefr = mb.getAttribute('data-cefr') || 'A1';
-        var on = DB.toggleVocabMastered(word, { day: dayNo, cefr: cefr });
-        mb.setAttribute('aria-pressed', on ? 'true' : 'false');
-        var row = closest(mb, '.vocab-item');
-        if (row) row.classList.toggle('is-mastered', on);
-        setText('vocab-count', document.querySelectorAll('#vocab-list .vocab-item').length + ' trên ' + ALL_VOCAB.length + ' từ, đã thuộc ' + DB.getMasteredVocab().length);
-        scheduleSync();
-      }
-    });
-  }
-
-  /* ---------- Mistake Bank & SRS Review Modal (#mistake-modal) ---------- */
-  var mistakeState = { q: '', filter: 'unresolved' };
-
-  function renderMistakes() {
-    var list = $('mistake-list');
-    if (!list) return;
-    var all = DB.getMistakes();
-    var now = Date.now();
-    var q = norm(mistakeState.q).trim();
-
-    var unresolvedTotal = all.filter(function (m) { return !m.resolved; }).length;
-    var resolvedTotal = all.length - unresolvedTotal;
-
-    var items = all.filter(function (m) {
-      var f = mistakeState.filter;
-      var dueTs = Date.parse(m.nextReviewAt || '') || 0;
-      if (f === 'unresolved' && m.resolved) return false;
-      if (f === 'due' && m.resolved && dueTs > now) return false;
-      if (f === 'resolved' && !m.resolved) return false;
+    var filtered = GRAMMAR_LIST.filter(function (g) {
+      if (st !== 'all' && String(g.stage) !== st) return false;
       if (q) {
-        var hay = norm([m.prompt, m.answer, m.hint, m.cefr, 'day ' + m.day, 'ngay ' + m.day].join(' '));
+        var hay = norm([g.point, g.title, g.titleEn, stripHtml(g.explanation), g.cefr, 'day ' + g.day].join(' '));
         if (hay.indexOf(q) === -1) return false;
       }
       return true;
     });
 
-    setText('mistake-count', 'Hiện ' + items.length + ' câu · Cần khắc phục: ' + unresolvedTotal + ' · Đã khắc phục: ' + resolvedTotal);
-
-    if (!all.length) {
-      list.innerHTML = '<li class="empty">Chưa có câu sai nào được lưu. Khi bạn nộp bài ở Bước 4 (Bài tập), các câu trả lời chưa đúng sẽ tự động lưu vào Sổ tay SRS này để bạn ôn lại.</li>';
+    setText('grammar-dict-count', 'Hiển thị ' + filtered.length + ' / ' + GRAMMAR_LIST.length + ' chủ điểm ngữ pháp cốt lõi');
+    if (!filtered.length) {
+      listEl.innerHTML = '<p class="empty">Không tìm thấy chủ điểm ngữ pháp khớp với từ khóa.</p>';
       return;
     }
+
+    listEl.innerHTML = filtered.map(function (g) {
+      var cm = g.commonMistake;
+      return '<details class="grammar-dict-item">' +
+        '<summary>' +
+          '<span class="cefr-tag" data-cefr="' + esc(g.cefr) + '">' + esc(g.cefr) + '</span>' +
+          '<span class="pill-tag">Day ' + pad2(g.day) + '</span>' +
+          '<span>' + esc(stripHtml(g.point)) + '</span>' +
+        '</summary>' +
+        '<div class="grammar-dict-body">' +
+          '<div class="grammar-explanation">' + DB.sanitizeCurriculumHtml(g.explanation || '') + '</div>' +
+          (cm ? (
+            '<div class="mistake">' +
+              '<p class="mistake-row mistake-wrong">' + mdInline(cm.wrong || '') + '</p>' +
+              '<p class="mistake-row mistake-right">' + mdInline(cm.right || '') + '</p>' +
+              (cm.note ? '<p class="mistake-note">' + mdInline(cm.note) + '</p>' : '') +
+            '</div>'
+          ) : '') +
+          '<div><a class="btn btn-soft btn-xs" href="' + esc(lessonHref(g.day, 'grammar')) + '">Mở bài Day ' + pad2(g.day) + ' →</a></div>' +
+        '</div>' +
+      '</details>';
+    }).join('');
+  }
+
+  /* ---------- TAB 3: ÔN TẬP (#/review) — SRS Queue + 1,142 Vocab Bank + Custom Drill ---------- */
+  function activateReviewSubtab(sub) {
+    if (VALID_REVIEW_SUBTABS.indexOf(sub) === -1) sub = 'srs';
+    activeReviewSubtab = sub;
+    var bar = $('review-subtabs');
+    if (bar) {
+      each(bar.querySelectorAll('[data-subtab]'), function (b) {
+        var on = b.getAttribute('data-subtab') === sub;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    VALID_REVIEW_SUBTABS.forEach(function (k) {
+      var p = $('review-sub-' + k);
+      if (p) p.hidden = (k !== sub);
+    });
+
+    if (sub === 'srs') {
+      ensureVocabLoaded().then(function () {
+        if (!srsSession.meta) startSrsSession();
+        else renderSrsCard();
+        renderMistakeBankList();
+      }).catch(function () {
+        if (!srsSession.meta) startSrsSession();
+        renderMistakeBankList();
+      });
+    } else if (sub === 'vocab') {
+      ensureVocabLoaded().then(renderVocabBank).catch(function () {
+        var el = $('vocab-bank-list');
+        if (el) el.innerHTML = '<li class="empty">Không thể tải kho từ vựng.</li>';
+      });
+    }
+  }
+
+  function startSrsSession() {
+    var q = DB.getUnifiedReviewQueue({ cap: 40, catchUp: true });
+    srsSession = {
+      queue: q.items.slice(),
+      index: 0,
+      completed: 0,
+      revealed: false,
+      recallChecked: false,
+      recallFeedback: null,
+      meta: q
+    };
+    renderSrsCard();
+  }
+
+  function renderWordDiffHtml(userStr, acceptedList) {
+    if (!DB || typeof DB.wordDiff !== 'function') return '';
+    var diff = DB.wordDiff(userStr, acceptedList);
+    if (!diff || !diff.tokens || !diff.tokens.length) return '';
+    return '<div class="word-diff" aria-label="So sánh từng từ với đáp án đúng">' +
+      diff.tokens.map(function (tk) {
+        if (tk.kind === 'del') {
+          return '<del class="diff-del"><span class="sr-only">Dư hoặc sai: </span>' + esc(tk.text) + '</del>';
+        }
+        if (tk.kind === 'ins') {
+          return '<ins class="diff-ins"><span class="sr-only">Cần thêm: </span>' + esc(tk.text) + '</ins>';
+        }
+        return '<span>' + esc(tk.text) + '</span>';
+      }).join(' ') +
+    '</div>';
+  }
+
+  function enrichVocabRecord(rec) {
+    var hit = (rec.vid && VOCAB_BY_VID[rec.vid]) || VOCAB_BY_WORD[vocabKey(rec.word || rec.en)] || null;
+    if (hit) {
+      return Object.assign({}, hit, { box: rec.box, dueDate: rec.dueDate, mastered: rec.mastered });
+    }
+    return {
+      vid: rec.vid || rec.word,
+      en: rec.word || rec.en || '',
+      pos: '',
+      ipa: '',
+      vi: '',
+      example: '',
+      day: rec.day || 1,
+      cefr: rec.cefr || 'A1',
+      box: rec.box || 1
+    };
+  }
+
+  function renderSrsCard() {
+    var stage = $('srs-session-stage');
+    if (!stage) return;
+    var meta = srsSession.meta;
+    if (!meta) {
+      stage.innerHTML = '<p class="empty">Đang chuẩn bị hàng đợi SRS...</p>';
+      return;
+    }
+
+    var metaText = meta.totalDue === 0
+      ? 'Hôm nay chưa có thẻ nào đến hạn ôn tập!'
+      : ('Hàng đợi hôm nay: ' + meta.items.length + ' thẻ (~' + meta.estimatedMinutes + ' phút · ' + meta.selectedVocab + ' từ vựng, ' + meta.selectedMistakes + ' câu sai).' +
+        (meta.catchUpActive ? ' Chế độ Bắt kịp đang bật (tổng ' + meta.totalDue + ' thẻ quá hạn, phần dư tự rải sang ngày sau).' : ''));
+    setText('srs-queue-meta', metaText);
+
+    if (!srsSession.queue.length) {
+      stage.innerHTML = '<div class="empty">Không có thẻ SRS nào đến hạn hôm nay. Bạn có thể học bài mới ở tab <strong>Hôm nay</strong> hoặc mở <strong>Kho 1.142 Từ lõi</strong> để đánh dấu thêm từ cần ôn.</div>';
+      return;
+    }
+
+    if (srsSession.index >= srsSession.queue.length) {
+      stage.innerHTML = '<div class="srs-card">' +
+        '<div class="srs-card-front">' +
+          '<span class="pill-tag pill-done">Hoàn thành phiên ôn SRS</span>' +
+          '<h3 class="card-box-title">Tuyệt vời! Bạn đã ôn xong ' + srsSession.completed + ' thẻ hôm nay.</h3>' +
+          '<p class="field-hint">Hẹn gặp lại vào phiên ngày mai — các thẻ đã được rải lịch thông minh chống quá tải.</p>' +
+          '<button class="btn btn-primary btn-sm" type="button" data-srs-restart>Kiểm tra lại hàng đợi</button>' +
+        '</div>' +
+      '</div>';
+      return;
+    }
+
+    var item = srsSession.queue[srsSession.index];
+    var totalInSession = srsSession.queue.length;
+    var pct = Math.round((srsSession.index / totalInSession) * 100);
+    var visualClueOn = !!DB.getSetting('flashcardVisualClue');
+
+    if (item.kind === 'vocab') {
+      var v = enrichVocabRecord(item.record);
+      var isSingleWord = /^[A-Za-z][A-Za-z'-]{2,}$/.test(String(v.en || '').trim());
+      var mediaFront = (visualClueOn && VISUAL)
+        ? VISUAL.renderCardMedia(v, { hideWord: true, eager: true })
+        : '';
+      var mediaBack = VISUAL ? VISUAL.renderCardMedia(v, { compact: true }) : '';
+
+      var recallWidget = (!srsSession.revealed && isSingleWord)
+        ? '<div class="srs-recall-row">' +
+            '<input type="text" class="input" id="srs-recall-input" placeholder="Gõ lại từ tiếng Anh (dung sai 1 lỗi gõ)..." autocomplete="off" autocapitalize="off" spellcheck="false">' +
+            '<button class="btn btn-soft btn-sm" type="button" data-srs-check-recall>Kiểm tra</button>' +
+          '</div>'
+        : '';
+
+      var fbHtml = srsSession.recallFeedback
+        ? '<p class="srs-recall-fb ' + (srsSession.recallFeedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(srsSession.recallFeedback.text) + '</p>'
+        : '';
+
+      stage.innerHTML =
+        '<div class="srs-progress-row">' +
+          '<span>Thẻ ' + (srsSession.index + 1) + ' / ' + totalInSession + ' · Từ vựng lõi</span>' +
+          '<progress class="meter-bar meter-compact" value="' + pct + '" max="100"></progress>' +
+        '</div>' +
+        '<article class="srs-card">' +
+          '<div class="srs-card-head">' +
+            '<span class="cefr-tag" data-cefr="' + esc(v.cefr) + '">' + esc(v.cefr) + '</span>' +
+            '<span class="pill-tag">Day ' + pad2(v.day) + ' · Hộp SRS ' + (item.box || 1) + '</span>' +
+          '</div>' +
+          '<div class="srs-card-front">' +
+            mediaFront +
+            (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+            (v.pos ? '<span class="vocab-pos">' + esc(v.pos) + '</span>' : '') +
+            '<button class="btn btn-ghost btn-sm" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm gợi ý</span></button>' +
+            recallWidget +
+            fbHtml +
+            (!srsSession.revealed ? '<button class="btn btn-primary" type="button" data-srs-reveal>Hiện đáp án &amp; Chấm mức nhớ</button>' : '') +
+          '</div>' +
+          (srsSession.revealed ? (
+            '<div class="srs-card-back">' +
+              (!visualClueOn ? mediaBack : '') +
+              '<p class="srs-word">' + esc(v.en) + '</p>' +
+              (v.ipa ? '<span class="vocab-ipa">' + esc(v.ipa) + '</span>' : '') +
+              (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
+              '<div class="srs-rating-grid" role="group" aria-label="Đánh giá mức độ ghi nhớ">' +
+                '<button type="button" class="srs-rate-btn rate-again" data-srs-rate="1"><span>Quên</span><span class="srs-rate-sub">Ôn cuối phiên</span></button>' +
+                '<button type="button" class="srs-rate-btn rate-hard" data-srs-rate="2"><span>Khó</span><span class="srs-rate-sub">Giữ hộp · ×1.2</span></button>' +
+                '<button type="button" class="srs-rate-btn rate-good" data-srs-rate="3"><span>Tốt</span><span class="srs-rate-sub">Lên 1 hộp</span></button>' +
+                '<button type="button" class="srs-rate-btn rate-easy" data-srs-rate="4"><span>Dễ</span><span class="srs-rate-sub">Lên 2 hộp</span></button>' +
+              '</div>' +
+            '</div>'
+          ) : '') +
+        '</article>';
+      if (VISUAL) VISUAL.attachImageFallbackHandler(stage);
+      return;
+    }
+
+    // Mistake Card inside Unified SRS Queue
+    var m = item.record;
+    var isMc = m.part === 'mc' && Array.isArray(m.options) && m.options.length > 0;
+    var answerArea = isMc
+      ? '<div class="mistake-options" role="radiogroup" aria-label="Chọn đáp án">' +
+          m.options.map(function (opt) {
+            return '<label class="opt"><input type="radio" name="srs-mk-opt" value="' + esc(opt) + '"><span>' + esc(opt) + '</span></label>';
+          }).join('') +
+        '</div>'
+      : '<input type="text" class="input" id="srs-mk-input" placeholder="Nhập lại câu trả lời đúng..." autocomplete="off" autocapitalize="off" spellcheck="false">';
+
+    stage.innerHTML =
+      '<div class="srs-progress-row">' +
+        '<span>Thẻ ' + (srsSession.index + 1) + ' / ' + totalInSession + ' · Câu sai cần ôn</span>' +
+        '<progress class="meter-bar meter-compact" value="' + pct + '" max="100"></progress>' +
+      '</div>' +
+      '<article class="srs-card">' +
+        '<div class="srs-card-head">' +
+          '<span class="cefr-tag" data-cefr="' + esc(m.cefr) + '">' + esc(m.cefr) + '</span>' +
+          '<span class="pill-tag">Day ' + pad2(m.day) + ' · ' + esc(PART_LABELS[m.part] || m.part) + ' · Hộp ' + (m.box || 1) + '</span>' +
+          '<a class="mistake-day-link" href="' + esc(lessonHref(m.day, 'practice')) + '">Mở Day ' + pad2(m.day) + ' →</a>' +
+        '</div>' +
+        '<p class="mistake-prompt">' + esc(m.prompt) + '</p>' +
+        (!srsSession.revealed ? (
+          '<div class="mistake-form">' +
+            answerArea +
+            '<div class="q-action-row">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-srs-check-mistake>Kiểm tra đáp án</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-srs-reveal>Xem đáp án &amp; Tự chấm</button>' +
+            '</div>' +
+          '</div>'
+        ) : (
+          '<div class="srs-card-back">' +
+            (srsSession.recallFeedback ? '<p class="srs-recall-fb ' + (srsSession.recallFeedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(srsSession.recallFeedback.text) + '</p>' : '') +
+            (srsSession.recallFeedback && srsSession.recallFeedback.diffHtml ? srsSession.recallFeedback.diffHtml : '') +
+            '<p class="mistake-sub">Đáp án chuẩn: <strong>' + esc(DB.displayAnswer({ answer: m.answer })) + '</strong></p>' +
+            '<div class="srs-rating-grid" role="group" aria-label="Đánh giá mức độ ghi nhớ">' +
+              '<button type="button" class="srs-rate-btn rate-again" data-srs-rate="1"><span>Quên</span><span class="srs-rate-sub">Ôn cuối phiên</span></button>' +
+              '<button type="button" class="srs-rate-btn rate-hard" data-srs-rate="2"><span>Khó</span><span class="srs-rate-sub">Giữ hộp</span></button>' +
+              '<button type="button" class="srs-rate-btn rate-good" data-srs-rate="3"><span>Tốt</span><span class="srs-rate-sub">Lên 1 hộp</span></button>' +
+              '<button type="button" class="srs-rate-btn rate-easy" data-srs-rate="4"><span>Dễ</span><span class="srs-rate-sub">Lên 2 hộp</span></button>' +
+            '</div>' +
+          '</div>'
+        )) +
+      '</article>';
+  }
+
+  function handleSrsRating(rating) {
+    var item = srsSession.queue[srsSession.index];
+    if (!item) return;
+    var res;
+    if (item.kind === 'vocab') {
+      var v = enrichVocabRecord(item.record);
+      res = DB.reviewVocabCard(v, rating);
+    } else {
+      res = DB.reviewMistakeCard(item.id, rating, { asRating: true });
+    }
+    if (res && res.requeueInSession && srsSession.queue.length < 60) {
+      srsSession.queue.push(item);
+    }
+    srsSession.completed++;
+    srsSession.index++;
+    srsSession.revealed = false;
+    srsSession.recallChecked = false;
+    srsSession.recallFeedback = null;
+    if (srsSession.index >= srsSession.queue.length && srsSession.completed > 0) {
+      DB.bumpStreak('srs');
+    }
+    renderTopbarMeta();
+    renderSrsCard();
+    renderMistakeBankList();
+  }
+
+  function initSrsEvents() {
+    var subtabs = $('review-subtabs');
+    if (subtabs) {
+      subtabs.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-subtab]');
+        if (!b) return;
+        activateReviewSubtab(b.getAttribute('data-subtab'));
+      });
+    }
+
+    var vcToggle = $('srs-visual-clue-toggle');
+    if (vcToggle) {
+      vcToggle.addEventListener('change', function () {
+        DB.setSetting('flashcardVisualClue', !!vcToggle.checked);
+        renderSrsCard();
+      });
+    }
+
+    var refreshBtn = $('srs-refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', startSrsSession);
+    }
+
+    var stage = $('srs-session-stage');
+    if (stage) {
+      stage.addEventListener('click', function (ev) {
+        var sp = closest(ev.target, '[data-speak]');
+        if (sp) { speakText(sp.getAttribute('data-speak')); return; }
+
+        if (closest(ev.target, '[data-srs-restart]')) { startSrsSession(); return; }
+
+        if (closest(ev.target, '[data-srs-reveal]')) {
+          srsSession.revealed = true;
+          renderSrsCard();
+          return;
+        }
+
+        if (closest(ev.target, '[data-srs-check-recall]')) {
+          var inp = $('srs-recall-input');
+          var item = srsSession.queue[srsSession.index];
+          if (!inp || !item) return;
+          var v = enrichVocabRecord(item.record);
+          var chk = DB.vocabMatches(inp.value, v.en);
+          srsSession.revealed = true;
+          srsSession.recallFeedback = chk.ok
+            ? { ok: true, text: chk.exact ? 'Chính xác tuyệt đối!' : 'Gần chính xác (chấp nhận 1 lỗi gõ): "' + v.en + '".' }
+            : { ok: false, text: 'Chưa đúng. Bạn gõ: "' + inp.value.trim() + '" — đáp án: "' + v.en + '".' };
+          renderSrsCard();
+          return;
+        }
+
+        if (closest(ev.target, '[data-srs-check-mistake]')) {
+          var mItem = srsSession.queue[srsSession.index];
+          if (!mItem || mItem.kind !== 'mistake') return;
+          var m = mItem.record;
+          var val = '';
+          var tInp = $('srs-mk-input');
+          if (tInp) val = tInp.value || '';
+          else {
+            var rad = stage.querySelector('input[name="srs-mk-opt"]:checked');
+            val = rad ? rad.value : '';
+          }
+          var qObj = { sentence: m.prompt, answer: m.answer };
+          var isOk = m.part === 'mc'
+            ? (val !== '' && DB.normalizeAnswer(val) === DB.normalizeAnswer(DB.displayAnswer(qObj)))
+            : DB.textMatches(val, qObj);
+          var expected = DB.displayAnswer(qObj);
+          srsSession.revealed = true;
+          srsSession.recallFeedback = {
+            ok: isOk,
+            text: isOk ? 'Chính xác! Chọn Tốt hoặc Dễ để nâng hộp SRS.' : 'Chưa đúng. Xem so sánh bên dưới và chọn Quên/Khó.',
+            diffHtml: (!isOk && m.part !== 'mc' && val.trim()) ? renderWordDiffHtml(val, DB.acceptedAnswers(qObj)) : ''
+          };
+          renderSrsCard();
+          return;
+        }
+
+        var rateBtn = closest(ev.target, '[data-srs-rate]');
+        if (rateBtn) {
+          handleSrsRating(parseInt(rateBtn.getAttribute('data-srs-rate'), 10) || 3);
+        }
+      });
+
+      stage.addEventListener('keydown', function (ev) {
+        if (ev.key !== 'Enter') return;
+        if (ev.target && ev.target.id === 'srs-recall-input') {
+          ev.preventDefault();
+          var btn = stage.querySelector('[data-srs-check-recall]');
+          if (btn) btn.click();
+        } else if (ev.target && ev.target.id === 'srs-mk-input') {
+          ev.preventDefault();
+          var mBtn = stage.querySelector('[data-srs-check-mistake]');
+          if (mBtn) mBtn.click();
+        }
+      });
+    }
+  }
+
+  /* ---------- Detailed Mistake Bank List ---------- */
+  function renderMistakeBankList() {
+    var list = $('mistake-list');
+    var all = DB.getMistakes();
+    setText('mistake-summary-count', String(all.length));
+    if (!list) return;
+
+    var todayStr = DB.dateKey();
+    var q = norm(mistakeState.q).trim();
+    var items = all.filter(function (m) {
+      var f = mistakeState.filter;
+      if (f === 'unresolved' && m.resolved) return false;
+      if (f === 'due' && m.resolved && (m.dueDate || '9999-99-99') > todayStr) return false;
+      if (f === 'resolved' && !m.resolved) return false;
+      if (q) {
+        var hay = norm([m.prompt, m.answer, m.hint, m.cefr, 'day ' + m.day].join(' '));
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
     if (!items.length) {
-      list.innerHTML = '<li class="empty">' + (mistakeState.filter === 'unresolved' && unresolvedTotal === 0
-        ? 'Tuyệt vời! Bạn đã khắc phục hết các câu sai cần ôn. Chọn "Đã khắc phục" hoặc "Tất cả" ở trên để xem lại lịch sử SRS.'
-        : 'Không có câu hỏi nào khớp với bộ lọc hiện tại.') + '</li>';
+      list.innerHTML = '<li class="empty">' + (all.length ? 'Không có câu sai nào khớp bộ lọc.' : 'Chưa có câu sai nào. Các lỗi ở lần thử đầu sẽ tự động lưu tại đây.') + '</li>';
       return;
     }
 
-    list.innerHTML = items.map(function (m) {
-      var partName = PART_LABELS[m.part] || m.part;
+    list.innerHTML = items.slice(0, 80).map(function (m) {
       var isMc = m.part === 'mc' && Array.isArray(m.options) && m.options.length > 0;
-      var answerWidget = '';
-      if (isMc) {
-        answerWidget =
-          '<div class="mistake-options" role="radiogroup" aria-label="Chọn lại đáp án">' +
-            m.options.map(function (opt, idx) {
-              return '<label class="opt"><input type="radio" name="mk-opt-' + esc(m.id) + '" value="' + esc(opt) + '">' +
-                '<span>' + esc(opt) + '</span></label>';
+      var widget = isMc
+        ? '<div class="mistake-options" role="radiogroup">' +
+            m.options.map(function (opt) {
+              return '<label class="opt"><input type="radio" name="mk-' + esc(m.id) + '" value="' + esc(opt) + '"><span>' + esc(opt) + '</span></label>';
             }).join('') +
           '</div>' +
-          '<div class="mistake-input-row">' +
-            '<button type="button" class="btn btn-primary btn-sm" data-check-mistake="' + esc(m.id) + '">Kiểm tra &amp; cập nhật SRS</button>' +
-          '</div>';
-      } else {
-        answerWidget =
-          '<div class="mistake-input-row">' +
-            '<input type="text" class="input" data-mistake-input="' + esc(m.id) + '" placeholder="Nhập lại câu trả lời đúng..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+          '<div class="mistake-input-row"><button type="button" class="btn btn-primary btn-sm" data-check-mistake="' + esc(m.id) + '">Kiểm tra &amp; cập nhật SRS</button></div>'
+        : '<div class="mistake-input-row">' +
+            '<input type="text" class="input" data-mistake-input="' + esc(m.id) + '" placeholder="Nhập lại câu trả lời đúng..." autocomplete="off" spellcheck="false">' +
             '<button type="button" class="btn btn-primary btn-sm" data-check-mistake="' + esc(m.id) + '">Kiểm tra</button>' +
           '</div>';
-      }
 
       return '<li class="mistake-card' + (m.resolved ? ' is-resolved' : '') + '" data-mistake-card="' + esc(m.id) + '">' +
         '<div class="mistake-meta">' +
-          '<span class="cefr-tag">Day ' + pad2(m.day) + '</span>' +
-          '<span class="cefr-tag">' + esc(m.cefr) + '</span>' +
-          '<span class="cefr-tag vocab-day">' + esc(partName) + '</span>' +
-          '<span class="cefr-tag srs-tag" data-srs-badge="' + esc(m.id) + '">' +
-            (m.resolved ? 'Đã khắc phục · SRS Hộp ' + (m.box || 2) : 'Cần ôn · Sai ' + (m.wrongCount || 1) + ' lần · Hộp ' + (m.box || 1)) +
+          '<span class="pill-tag">Day ' + pad2(m.day) + '</span>' +
+          '<span class="cefr-tag" data-cefr="' + esc(m.cefr) + '">' + esc(m.cefr) + '</span>' +
+          '<span class="pill-tag">' + esc(PART_LABELS[m.part] || m.part) + '</span>' +
+          '<span class="pill-tag ' + (m.resolved ? 'pill-done' : 'pill-exam') + '" data-srs-badge="' + esc(m.id) + '">' +
+            (m.resolved ? 'Đã khắc phục · Hộp ' + (m.box || 2) : 'Sai ' + (m.wrongCount || 1) + ' lần · Hộp ' + (m.box || 1)) +
           '</span>' +
-          '<a class="mistake-day-link" href="lesson.html?day=' + m.day + '#practice">Mở bài Day ' + pad2(m.day) + ' →</a>' +
+          '<a class="mistake-day-link" href="' + esc(lessonHref(m.day, 'practice')) + '">Mở Day ' + pad2(m.day) + ' →</a>' +
         '</div>' +
         '<p class="mistake-prompt">' + esc(m.prompt) + '</p>' +
-        (m.hint ? '<p class="mistake-sub"><strong>Gợi ý:</strong> ' + esc(m.hint) + '</p>' : '') +
-        (m.userAnswer ? '<p class="mistake-sub">Lần sai gần nhất bạn trả lời: <s>' + esc(m.userAnswer) + '</s></p>' : '') +
-        '<div class="mistake-form">' + answerWidget + '</div>' +
+        (m.userAnswer ? '<p class="mistake-sub">Lần sai gần nhất: <s>' + esc(m.userAnswer) + '</s></p>' : '') +
+        widget +
         '<p class="mistake-feedback" data-mistake-fb="' + esc(m.id) + '" aria-live="polite"></p>' +
       '</li>';
     }).join('');
   }
 
-  function handleCheckMistake(id, card) {
-    if (!id || !card) return;
-    var val = '';
-    var txtInput = card.querySelector('[data-mistake-input]');
-    if (txtInput) {
-      val = txtInput.value || '';
-    } else {
-      var checked = card.querySelector('input[type="radio"]:checked');
-      val = checked ? checked.value : '';
-    }
-    var fb = card.querySelector('[data-mistake-fb]');
-    if (!val.trim()) {
-      if (fb) {
-        fb.className = 'mistake-feedback is-bad';
-        fb.textContent = 'Vui lòng nhập hoặc chọn câu trả lời trước khi kiểm tra.';
-      }
-      return;
-    }
-
-    var res = DB.submitMistakeReview(id, val);
-    if (res.notFound) return;
-
-    var badge = card.querySelector('[data-srs-badge]');
-    if (res.ok) {
-      card.classList.add('is-resolved');
-      if (badge) badge.textContent = 'Đã khắc phục · SRS Hộp ' + res.mistake.box;
-      if (fb) {
-        fb.className = 'mistake-feedback is-ok';
-        fb.textContent = 'Chính xác! Đã nâng lên SRS Hộp ' + res.mistake.box + ' và đánh dấu Đã khắc phục.';
-      }
-      each(card.querySelectorAll('input'), function (inp) { inp.disabled = true; });
-      var chkBtn = card.querySelector('[data-check-mistake]');
-      if (chkBtn) {
-        chkBtn.disabled = true;
-        chkBtn.textContent = 'Đã hoàn thành ôn tập';
-      }
-    } else {
-      card.classList.remove('is-resolved');
-      if (badge) badge.textContent = 'Cần ôn · Sai ' + res.mistake.wrongCount + ' lần · Hộp 1';
-      if (fb) {
-        fb.className = 'mistake-feedback is-bad';
-        fb.textContent = 'Chưa đúng. Đáp án chuẩn: "' + res.expected + '". Câu hỏi được giữ ở SRS Hộp 1 để bạn luyện tiếp.';
-      }
-    }
-    renderStats();
-    var all = DB.getMistakes();
-    var unres = all.filter(function (m) { return !m.resolved; }).length;
-    var shownCards = document.querySelectorAll('#mistake-list [data-mistake-card]').length;
-    setText('mistake-count', 'Hiện ' + shownCards + ' câu · Cần khắc phục: ' + unres + ' · Đã khắc phục: ' + (all.length - unres));
-    scheduleSync();
-  }
-
-  function initMistakes() {
-    var modal = $('mistake-modal');
-    wireModal(modal, 'open-mistake-bank', ['close-mistake-btn'], function () {
-      if (DB.getUnresolvedMistakeCount() === 0 && DB.getMistakes().length > 0 && mistakeState.filter === 'unresolved') {
-        var selEl = $('mistake-filter');
-        if (selEl) { selEl.value = 'all'; mistakeState.filter = 'all'; }
-      }
-      renderMistakes();
-    });
-
-    var todayMistakeBtn = $('today-mistake-btn');
-    if (todayMistakeBtn) {
-      todayMistakeBtn.addEventListener('click', function () {
-        var selEl = $('mistake-filter');
-        if (selEl) { selEl.value = 'unresolved'; mistakeState.filter = 'unresolved'; }
-        renderMistakes();
-        openModal(modal, todayMistakeBtn);
-      });
-    }
-
-    var search = $('mistake-search');
-    if (search) search.addEventListener('input', function () {
-      mistakeState.q = search.value || '';
-      renderMistakes();
-    });
-
-    var sel = $('mistake-filter');
-    if (sel) sel.addEventListener('change', function () {
-      mistakeState.filter = sel.value || 'unresolved';
-      renderMistakes();
-    });
+  function initMistakeBankEvents() {
+    var ms = $('mistake-search');
+    if (ms) ms.addEventListener('input', debounce(function () { mistakeState.q = ms.value || ''; renderMistakeBankList(); }, 150));
+    var mf = $('mistake-filter');
+    if (mf) mf.addEventListener('change', function () { mistakeState.filter = mf.value || 'unresolved'; renderMistakeBankList(); });
 
     var list = $('mistake-list');
     if (list) {
@@ -561,225 +1326,848 @@
         if (!btn) return;
         var id = btn.getAttribute('data-check-mistake');
         var card = closest(btn, '[data-mistake-card]');
-        handleCheckMistake(id, card);
-      });
-      list.addEventListener('keydown', function (ev) {
-        if (ev.key !== 'Enter') return;
-        var inp = closest(ev.target, '[data-mistake-input]');
-        if (!inp) return;
-        ev.preventDefault();
-        var id = inp.getAttribute('data-mistake-input');
-        var card = closest(inp, '[data-mistake-card]');
-        handleCheckMistake(id, card);
+        if (!card) return;
+        var inp = card.querySelector('[data-mistake-input]');
+        var val = inp ? inp.value : ((card.querySelector('input[type="radio"]:checked') || {}).value || '');
+        var fb = card.querySelector('[data-mistake-fb]');
+        if (!val.trim()) {
+          if (fb) { fb.className = 'mistake-feedback is-bad'; fb.textContent = 'Vui lòng nhập hoặc chọn câu trả lời.'; }
+          return;
+        }
+        var res = DB.submitMistakeReview(id, val);
+        if (res.notFound) return;
+        if (res.ok) {
+          card.classList.add('is-resolved');
+          if (fb) { fb.className = 'mistake-feedback is-ok'; fb.textContent = 'Chính xác! Đã nâng lên SRS Hộp ' + res.mistake.box + '.'; }
+          btn.disabled = true;
+        } else {
+          card.classList.remove('is-resolved');
+          if (fb) {
+            fb.className = 'mistake-feedback is-bad';
+            fb.textContent = 'Chưa đúng. Đáp án chuẩn: "' + res.expected + '".';
+          }
+        }
+        renderTopbarMeta();
       });
     }
   }
 
-  /* ---------- Profile, Local IndexedDB Backup & Hardened Sync ---------- */
-  var syncTimer = null;
+  /* ---------- Sub-tab 3.2: Core 1,142 Vocabulary Bank (Set O(1), 150ms Debounce, 100/page) ---------- */
+  function renderVocabBank() {
+    var list = $('vocab-bank-list');
+    if (!list || !VOCAB_LIST) return;
+
+    var showImages = !!DB.getSetting('showVocabImages');
+    list.classList.toggle('hide-vocab-images', !showImages);
+    var imgToggle = $('vocab-show-images-toggle');
+    if (imgToggle) imgToggle.checked = showImages;
+
+    var masteredSet = new Set(DB.getMasteredVocab());
+    var bookmarkSet = new Set(
+      DB.getAnnotations({ kind: 'vocab', bookmarkedOnly: true }).map(function (a) { return String(a.refId); })
+    );
+    var q = norm(vocabState.q).trim();
+    var f = vocabState.filter;
+
+    var filtered = VOCAB_LIST.filter(function (v) {
+      var wk = vocabKey(v.en);
+      if (f === 'mastered') { if (!masteredSet.has(wk)) return false; }
+      else if (f === 'unmastered') { if (masteredSet.has(wk)) return false; }
+      else if (f === 'bookmarked') { if (!bookmarkSet.has(String(v.vid || wk))) return false; }
+      else if (f !== 'all' && v.cefr !== f) return false;
+
+      if (q) {
+        var hay = norm([v.en, v.vi, v.ipa, v.pos, v.example, 'day ' + v.day].join(' '));
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
+    var limit = vocabState.page * VOCAB_PAGE_SIZE;
+    var slice = filtered.slice(0, limit);
+    setText('vocab-count', 'Hiển thị ' + slice.length + ' / ' + filtered.length + ' từ khớp (Tổng ' + VOCAB_LIST.length + ' từ lõi · Đã thuộc ' + masteredSet.size + ')');
+
+    var loadMoreWrap = $('vocab-load-more-wrap');
+    var loadMoreBtn = $('vocab-load-more-btn');
+    if (loadMoreWrap && loadMoreBtn) {
+      var remaining = filtered.length - slice.length;
+      loadMoreWrap.hidden = remaining <= 0;
+      loadMoreBtn.textContent = 'Xem thêm ' + Math.min(VOCAB_PAGE_SIZE, remaining) + ' từ (còn ' + remaining + ')';
+    }
+
+    if (!slice.length) {
+      list.innerHTML = '<li class="empty">Không tìm thấy từ vựng lõi nào khớp bộ lọc.</li>';
+      return;
+    }
+
+    list.innerHTML = slice.map(function (v) {
+      var wk = vocabKey(v.en);
+      var vid = v.vid || wk;
+      var isM = masteredSet.has(wk);
+      var isBm = bookmarkSet.has(String(vid));
+      var mediaHtml = (showImages && VISUAL) ? VISUAL.renderCardMedia(v, { compact: true }) : '';
+
+      return '<li class="vocab-bank-card' + (isM ? ' is-mastered' : '') + '" data-vid="' + esc(vid) + '">' +
+        mediaHtml +
+        '<div class="vocab-bank-top">' +
+          '<div>' +
+            '<p class="vocab-bank-word">' + esc(v.en) + '</p>' +
+            '<div class="vocab-bank-meta">' +
+              (v.pos ? '<span class="vocab-pos">' + esc(v.pos) + '</span>' : '') +
+              (v.ipa ? '<span class="vocab-ipa">' + esc(v.ipa) + '</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="vocab-bank-meta">' +
+            '<span class="cefr-tag" data-cefr="' + esc(v.cefr) + '">' + esc(v.cefr) + '</span>' +
+            '<a class="pill-tag" href="' + esc(lessonHref(v.day, 'vocab')) + '">Day ' + pad2(v.day) + '</a>' +
+          '</div>' +
+        '</div>' +
+        '<p class="vocab-vi">' + esc(v.vi || '') + '</p>' +
+        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
+        '<div class="vocab-bank-foot">' +
+          '<div class="vocab-bank-actions">' +
+            '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.en) + '" aria-label="Phát âm ' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '</button>' +
+            '<button type="button" class="icon-btn icon-btn-sm' + (isBm ? ' is-active' : '') + '" data-bm-vocab="' + esc(vid) + '" aria-pressed="' + (isBm ? 'true' : 'false') + '" aria-label="Đánh dấu từ ' + esc(v.en) + '">' + icon(isBm ? 'bookmark-fill' : 'bookmark', 'icon-sm') + '</button>' +
+          '</div>' +
+          '<button type="button" class="vcard-master' + (isM ? ' is-on' : '') + '" data-master="' + esc(v.en) + '" data-vid="' + esc(vid) + '" data-day="' + v.day + '" data-cefr="' + esc(v.cefr) + '" aria-pressed="' + (isM ? 'true' : 'false') + '">' +
+            (isM ? 'Đã thuộc' : 'Đánh dấu thuộc') +
+          '</button>' +
+        '</div>' +
+      '</li>';
+    }).join('');
+
+    if (VISUAL) VISUAL.attachImageFallbackHandler(list);
+  }
+
+  function initVocabBankEvents() {
+    var vs = $('vocab-search');
+    if (vs) {
+      vs.addEventListener('input', debounce(function () {
+        vocabState.q = vs.value || '';
+        vocabState.page = 1;
+        renderVocabBank();
+      }, 150));
+    }
+    var vf = $('vocab-cefr-filter');
+    if (vf) {
+      vf.addEventListener('change', function () {
+        vocabState.filter = vf.value || 'all';
+        vocabState.page = 1;
+        renderVocabBank();
+      });
+    }
+    var imgT = $('vocab-show-images-toggle');
+    if (imgT) {
+      imgT.addEventListener('change', function () {
+        DB.setSetting('showVocabImages', !!imgT.checked);
+        renderVocabBank();
+      });
+    }
+    var moreBtn = $('vocab-load-more-btn');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', function () {
+        vocabState.page++;
+        renderVocabBank();
+      });
+    }
+
+    var list = $('vocab-bank-list');
+    if (list) {
+      list.addEventListener('click', function (ev) {
+        var sp = closest(ev.target, '[data-speak]');
+        if (sp) { speakText(sp.getAttribute('data-speak')); return; }
+
+        var bm = closest(ev.target, '[data-bm-vocab]');
+        if (bm) {
+          var vid = bm.getAttribute('data-bm-vocab');
+          var on = DB.toggleBookmark('vocab', vid);
+          bm.classList.toggle('is-active', on);
+          bm.setAttribute('aria-pressed', on ? 'true' : 'false');
+          bm.innerHTML = icon(on ? 'bookmark-fill' : 'bookmark', 'icon-sm');
+          return;
+        }
+
+        var mb = closest(ev.target, '[data-master]');
+        if (mb) {
+          var word = mb.getAttribute('data-master');
+          var isOn = DB.toggleVocabMastered(word, {
+            vid: mb.getAttribute('data-vid'),
+            day: parseInt(mb.getAttribute('data-day'), 10) || 1,
+            cefr: mb.getAttribute('data-cefr') || 'A1'
+          });
+          mb.classList.toggle('is-on', isOn);
+          mb.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+          mb.textContent = isOn ? 'Đã thuộc' : 'Đánh dấu thuộc';
+          var card = closest(mb, '.vocab-bank-card');
+          if (card) card.classList.toggle('is-mastered', isOn);
+          renderTopbarMeta();
+        }
+      });
+    }
+  }
+
+  /* ---------- Sub-tab 3.3: Custom Quick Drill (10 or 15 random questions) ---------- */
+  function shuffleCopy(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
+
+  function startCustomDrill() {
+    var stageEl = $('drill-stage');
+    if (!stageEl) return;
+    var count = parseInt(($('drill-count') && $('drill-count').value) || '10', 10) || 10;
+    var stagePick = ($('drill-stage') && $('drill-stage').value) || 'learned';
+    var typePick = ($('drill-type') && $('drill-type').value) || 'all';
+
+    var candidateDays = [];
+    if (stagePick === 'learned') {
+      var done = DB.getCompletedDays();
+      var last = DB.getLastDay() || 1;
+      var maxOpen = Math.max(last, done.length ? Math.max.apply(null, done) : 1, 4);
+      candidateDays = DAYS.filter(function (d) { return d.day <= maxOpen; }).map(function (d) { return d.day; });
+    } else {
+      var stNo = parseInt(stagePick, 10) || 1;
+      candidateDays = DAYS.filter(function (d) { return d.stage === stNo; }).map(function (d) { return d.day; });
+    }
+
+    var sampledDays = shuffleCopy(candidateDays).slice(0, 8);
+    stageEl.innerHTML = '<p class="notice">Đang rút ngẫu nhiên ' + count + ' câu luyện tập...</p>';
+
+    Promise.all(sampledDays.map(function (dNum) {
+      return DATA.getDay(dNum).catch(function () { return null; });
+    })).then(function (dayObjs) {
+      var pool = [];
+      var typeMap = [
+        { key: 'mc', field: 'multipleChoice' },
+        { key: 'fill', field: 'fillBlank' },
+        { key: 'build', field: 'sentenceBuild' },
+        { key: 'trans', field: 'transformation' },
+        { key: 'review', field: 'review' }
+      ];
+      dayObjs.forEach(function (d) {
+        if (!d || !d.exercises) return;
+        typeMap.forEach(function (tm) {
+          if (typePick !== 'all' && typePick !== tm.key) return;
+          var list = d.exercises[tm.field] || [];
+          list.forEach(function (q) {
+            pool.push({ day: d.day, cefr: d.cefr, part: tm.key, q: q });
+          });
+        });
+      });
+
+      var chosen = shuffleCopy(pool).slice(0, count);
+      drillSession = {
+        items: chosen,
+        buildState: chosen.map(function (it) {
+          if (it.part !== 'build') return null;
+          var words = Array.isArray(it.q.words) && it.q.words.length
+            ? it.q.words
+            : String(DB.displayAnswer(it.q)).split(/\s+/).filter(Boolean);
+          return {
+            words: shuffleCopy(words.map(function (w, idx) { return { id: idx, w: String(w) }; })),
+            chosen: []
+          };
+        }),
+        results: {},
+        submitted: false
+      };
+      renderCustomDrill();
+    });
+  }
+
+  function renderCustomDrill() {
+    var stageEl = $('drill-stage');
+    if (!stageEl) return;
+    if (!drillSession.items.length) {
+      stageEl.innerHTML = '<p class="empty">Không tìm đủ câu hỏi cho bộ lọc này. Hãy chọn phạm vi rộng hơn.</p>';
+      return;
+    }
+
+    var html = '<div class="ex-body">' + drillSession.items.map(function (it, idx) {
+      var q = it.q;
+      var prompt = q.sentence || q.q || q.question || q.prompt || q.vi || 'Ghép câu hoàn chỉnh';
+      var body = '';
+      if (it.part === 'mc') {
+        var opts = q.options || q.choices || [];
+        body = '<div class="q-options" role="radiogroup">' + opts.map(function (o, j) {
+          return '<label class="opt"><input type="radio" name="drill-mc-' + idx + '" value="' + j + '"><span>' + esc(o) + '</span></label>';
+        }).join('') + '</div>';
+      } else if (it.part === 'build') {
+        body = '<div class="build-answer" data-drill-slots="' + idx + '"></div>' +
+               '<div class="build-pool" data-drill-pool="' + idx + '"></div>';
+      } else {
+        body = '<input type="text" class="input" data-drill-input="' + idx + '" placeholder="Nhập câu trả lời..." autocomplete="off" spellcheck="false">';
+      }
+
+      return '<div class="q-item" data-drill-idx="' + idx + '" id="drill-q-' + idx + '">' +
+        '<div class="q-head">' +
+          '<p class="q-text"><span class="q-num">' + (idx + 1) + '.</span> ' + esc(prompt) + '</p>' +
+          '<span class="pill-tag">Day ' + pad2(it.day) + ' · ' + esc(PART_LABELS[it.part] || it.part) + '</span>' +
+        '</div>' +
+        body +
+        '<div class="q-action-row">' +
+          '<button type="button" class="btn btn-soft btn-xs" data-drill-check="' + idx + '">Kiểm tra câu này</button>' +
+        '</div>' +
+        '<div class="q-feedback" data-drill-fb="' + idx + '" aria-live="polite"></div>' +
+      '</div>';
+    }).join('') + '</div>' +
+    '<div class="panel-foot"><p class="submit-result" id="drill-summary" aria-live="polite"></p></div>';
+
+    stageEl.innerHTML = html;
+    drillSession.items.forEach(function (it, idx) {
+      if (it.part === 'build') renderDrillBuild(idx);
+    });
+  }
+
+  function renderDrillBuild(idx) {
+    var st = drillSession.buildState[idx];
+    if (!st) return;
+    var byId = {};
+    st.words.forEach(function (o) { byId[o.id] = o; });
+    var slots = document.querySelector('[data-drill-slots="' + idx + '"]');
+    var pool = document.querySelector('[data-drill-pool="' + idx + '"]');
+    if (!slots || !pool) return;
+    slots.innerHTML = st.chosen.length
+      ? st.chosen.map(function (id) {
+        return '<button type="button" class="word-chip" data-drill-rem="' + idx + ':' + id + '">' + esc(byId[id].w) + '</button>';
+      }).join('')
+      : '<span class="build-placeholder">Bấm từ bên dưới để ghép câu</span>';
+    pool.innerHTML = st.words.filter(function (o) { return st.chosen.indexOf(o.id) === -1; }).map(function (o) {
+      return '<button type="button" class="word-chip" data-drill-add="' + idx + ':' + o.id + '">' + esc(o.w) + '</button>';
+    }).join('');
+  }
+
+  function checkDrillItem(idx) {
+    var it = drillSession.items[idx];
+    var card = $('drill-q-' + idx);
+    if (!it || !card) return;
+    var q = it.q;
+    var ok = false, given = '', expected = DB.displayAnswer(q);
+
+    if (it.part === 'mc') {
+      var opts = q.options || q.choices || [];
+      var chk = card.querySelector('input[type="radio"]:checked');
+      var sel = chk ? parseInt(chk.value, 10) : -1;
+      given = sel >= 0 ? String(opts[sel] || '') : '';
+      var correctIdx = typeof q.answer === 'number'
+        ? q.answer
+        : opts.findIndex(function (o) { return DB.normalizeAnswer(o) === DB.normalizeAnswer(q.answer); });
+      ok = sel !== -1 && sel === correctIdx;
+      expected = opts[correctIdx] != null ? String(opts[correctIdx]) : expected;
+    } else if (it.part === 'build') {
+      var st = drillSession.buildState[idx];
+      var byId = {};
+      st.words.forEach(function (o) { byId[o.id] = o; });
+      given = st.chosen.map(function (id) { return byId[id].w; }).join(' ');
+      ok = st.chosen.length > 0 && DB.textMatches(given, q);
+    } else {
+      var inp = card.querySelector('[data-drill-input]');
+      given = inp ? inp.value.trim() : '';
+      ok = DB.textMatches(given, q);
+    }
+
+    if (drillSession.results[idx] === undefined) {
+      drillSession.results[idx] = ok;
+    }
+    card.classList.remove('is-correct', 'is-wrong');
+    card.classList.add(ok ? 'is-correct' : 'is-wrong');
+
+    var fb = card.querySelector('[data-drill-fb]');
+    if (fb) {
+      fb.className = 'q-feedback ' + (ok ? 'fb-ok' : 'fb-bad');
+      var diffHtml = (!ok && (it.part === 'build' || it.part === 'trans') && given)
+        ? renderWordDiffHtml(given, DB.acceptedAnswers(q))
+        : '';
+      fb.innerHTML = ok
+        ? '<span class="fb-mark">Chính xác!</span>' + (q.explanation ? ' <span class="fb-note">' + esc(q.explanation) + '</span>' : '')
+        : '<span class="fb-mark">Chưa đúng.</span> Đáp án: <strong>' + esc(expected) + '</strong>' + diffHtml +
+          (q.explanation ? '<span class="fb-note">' + esc(q.explanation) + '</span>' : '');
+    }
+
+    var keys = Object.keys(drillSession.results);
+    var right = keys.filter(function (k) { return drillSession.results[k]; }).length;
+    setText('drill-summary', 'Đã kiểm tra ' + keys.length + '/' + drillSession.items.length + ' câu · Đúng lần đầu: ' + right + '/' + keys.length + ' (' + Math.round((right / Math.max(1, keys.length)) * 100) + '%)');
+  }
+
+  function initDrillEvents() {
+    var startBtn = $('drill-start-btn');
+    if (startBtn) startBtn.addEventListener('click', startCustomDrill);
+    var stageEl = $('drill-stage');
+    if (stageEl) {
+      stageEl.addEventListener('click', function (ev) {
+        var chk = closest(ev.target, '[data-drill-check]');
+        if (chk) { checkDrillItem(parseInt(chk.getAttribute('data-drill-check'), 10)); return; }
+        var add = closest(ev.target, '[data-drill-add]');
+        if (add) {
+          var p1 = add.getAttribute('data-drill-add').split(':');
+          var i1 = parseInt(p1[0], 10), id1 = parseInt(p1[1], 10);
+          drillSession.buildState[i1].chosen.push(id1);
+          renderDrillBuild(i1);
+          return;
+        }
+        var rem = closest(ev.target, '[data-drill-rem]');
+        if (rem) {
+          var p2 = rem.getAttribute('data-drill-rem').split(':');
+          var i2 = parseInt(p2[0], 10), id2 = parseInt(p2[1], 10);
+          var arr = drillSession.buildState[i2].chosen;
+          var pos = arr.indexOf(id2);
+          if (pos !== -1) arr.splice(pos, 1);
+          renderDrillBuild(i2);
+        }
+      });
+    }
+  }
+
+  /* ---------- TAB 4: HỒ SƠ (#/profile) — Prefs, 12-Week Heatmap, 5 Exercise Types, Annotations, DB ---------- */
+  function renderAccentSelector() {
+    var field = $('pref-accent-field');
+    var sel = $('pref-tts-accent');
+    if (!field || !sel || !AUDIO) return;
+    var accents = AUDIO.getAvailableAccents();
+    // ONLY show Accent selector when device actually has > 1 English accent installed!
+    if (!accents || accents.length <= 1) {
+      field.hidden = true;
+      return;
+    }
+    field.hidden = false;
+    var cur = AUDIO.getAccent();
+    sel.innerHTML = accents.map(function (a) {
+      return '<option value="' + esc(a.code) + '"' + (a.code === cur ? ' selected' : '') + '>' + esc(a.label) + (a.hasLocal ? ' (Offline)' : '') + '</option>';
+    }).join('');
+  }
+
+  function renderProfile() {
+    var prof = DB.getProfile();
+    var settings = DB.getSettings();
+    var stats = DB.getStats();
+    var streakInfo = DB.getStreakInfo();
+    var acc = DB.getAccuracyByPart();
+
+    var nameInp = $('acc-name-input');
+    if (nameInp && document.activeElement !== nameInp) nameInp.value = prof.name || '';
+    var urlInp = $('acc-sync-url-input');
+    if (urlInp && document.activeElement !== urlInp) urlInp.value = prof.syncUrl || '';
+
+    applyFontSize(settings.fontSize);
+
+    var goalGrp = $('pref-daily-goal');
+    if (goalGrp) {
+      each(goalGrp.querySelectorAll('[data-goal-min]'), function (b) {
+        var on = parseInt(b.getAttribute('data-goal-min'), 10) === (settings.dailyGoalMinutes || 25);
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+
+    var rateGrp = $('pref-tts-rate');
+    if (rateGrp) {
+      var curRate = settings.ttsRate <= 0.82 ? 0.75 : 1;
+      each(rateGrp.querySelectorAll('[data-tts-rate]'), function (b) {
+        var on = Number(b.getAttribute('data-tts-rate')) === curRate;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+
+    renderAccentSelector();
+
+    var showImg = $('pref-show-images');
+    if (showImg) showImg.checked = !!settings.showVocabImages;
+    var visClue = $('pref-visual-clue');
+    if (visClue) visClue.checked = !!settings.flashcardVisualClue;
+
+    // KPIs
+    setText('stat-days-done', stats.completedDays + '/' + TOTAL_DAYS);
+    setText('stat-first-acc', acc.overall.total > 0 ? (acc.overall.pct + '% (' + acc.overall.right + '/' + acc.overall.total + ')') : '—');
+    var coreTotal = (INDEX && INDEX.meta && INDEX.meta.coreVocabCount) || 1142;
+    setText('stat-vocab-mastered', stats.masteredVocab + '/' + coreTotal);
+    setText('stat-streak-freeze', streakInfo.count + ' ngày · ' + streakInfo.freezes + ' khiên');
+    setText('db-storage-mode', stats.storageMode || 'IndexedDB v2');
+
+    // 12-Week Activity Heatmap
+    var hm = $('activity-heatmap');
+    if (hm) {
+      var cells = DB.getHeatmapData(12);
+      hm.innerHTML = cells.map(function (c) {
+        var tip = c.date + ': ' + c.minutes + ' phút, ' + c.reviewedCards + ' thẻ SRS, ' + c.sessions + ' phiên';
+        return '<span class="hm-cell hm-' + c.level + '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '"></span>';
+      }).join('');
+    }
+
+    // 6-Stage CEFR Progress Bars
+    var stBox = $('stage-stats-list');
+    if (stBox) {
+      var doneSet = new Set(DB.getCompletedDays());
+      var skipped = DB.getSkippedStages();
+      stBox.innerHTML = [1, 2, 3, 4, 5, 6].map(function (st) {
+        var sDays = DAYS.filter(function (d) { return d.stage === st; });
+        var doneC = sDays.filter(function (d) { return doneSet.has(d.day); }).length;
+        var pct = sDays.length ? Math.round((doneC / sDays.length) * 100) : 0;
+        var cefr = STAGE_CEFR[st] || 'A1';
+        var isSkip = !!(skipped[st] && skipped[st].passed);
+        return '<div class="stat-bar-row">' +
+          '<div class="stat-bar-head">' +
+            '<span class="stat-bar-name"><span class="cefr-tag" data-cefr="' + esc(cefr) + '">' + esc(cefr) + '</span><span>Chặng ' + st + '</span>' +
+              (isSkip ? '<span class="pill-tag pill-skipped">Đã vượt</span>' : '') + '</span>' +
+            '<span class="stat-bar-val">' + doneC + '/' + sDays.length + ' (' + pct + '%)</span>' +
+          '</div>' +
+          '<progress class="meter-bar" value="' + pct + '" max="100"></progress>' +
+        '</div>';
+      }).join('');
+    }
+
+    // Accuracy across 5 Exercise Types (explicitly labeled 5 dạng bài)
+    var partBox = $('part-accuracy-list');
+    if (partBox) {
+      var order = ['mc', 'fill', 'build', 'trans', 'review'];
+      partBox.innerHTML = order.map(function (p) {
+        var row = acc[p] || { right: 0, total: 0, pct: 0 };
+        return '<div class="stat-bar-row">' +
+          '<div class="stat-bar-head">' +
+            '<span class="stat-bar-name">' + esc(PART_LABELS[p]) + '</span>' +
+            '<span class="stat-bar-val">' + (row.total > 0 ? (row.pct + '% (' + row.right + '/' + row.total + ')') : 'Chưa có dữ liệu') + '</span>' +
+          '</div>' +
+          '<progress class="meter-bar meter-correct" value="' + (row.total > 0 ? row.pct : 0) + '" max="100"></progress>' +
+        '</div>';
+      }).join('');
+    }
+
+    renderAnnotationsList();
+  }
+
+  function renderAnnotationsList() {
+    var box = $('profile-annotations-list');
+    if (!box) return;
+    var filterObj = {};
+    if (annotationFilter === 'bookmarked') filterObj.bookmarkedOnly = true;
+    else if (annotationFilter === 'notes') filterObj.withNotesOnly = true;
+
+    var items = DB.getAnnotations(filterObj);
+    if (!items.length) {
+      box.innerHTML = '<p class="empty">Chưa có ghi chú hoặc đánh dấu nào. Bạn có thể đánh dấu bài học/từ vựng hoặc viết ghi chú ở Bước 2 mỗi bài.</p>';
+      return;
+    }
+
+    box.innerHTML = items.slice(0, 60).map(function (a) {
+      var isDay = a.kind === 'day';
+      var dayObj = isDay ? DAYS.find(function (d) { return String(d.day) === String(a.refId); }) : null;
+      var vocObj = !isDay ? (VOCAB_BY_VID[a.refId] || VOCAB_BY_WORD[vocabKey(a.refId)]) : null;
+      var label = isDay
+        ? ('Day ' + pad2(parseInt(a.refId, 10) || 1) + (dayObj ? ' — ' + dayObj.title : ''))
+        : (vocObj ? (vocObj.en + ' (' + vocObj.vi + ') · Day ' + pad2(vocObj.day)) : ('Từ vựng: ' + a.refId));
+      var href = isDay
+        ? lessonHref(parseInt(a.refId, 10) || 1, 'grammar')
+        : (vocObj ? lessonHref(vocObj.day, 'vocab') : '#/review/vocab');
+
+      return '<div class="annotation-item">' +
+        '<div class="annotation-body">' +
+          '<a class="annotation-title" href="' + esc(href) + '">' + (a.bookmarked ? '★ ' : '') + esc(label) + '</a>' +
+          (a.note ? '<p class="annotation-note">' + esc(a.note) + '</p>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-del-ann="' + esc(a.kind) + '|' + esc(a.refId) + '">Xoá</button>' +
+      '</div>';
+    }).join('');
+  }
 
   function setStatus(id, msg, kind) {
     var el = $(id);
     if (!el) return;
     el.textContent = msg || '';
-    el.classList.remove('is-error', 'is-ok');
-    if (kind === 'error') el.classList.add('is-error');
-    else if (kind === 'ok') el.classList.add('is-ok');
-  }
-
-  function renderDbStatsInModal() {
-    var st = DB.getStats();
-    setText('db-stat-days', st.completedDays + '/' + TOTAL_DAYS);
-    setText('db-stat-vocab', String(st.masteredVocab));
-    setText('db-stat-mistakes', String(st.unresolvedMistakes));
-    setText('db-storage-mode', st.storageMode);
-  }
-
-  function syncNow() {
-    var url = DB.getSyncUrl();
-    if (!url) {
-      setStatus('sync-status', 'Chưa cấu hình Google Sheets — tiến độ đang lưu an toàn 100% offline trên thiết bị.', '');
-      return Promise.resolve(false);
-    }
-    setStatus('sync-status', 'Đang đồng bộ lên Google Sheets...', '');
-    return DB.syncNow(TOTAL_DAYS).then(function (res) {
-      setStatus('sync-status', res.message, res.ok ? 'ok' : 'error');
-      return !!res.ok;
-    });
-  }
-
-  function scheduleSync() {
-    if (!DB.getSyncUrl()) return;
-    clearTimeout(syncTimer);
-    syncTimer = setTimeout(syncNow, 1500);
+    el.classList.remove('is-ok', 'is-error');
+    if (kind === 'ok') el.classList.add('is-ok');
+    else if (kind === 'error') el.classList.add('is-error');
   }
 
   function readFileAsText(file) {
-    if (file && typeof file.text === 'function') {
-      return file.text();
-    }
+    if (file && typeof file.text === 'function') return file.text();
     return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onload = function () { resolve(String(reader.result || '')); };
-      reader.onerror = function () { reject(new Error('Read error')); };
-      reader.readAsText(file, 'utf-8');
+      var r = new FileReader();
+      r.addEventListener('load', function () { resolve(String(r.result || '')); });
+      r.addEventListener('error', function () { reject(new Error('Read error')); });
+      r.readAsText(file, 'utf-8');
     });
   }
 
-  function initAccount() {
-    var modal = $('account-modal');
-    var nameInput = $('acc-name-input');
-    var urlInput = $('acc-sync-url-input');
-    var fileInput = $('import-backup-input');
-
-    function fillModal() {
-      var p = DB.getProfile();
-      if (nameInput) nameInput.value = p.name || '';
-      if (urlInput) urlInput.value = p.syncUrl || '';
-      renderDbStatsInModal();
-      setStatus('backup-status', '', '');
-      setStatus('sync-status', '', '');
-    }
-
-    function validateAndSaveInputs() {
-      var rawName = nameInput ? nameInput.value.trim() : '';
-      var rawUrl = urlInput ? urlInput.value.trim() : '';
-      var urlCheck = DB.validateSyncUrl(rawUrl);
-      if (!urlCheck.ok) {
-        var details = modal && modal.querySelector('.sync-details');
-        if (details) details.open = true;
-        setStatus('sync-status', urlCheck.message, 'error');
-        if (urlInput && urlInput.focus) urlInput.focus();
-        return false;
-      }
-      var res = DB.updateProfile({ name: rawName, syncUrl: urlCheck.url });
-      if (!res.ok) {
-        setStatus('sync-status', res.error, 'error');
-        return false;
-      }
-      renderStats();
-      return true;
-    }
-
-    wireModal(modal, 'open-account-modal', ['close-account-btn', 'close-account-x-btn'], fillModal);
-
-    var saveBtn = $('save-account-btn');
-    if (saveBtn) saveBtn.addEventListener('click', function () {
-      if (!validateAndSaveInputs()) return;
-      if (DB.getSyncUrl()) {
-        syncNow().then(function () { closeModal(modal); });
-      } else {
-        closeModal(modal);
-      }
-    });
-
-    var manualBtn = $('manual-sync-btn');
-    if (manualBtn) manualBtn.addEventListener('click', function () {
-      if (!validateAndSaveInputs()) return;
-      syncNow();
-    });
-
-    var exportBtn = $('export-backup-btn');
-    if (exportBtn) exportBtn.addEventListener('click', function () {
-      validateAndSaveInputs();
-      var ok = DB.exportBackupToFile();
-      if (ok) {
-        setStatus('backup-status', 'Đã xuất tệp sao lưu .json về máy thành công.', 'ok');
-      }
-    });
-
-    var importBtn = $('import-backup-btn');
-    if (importBtn && fileInput) {
-      importBtn.addEventListener('click', function () {
-        fileInput.value = '';
-        fileInput.click();
+  function initProfileEvents() {
+    var fsGrp = $('pref-font-size');
+    if (fsGrp) {
+      fsGrp.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-font-size]');
+        if (!b) return;
+        var fs = b.getAttribute('data-font-size');
+        DB.setSetting('fontSize', fs);
+        applyFontSize(fs);
       });
-      fileInput.addEventListener('change', function () {
-        var f = fileInput.files && fileInput.files[0];
-        if (!f) return;
-        if (f.size > DB.MAX_BACKUP_BYTES) {
-          setStatus('backup-status', 'Tệp vượt quá giới hạn an toàn 5 MB. Đã từ chối nhập.', 'error');
-          fileInput.value = '';
+    }
+
+    var goalGrp = $('pref-daily-goal');
+    if (goalGrp) {
+      goalGrp.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-goal-min]');
+        if (!b) return;
+        DB.setSetting('dailyGoalMinutes', parseInt(b.getAttribute('data-goal-min'), 10) || 25);
+        renderProfile();
+      });
+    }
+
+    var rateGrp = $('pref-tts-rate');
+    if (rateGrp) {
+      rateGrp.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-tts-rate]');
+        if (!b) return;
+        var r = Number(b.getAttribute('data-tts-rate')) || 1;
+        if (AUDIO) AUDIO.setRate(r);
+        else DB.setSetting('ttsRate', r);
+        renderProfile();
+      });
+    }
+
+    var accSel = $('pref-tts-accent');
+    if (accSel) {
+      accSel.addEventListener('change', function () {
+        if (AUDIO) AUDIO.setAccent(accSel.value);
+      });
+    }
+
+    var showImg = $('pref-show-images');
+    if (showImg) {
+      showImg.addEventListener('change', function () {
+        DB.setSetting('showVocabImages', !!showImg.checked);
+      });
+    }
+
+    var visClue = $('pref-visual-clue');
+    if (visClue) {
+      visClue.addEventListener('change', function () {
+        DB.setSetting('flashcardVisualClue', !!visClue.checked);
+        var srsToggle = $('srs-visual-clue-toggle');
+        if (srsToggle) srsToggle.checked = !!visClue.checked;
+      });
+    }
+
+    var saveBtn = $('save-profile-btn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () {
+        var nameInp = $('acc-name-input');
+        var urlInp = $('acc-sync-url-input');
+        var rawUrl = urlInp ? urlInp.value.trim() : '';
+        var urlCheck = DB.validateSyncUrl(rawUrl);
+        if (!urlCheck.ok) {
+          setStatus('sync-status', urlCheck.message, 'error');
           return;
         }
-        setStatus('backup-status', 'Đang kiểm tra cấu trúc và nhập dữ liệu...', '');
-        readFileAsText(f)
-          .then(function (text) { return DB.importBackupFromText(text); })
-          .then(function (res) {
-            fileInput.value = '';
-            if (!res.ok) {
-              setStatus('backup-status', res.error, 'error');
+        DB.updateProfile({ name: nameInp ? nameInp.value.trim() : '', syncUrl: urlCheck.url });
+        setStatus('prefs-status', 'Đã lưu thiết lập học viên.', 'ok');
+        renderTopbarMeta();
+      });
+    }
+
+    var annFilter = $('annotations-filter');
+    if (annFilter) {
+      annFilter.addEventListener('change', function () {
+        annotationFilter = annFilter.value || 'all';
+        renderAnnotationsList();
+      });
+    }
+
+    var annList = $('profile-annotations-list');
+    if (annList) {
+      annList.addEventListener('click', function (ev) {
+        var del = closest(ev.target, '[data-del-ann]');
+        if (!del) return;
+        var parts = del.getAttribute('data-del-ann').split('|');
+        DB.setAnnotation(parts[0], parts[1], { bookmarked: false, note: '' });
+        renderAnnotationsList();
+      });
+    }
+
+    var expBtn = $('export-backup-btn');
+    if (expBtn) {
+      expBtn.addEventListener('click', function () {
+        if (DB.exportBackupToFile()) {
+          DB.markBackupPrompted();
+          refreshBackupReminder();
+          setStatus('backup-status', 'Đã xuất tệp sao lưu .json (v2) thành công.', 'ok');
+        }
+      });
+    }
+
+    var impBtn = $('import-backup-btn');
+    var fileInp = $('import-backup-input');
+    if (impBtn && fileInp) {
+      impBtn.addEventListener('click', function () {
+        fileInp.value = '';
+        fileInp.click();
+      });
+      fileInp.addEventListener('change', function () {
+        var f = fileInp.files && fileInp.files[0];
+        if (!f) return;
+        if (f.size > DB.MAX_BACKUP_BYTES) {
+          setStatus('backup-status', 'Tệp vượt quá giới hạn an toàn cho phép.', 'error');
+          return;
+        }
+        setStatus('backup-status', 'Đang kiểm tra tính toàn vẹn tệp sao lưu...', '');
+        readFileAsText(f).then(function (text) {
+          var check = DB.validateBackupJson(text);
+          if (!check.ok) {
+            setStatus('backup-status', check.error, 'error');
+            return;
+          }
+          var keepExt = true;
+          if (check.schemaVersion === 1) {
+            keepExt = window.confirm('Đây là tệp sao lưu bản v1. Bấm OK để giữ lại các ghi chú/nháp/nhật ký v2 hiện có, hoặc Cancel để xoá sạch chúng.');
+          }
+          return DB.importBackupFromText(text, { keepExtendedOnV1Import: keepExt }).then(function (res) {
+            if (!res || !res.ok) {
+              setStatus('backup-status', (res && res.error) || 'Không thể nhập sao lưu.', 'error');
               return;
             }
             applyTheme(DB.getTheme());
-            fillModal();
+            applyFontSize(DB.getSetting('fontSize'));
             refreshAll();
-            setStatus('backup-status', 'Đã khôi phục dữ liệu thành công (' + res.stats.completedDays + ' bài hoàn thành, ' + res.stats.masteredVocab + ' từ vựng, ' + res.stats.unresolvedMistakes + ' câu sai cần ôn).', 'ok');
-          })
-          .catch(function () {
-            fileInput.value = '';
-            setStatus('backup-status', 'Không thể đọc tệp sao lưu đã chọn.', 'error');
+            setStatus('backup-status', 'Đã khôi phục thành công (v' + res.schemaVersion + ': ' + res.stats.completedDays + ' bài, ' + res.stats.masteredVocab + ' từ lõi, ' + res.stats.unresolvedMistakes + ' câu sai).', 'ok');
           });
+        }).catch(function () {
+          setStatus('backup-status', 'Không thể đọc tệp đã chọn.', 'error');
+        });
       });
     }
 
     var clearBtn = $('clear-data-btn');
-    if (clearBtn) clearBtn.addEventListener('click', function () {
-      var ok = window.confirm('Bạn có chắc chắn muốn xoá toàn bộ tiến độ, điểm số, từ vựng SRS và sổ tay câu sai trên thiết bị này? Hãy xuất bản sao lưu (.json) trước nếu muốn giữ lại.');
-      if (!ok) return;
-      DB.clearAllData().then(function () {
-        fillModal();
-        refreshAll();
-        setStatus('backup-status', 'Đã xoá toàn bộ dữ liệu học tập trên thiết bị này.', 'ok');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (!window.confirm('Xoá toàn bộ tiến độ, SRS, nháp, ghi chú và thống kê trên thiết bị này? Hãy xuất bản sao lưu (.json) trước nếu cần giữ lại.')) return;
+        DB.clearAllData().then(function () {
+          refreshAll();
+          setStatus('backup-status', 'Đã xoá sạch toàn bộ 8 bảng dữ liệu trên thiết bị.', 'ok');
+        });
       });
-    });
+    }
 
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'hidden') {
-        DB.syncOnHidden(TOTAL_DAYS);
-      }
-    });
+    var manualSyncBtn = $('manual-sync-btn');
+    if (manualSyncBtn) {
+      manualSyncBtn.addEventListener('click', function () {
+        var urlInp = $('acc-sync-url-input');
+        var check = DB.validateSyncUrl(urlInp ? urlInp.value.trim() : '');
+        if (!check.ok) { setStatus('sync-status', check.message, 'error'); return; }
+        DB.updateProfile({ syncUrl: check.url });
+        if (!check.url) {
+          setStatus('sync-status', 'Chưa nhập địa chỉ Apps Script — ứng dụng lưu 100% offline.', '');
+          return;
+        }
+        setStatus('sync-status', 'Đang đồng bộ lên Google Sheets...', '');
+        DB.syncNow(TOTAL_DAYS).then(function (res) {
+          setStatus('sync-status', res.message, res.ok ? 'ok' : 'error');
+        });
+      });
+    }
+
+    if (AUDIO && typeof AUDIO.onVoicesChanged === 'function') {
+      AUDIO.onVoicesChanged(renderAccentSelector);
+    }
   }
 
-  /* ---------- init ---------- */
+  /* ---------- Stage Skip Modal Events ---------- */
+  function initStageSkipEvents() {
+    var modal = $('stage-skip-modal');
+    var openBtn = $('open-stage-skip-btn');
+    if (openBtn && modal) {
+      openBtn.addEventListener('click', function () {
+        renderStageSkipModal();
+        openModal(modal, openBtn);
+      });
+    }
+    ['close-stage-skip-btn', 'done-stage-skip-btn'].forEach(function (id) {
+      var b = $(id);
+      if (b && modal) b.addEventListener('click', function () { closeModal(modal); });
+    });
+    if (modal) {
+      each(modal.querySelectorAll('[data-close-modal]'), function (el) {
+        el.addEventListener('click', function () { closeModal(modal); });
+      });
+    }
+  }
+
+  /* ---------- Refresh & Bootstrap ---------- */
   function refreshAll() {
-    renderStats();
-    renderToday();
-    renderRoadmap();
-    var accModal = $('account-modal');
-    if (accModal && !accModal.hidden) renderDbStatsInModal();
+    renderTopbarMeta();
+    refreshBackupReminder();
+    if (activeTab === 'today') renderToday();
+    else if (activeTab === 'roadmap') renderRoadmap();
+    else if (activeTab === 'review') {
+      if (activeReviewSubtab === 'vocab' && VOCAB_LIST) renderVocabBank();
+      else if (activeReviewSubtab === 'srs') renderMistakeBankList();
+    } else if (activeTab === 'profile') renderProfile();
   }
 
   function init() {
     initTheme();
-    initFilters();
-    initVocab();
-    initMistakes();
-    initAccount();
-    refreshAll();
+    initServiceWorker();
+    initDbStatusBanner();
+    initBackupReminder();
+    initMigrationReceiver();
+    initRouter();
+    initRoadmap();
+    initSrsEvents();
+    initMistakeBankEvents();
+    initVocabBankEvents();
+    initDrillEvents();
+    initProfileEvents();
+    initStageSkipEvents();
 
-    DB.subscribe(function () {
+    Promise.all([DATA.getIndex(), DB.ready]).then(function (pair) {
+      INDEX = pair[0];
+      DAYS = Array.isArray(INDEX && INDEX.days) ? INDEX.days : [];
+      TOTAL_DAYS = DAYS.length || 180;
+
+      var loading = $('app-loading');
+      if (loading) loading.hidden = true;
+
       applyTheme(DB.getTheme());
-      refreshAll();
-    });
+      applyFontSize(DB.getSetting('fontSize'));
+      var srsVisToggle = $('srs-visual-clue-toggle');
+      if (srsVisToggle) srsVisToggle.checked = !!DB.getSetting('flashcardVisualClue');
 
-    window.addEventListener('storage', function (e) {
-      if (!e.key || e.key.indexOf('eng:') === 0) {
-        DB.reload();
+      // Quietly migrate any v1 positional mistakes -> content qid
+      DATA.getLegacyIdMap().then(function (map) {
+        if (map && Object.keys(map).length) {
+          DB.migrateLegacyMistakes(map);
+        }
+      }).catch(function () {});
+
+      var route = parseHashRoute();
+      renderTopbarMeta();
+      refreshBackupReminder();
+      activateTab(route.tab, route.sub, false);
+
+      DB.subscribe(function () {
+        applyTheme(DB.getTheme());
+        applyFontSize(DB.getSetting('fontSize'));
+        refreshAll();
+      });
+    }).catch(function (err) {
+      var loading = $('app-loading');
+      if (loading) {
+        loading.classList.add('notice-error');
+        loading.textContent = 'Không thể tải dữ liệu giáo trình: ' + ((err && err.message) || 'Lỗi mạng hoặc cache.');
       }
     });
-    window.addEventListener('pageshow', function (e) {
-      if (e.persisted) DB.reload();
-    });
 
-    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-      navigator.serviceWorker.register('sw.js').then(function (r) { if (r && r.update) r.update(); }).catch(function () {});
-    }
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted && DB.reload) DB.reload();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') DB.syncOnHidden(TOTAL_DAYS);
+    });
   }
 
   window.EngApp = {
     buildPayload: function () { return DB.buildSyncPayload(TOTAL_DAYS); },
-    syncNow: syncNow
+    syncNow: function () { return DB.syncNow(TOTAL_DAYS); }
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

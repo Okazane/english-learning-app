@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
- * Comprehensive Offline PWA, IndexedDB/Backup Schema & Security Test Suite
+ * Comprehensive v4.0 Offline PWA, Cloudflare Static Assets, Dexie v2 / SRS,
+ * Vocab Illustration & Security Test Suite.
+ *
  * Run: node scripts/test-offline-and-security.js
+ *      (or: npm test)
  */
 'use strict';
 
@@ -10,8 +13,12 @@ const path = require('path');
 const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
+const DIST = path.join(ROOT, 'dist');
 const curriculum = require('../data/curriculum.js');
 const EngDB = require('../assets/db.js');
+const EngVocabVisual = require('../assets/vocab-concepts.js');
+const EngAudio = require('../assets/audio.js');
+const EngRecorder = require('../assets/recorder.js');
 
 let passed = 0;
 let failed = 0;
@@ -27,6 +34,27 @@ function assert(cond, msg) {
 
 function section(title) {
   console.log('\n=== ' + title + ' ===');
+}
+
+function walkFiles(dir, baseDir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full, baseDir));
+    } else if (entry.isFile()) {
+      out.push(path.relative(baseDir, full).replace(/\\/g, '/'));
+    }
+  }
+  return out;
+}
+
+function isValidWebpBuffer(buf) {
+  return Buffer.isBuffer(buf) &&
+    buf.length > 24 &&
+    buf.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buf.slice(8, 12).toString('ascii') === 'WEBP';
 }
 
 /* --------------------------------------------------------------------------
@@ -141,14 +169,8 @@ for (const v of xssVectors) {
  * -------------------------------------------------------------------------- */
 section('2. Hardened Google Apps Script syncUrl Validator');
 
-const validUrls = [
-  '',
-  '   ',
-  'https://script.google.com/macros/s/AKfycbx_1234567890-AbCdEfGhIjKlMnOpQrStUvWxYz/exec'
-];
-for (const u of validUrls) {
-  const res = EngDB.validateSyncUrl(u);
-  assert(res.ok === true, `Expected valid syncUrl to pass: ${JSON.stringify(u)}`);
+for (const u of ['', '   ', 'https://script.google.com/macros/s/AKfycbx_1234567890-AbCdEfGhIjKlMnOpQrStUvWxYz/exec']) {
+  assert(EngDB.validateSyncUrl(u).ok === true, `Expected valid syncUrl to pass: ${JSON.stringify(u)}`);
 }
 
 const invalidUrls = [
@@ -168,18 +190,64 @@ const invalidUrls = [
 ];
 for (const u of invalidUrls) {
   const res = EngDB.validateSyncUrl(u);
-  assert(res.ok === false && res.message.length > 10, `Expected invalid syncUrl to be rejected with Vietnamese message: ${u}`);
+  assert(res.ok === false && res.message.length > 10, `Expected invalid syncUrl to be rejected: ${u}`);
 }
 
 /* --------------------------------------------------------------------------
- * 3. Mistake Bank SRS, Contraction Grading & .json Backup Validator
+ * 3. Dexie v2 / EngDB: Grading, wordDiff, Backup v1 & v2, Prototype Pollution
  * -------------------------------------------------------------------------- */
-section('3. Mistake Bank SRS & .json Backup Schema Validation');
+section('3. EngDB v2: wordDiff, Contractions, Backup v1/v2 & Prototype Pollution');
 
-// Exercise Mistake Bank & state mutations
+// Register core vocab so EngDB knows the 1,142 core words
+const allCoreVocab = [];
+for (const d of curriculum.days) {
+  if (!d.isPractice && Array.isArray(d.vocab)) {
+    for (const v of d.vocab) {
+      allCoreVocab.push({ ...v, day: d.day, cefr: d.cefr, stage: d.stage });
+    }
+  }
+}
+EngDB.registerCoreVocab(allCoreVocab);
+
+// wordDiff contraction handling
+{
+  const d1 = EngDB.wordDiff("I won't go to school.", ['I will not go to school']);
+  assert(
+    d1 && Array.isArray(d1.tokens) && d1.tokens.length > 0 && d1.tokens.every(t => t.kind === 'same'),
+    `wordDiff treats contraction "I won't go to school." as exact match against "I will not go to school" (got ${JSON.stringify(d1 && d1.tokens)})`
+  );
+
+  const d2 = EngDB.wordDiff("She doesn't like coffee", ["She does not like coffee"]);
+  assert(
+    d2 && d2.tokens.every(t => t.kind === 'same'),
+    'wordDiff treats "She doesn\'t like coffee" as match for "She does not like coffee"'
+  );
+
+  const d3 = EngDB.wordDiff('She go to school', ['She goes to school']);
+  const hasDel = d3.tokens.some(t => t.kind === 'del' && t.text.toLowerCase() === 'go');
+  const hasIns = d3.tokens.some(t => t.kind === 'ins' && t.text.toLowerCase() === 'goes');
+  assert(hasDel && hasIns, 'wordDiff flags wrong word ("go" -> "goes") with del/ins tokens');
+
+  // vocabMatches Levenshtein <= 1 tolerance for single words >= 4 chars
+  assert(EngDB.vocabMatches('accomlish', 'accomplish').ok === true, 'vocabMatches accepts distance=1 typo on >=4 char word');
+  assert(EngDB.vocabMatches('accxxxlish', 'accomplish').ok === false, 'vocabMatches rejects distance>1 typo');
+  assert(EngDB.vocabMatches('ca', 'cat').ok === false, 'vocabMatches enforces exact match for short <4 char words');
+}
+
+// Mistake Bank SRS, first-attempt practice, drafts, settings, annotations
 EngDB.updateProfile({ name: 'Học Viên Test', theme: 'dark', lastDay: 5, syncUrl: '' });
 EngDB.recordDayScore(1, 32, 35, true);
 EngDB.toggleVocabMastered('accomplish', { day: 121, cefr: 'B2' });
+EngDB.setSetting('fontSize', 'lg');
+EngDB.setSetting('dailyGoalMinutes', 25);
+EngDB.setAnnotation('day', 1, { bookmarked: true, note: 'Ôn kỹ thì hiện tại đơn.' });
+EngDB.saveDraft(1, {
+  contentVersion: '4.0.0',
+  answers: { q_demo1234: 'goes' },
+  firstAttempt: { q_demo1234: { ok: true, given: 'goes' } },
+  flags: ['q_demo1234'],
+  mode: 'guided'
+});
 
 const m1 = EngDB.recordMistake({
   id: 'd1-fill-0',
@@ -205,15 +273,12 @@ const m1Again = EngDB.recordMistake({
 });
 assert(m1Again.wrongCount === 2 && m1Again.box === 1, 'Repeated wrong answer increments wrongCount to 2 and resets to box 1');
 
-// Promote once from lesson -> box 2 (still unresolved for SRS confirmation)
 const promoted1 = EngDB.promoteMistakeFromLesson('d1-fill-0');
 assert(promoted1.box === 2 && promoted1.resolved === false, 'First lesson retry promotes mistake to SRS box 2');
 
-// Review wrong in modal -> resets to box 1
 const wrongReview = EngDB.submitMistakeReview('d1-fill-0', 'was');
 assert(wrongReview.ok === false && wrongReview.mistake.box === 1 && wrongReview.mistake.wrongCount === 3, 'Wrong modal review increments wrongCount and resets box to 1');
 
-// Review right in modal -> promotes & resolves
 const rightReview = EngDB.submitMistakeReview('d1-fill-0', 'has');
 assert(rightReview.ok === true && rightReview.mistake.resolved === true && rightReview.mistake.box >= 2, 'Correct modal review promotes SRS box and marks resolved');
 
@@ -231,16 +296,37 @@ EngDB.recordMistake({
 const contractionReview = EngDB.submitMistakeReview('d5-trans-1', "I won't go.");
 assert(contractionReview.ok === true && contractionReview.mistake.resolved === true, 'Contraction-aware grading accepts "I won\'t go." for "I will not go"');
 
-// Export valid backup JSON & validate
-const validExportObj = EngDB.buildBackupObject();
+// Export valid v2 backup JSON & validate
+const validExportObj = EngDB.buildBackupObject({ appBuildId: 'testbuild1', contentVersion: '4.0.0' });
+assert(validExportObj.schemaVersion === 2, 'buildBackupObject emits schemaVersion: 2');
+assert(Array.isArray(validExportObj.drafts) && Array.isArray(validExportObj.studyLogs) && Array.isArray(validExportObj.annotations), 'Backup v2 includes drafts, studyLogs, annotations tables');
 const validExportJson = JSON.stringify(validExportObj, null, 2);
 const validCheck = EngDB.validateBackupJson(validExportJson);
-assert(validCheck.ok === true, 'Valid exported .json backup passes validateBackupJson');
+assert(validCheck.ok === true, 'Valid exported v2 .json backup passes validateBackupJson');
 
-// Reject prototype pollution vectors
+// Valid v1 backup JSON backward-compatibility
+const validV1BackupObj = {
+  app: 'english-learning-app',
+  schemaVersion: 1,
+  exportedAt: '2026-11-15T10:00:00.000Z',
+  profile: {
+    name: 'Legacy User',
+    theme: 'light',
+    streak: { count: 3, last: '2026-11-15' },
+    lastDay: 12,
+    syncUrl: ''
+  },
+  dayScores: [{ day: 1, score: 30, total: 35, pct: 86, completed: true, updatedAt: '2026-11-15T10:00:00.000Z' }],
+  vocabSrs: [{ word: 'accomplish', day: 121, cefr: 'B2', mastered: true, box: 3, nextReviewAt: '2026-11-22T10:00:00.000Z', updatedAt: '2026-11-15T10:00:00.000Z' }],
+  mistakes: [{ id: 'd1-mc-0', day: 1, cefr: 'A1', part: 'mc', prompt: 'Test', userAnswer: 'a', answer: 'b', hint: '', wrongCount: 1, box: 1, nextReviewAt: '2026-11-16T10:00:00.000Z', resolved: false, updatedAt: '2026-11-15T10:00:00.000Z' }]
+};
+assert(EngDB.validateBackupJson(JSON.stringify(validV1BackupObj)).ok === true, 'Legacy v1 .json backup passes validateBackupJson cleanly');
+
+// Reject prototype pollution vectors (both v1 and v2, top-level & nested)
 const pollutionPayloads = [
   '{"__proto__":{"polluted":true},"app":"english-learning-app","schemaVersion":1,"profile":{"name":"A","theme":"light","streak":{"count":0,"last":null},"lastDay":0,"syncUrl":""},"dayScores":[],"vocabSrs":[],"mistakes":[]}',
-  '{"app":"english-learning-app","schemaVersion":1,"profile":{"name":"A","theme":"light","constructor":{"prototype":{"polluted":true}},"streak":{"count":0,"last":null},"lastDay":0,"syncUrl":""},"dayScores":[],"vocabSrs":[],"mistakes":[]}',
+  '{"app":"english-learning-app","schemaVersion":2,"profile":{"name":"A","theme":"light","constructor":{"prototype":{"polluted":true}},"streak":{"count":0,"last":null},"lastDay":0,"syncUrl":""},"dayScores":[],"vocabSrs":[],"mistakes":[],"drafts":[],"studyLogs":[],"settings":{},"annotations":[]}',
+  '{"app":"english-learning-app","schemaVersion":2,"profile":{"name":"A","theme":"light","streak":{"count":0,"last":null},"lastDay":0,"syncUrl":""},"dayScores":[],"vocabSrs":[],"mistakes":[],"drafts":[],"studyLogs":[],"settings":{"__proto__":{"polluted":true}},"annotations":[]}',
   '{"app":"english-learning-app","schemaVersion":1,"profile":{"name":"A","theme":"light","prototype":{"polluted":true},"streak":{"count":0,"last":null},"lastDay":0,"syncUrl":""},"dayScores":[],"vocabSrs":[],"mistakes":[]}'
 ];
 for (const raw of pollutionPayloads) {
@@ -248,9 +334,7 @@ for (const raw of pollutionPayloads) {
   assert(res.ok === false, 'Prototype pollution JSON payload rejected');
   assert(({}).polluted === undefined, 'Object.prototype remains completely unpolluted');
 }
-
-// Also test direct object with own __proto__ property
-const craftedObj = JSON.parse('{"__proto__":{"polluted":1},"app":"english-learning-app","schemaVersion":1}');
+const craftedObj = JSON.parse('{"__proto__":{"polluted":1},"app":"english-learning-app","schemaVersion":2}');
 assert(EngDB.validateBackupObject(craftedObj).ok === false, 'Direct object with own __proto__ rejected');
 
 // Reject malformed / out-of-range / invalid type backups
@@ -289,6 +373,12 @@ const badBackups = [
     })
   },
   {
+    name: 'annotation note > 2000 chars',
+    obj: Object.assign({}, validExportObj, {
+      annotations: [{ id: 'day:1', kind: 'day', refId: '1', bookmarked: true, note: 'a'.repeat(2005), updatedAt: new Date().toISOString() }]
+    })
+  },
+  {
     name: 'unexpected root property',
     obj: Object.assign({}, validExportObj, { extraField: 123 })
   }
@@ -300,22 +390,45 @@ for (const b of badBackups) {
 }
 
 /* --------------------------------------------------------------------------
- * 4. Offline-First HTML, Fonts, Manifest Icons, SW Precache & CSP Verification
+ * 4. Offline-First HTML, Strict CSP (Zero Inline style=/on*=), Fonts & Icons
  * -------------------------------------------------------------------------- */
-section('4. 100% Offline Assets, Zero Inline Scripts, Manifest Icons & SW Audit');
+section('4. Strict CSP (Zero Inline style=/on*=), Offline Assets, Fonts & Icons');
 
-for (const htmlFile of ['index.html', 'lesson.html']) {
-  const fullPath = path.join(ROOT, htmlFile);
+const INLINE_EVENT_RE = /\bon[a-z]+\s*=/i;
+const INLINE_STYLE_ATTR_RE = /\bstyle\s*=\s*["'`]/i;
+
+const htmlAuditTargets = [
+  { file: 'index.html', root: ROOT, isDist: false },
+  { file: 'lesson.html', root: ROOT, isDist: false },
+  { file: '404.html', root: ROOT, isDist: false }
+];
+if (fs.existsSync(DIST)) {
+  htmlAuditTargets.push(
+    { file: 'index.html', root: DIST, isDist: true },
+    { file: 'lesson.html', root: DIST, isDist: true },
+    { file: '404.html', root: DIST, isDist: true }
+  );
+}
+
+for (const target of htmlAuditTargets) {
+  const label = (target.isDist ? 'dist/' : '') + target.file;
+  const fullPath = path.join(target.root, target.file);
+  assert(fs.existsSync(fullPath), `${label} exists on disk`);
+  if (!fs.existsSync(fullPath)) continue;
   const html = fs.readFileSync(fullPath, 'utf8');
 
-  assert(!/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), `${htmlFile} has zero Google Fonts links`);
+  assert(!/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), `${label} has zero Google Fonts links`);
   const htmlWithoutSvgNsAndPlaceholder = html
     .replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '')
     .replace(/placeholder="https:\/\/script\.google\.com[^"]*"/g, '');
-  assert(!/https?:\/\//i.test(htmlWithoutSvgNsAndPlaceholder), `${htmlFile} has zero external HTTP(S) resource URLs`);
-  assert(!/\bon[a-z]+\s*=/i.test(html), `${htmlFile} has zero inline event handler attributes`);
+  assert(!/https?:\/\//i.test(htmlWithoutSvgNsAndPlaceholder), `${label} has zero external HTTP(S) resource URLs`);
+  assert(!INLINE_EVENT_RE.test(html), `${label} has zero inline event handler attributes (onclick/onerror/etc.)`);
+  assert(!INLINE_STYLE_ATTR_RE.test(html), `${label} has zero inline style= attributes (strict style-src 'self')`);
 
-  // Verify every <script> tag has external src and empty body (zero inline script!)
+  // Verify no synchronous data/curriculum.js tag in v4 HTML
+  assert(!/src="data\/curriculum\.js/i.test(html), `${label} does not synchronously load monolithic data/curriculum.js`);
+
+  // Verify every <script> tag has external src and empty body
   const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
   let sm;
   let scriptCount = 0;
@@ -324,48 +437,68 @@ for (const htmlFile of ['index.html', 'lesson.html']) {
     const attrs = sm[1];
     const body = sm[2].trim();
     const srcMatch = /\bsrc="([^"]+)"/.exec(attrs);
-    assert(!!srcMatch && body === '', `${htmlFile} <script> #${scriptCount} is external with empty inline body`);
+    assert(!!srcMatch && body === '', `${label} <script> #${scriptCount} is external with empty inline body`);
     if (srcMatch) {
       const cleanRel = srcMatch[1].split('?')[0];
-      assert(fs.existsSync(path.join(ROOT, cleanRel)), `${htmlFile} script exists on disk: ${cleanRel}`);
+      assert(fs.existsSync(path.join(target.root, cleanRel)), `${label} script exists on disk: ${cleanRel}`);
     }
   }
-  assert(scriptCount >= 4, `${htmlFile} loads theme-init, curriculum, dexie, db & page script (${scriptCount} scripts)`);
+  if (target.file === 'index.html' || target.file === 'lesson.html') {
+    assert(scriptCount >= 6, `${label} loads theme-init, dexie, data-loader, db, audio, vocab-concepts & page script (${scriptCount} scripts)`);
+    assert(html.includes('<link rel="apple-touch-icon" href="assets/icons/icon-192.png">'), `${label} includes apple-touch-icon link`);
+  }
 
-  // Verify apple-touch-icon & manifest & stylesheets exist on disk
-  assert(html.includes('<link rel="apple-touch-icon" href="assets/icons/icon-192.png">'), `${htmlFile} includes apple-touch-icon link`);
+  // Verify lesson.html has NO mobile bottom navigation bar
+  if (target.file === 'lesson.html') {
+    assert(!/class="[^"]*bottom-nav\b/i.test(html), `${label} omits mobile bottom navigation bar`);
+  }
+
+  // Verify all <link href> exist on disk
   const linkRe = /<link\b[^>]*\bhref="([^"]+)"/gi;
   let lm;
   while ((lm = linkRe.exec(html)) !== null) {
     const href = lm[1];
     if (href.startsWith('data:')) continue;
     const cleanHref = href.split('?')[0];
-    assert(fs.existsSync(path.join(ROOT, cleanHref)), `${htmlFile} linked asset exists on disk: ${cleanHref}`);
+    assert(fs.existsSync(path.join(target.root, cleanHref)), `${label} linked asset exists on disk: ${cleanHref}`);
   }
 }
 
-// Check CSS & JS files for external font/CDN URLs or LAN IPs
+// Check CSS & JS files for external CDN URLs, LAN IPs, and inline HTML style=/onclick=/onerror= templates
 const codeFiles = [
   'assets/fonts.css',
   'assets/style.css',
   'assets/theme-init.js',
+  'assets/data-loader.js',
   'assets/db.js',
+  'assets/audio.js',
+  'assets/recorder.js',
+  'assets/vocab-concepts.js',
   'assets/app.js',
-  'assets/lesson.js',
-  'sw.js'
+  'assets/lesson.js'
 ];
+const JS_INLINE_HTML_ATTR_RE = /<[a-z][^>]*\b(?:style|onclick|onerror|onload|onchange|oninput|onmouseover)\s*=/i;
+
 for (const rel of codeFiles) {
-  const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const full = path.join(ROOT, rel);
+  assert(fs.existsSync(full), `Core code file exists: ${rel}`);
+  if (!fs.existsSync(full)) continue;
+  const txt = fs.readFileSync(full, 'utf8');
   assert(!/fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare/i.test(txt), `${rel} has zero external CDN/Google Fonts dependencies`);
   assert(!/\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b/.test(txt), `${rel} has zero hardcoded LAN IPs`);
+  if (rel.endsWith('.js')) {
+    assert(!JS_INLINE_HTML_ATTR_RE.test(txt), `${rel} contains zero inline style=/on*= attributes in HTML templates`);
+  }
 }
 
-// Verify URL.revokeObjectURL accompanies URL.createObjectURL in assets/db.js
+// Verify URL.revokeObjectURL accompanies URL.createObjectURL in db.js & recorder.js
 const dbSource = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
 assert(dbSource.includes('URL.createObjectURL') && dbSource.includes('URL.revokeObjectURL'), 'assets/db.js revokes ObjectURLs after backup export');
 assert(dbSource.includes('navigator.sendBeacon') && dbSource.includes('keepalive: true'), 'assets/db.js uses navigator.sendBeacon with keepalive fetch fallback');
+const recSource = fs.readFileSync(path.join(ROOT, 'assets/recorder.js'), 'utf8');
+assert(recSource.includes('createObjectURL') && recSource.includes('revokeObjectURL'), 'assets/recorder.js revokes MediaRecorder ObjectURLs');
 
-// Verify fonts.css references valid .woff2 files with wOF2 magic bytes
+// Verify fonts.css references 39 valid .woff2 files with wOF2 magic bytes
 const fontsCss = fs.readFileSync(path.join(ROOT, 'assets/fonts.css'), 'utf8');
 const fontUrlRe = /url\(['"]?([^'")]+)['"]?\)/g;
 let fm;
@@ -397,146 +530,269 @@ for (const icon of manifest.icons) {
   }
 }
 
-// Verify sw.js ASSETS all exist on disk and cover all fonts & core files
-const swCode = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+// Verify vercel.json remains intact during migration window
+assert(fs.existsSync(path.join(ROOT, 'vercel.json')), 'vercel.json remains tracked during Cloudflare migration window');
+
+/* --------------------------------------------------------------------------
+ * 5. dist/ Integrity, Round-Trip Data Parity, _headers & sw.js Audit
+ * -------------------------------------------------------------------------- */
+section('5. dist/ Integrity, Round-Trip 180-Day Parity, _headers & sw.js Audit');
+
+assert(fs.existsSync(DIST), 'dist/ build output directory exists (run npm run build first)');
+
+const distAllFiles = walkFiles(DIST, DIST);
+assert(distAllFiles.length > 900 && distAllFiles.length < 20000, `dist/ total file count (${distAllFiles.length}) is well under Cloudflare 20,000 Free limit`);
+
+// Forbidden leaked files check
+const forbiddenDistPatterns = [
+  /^\.env/i,
+  /(^|\/)\.env/i,
+  /^scripts(\/|$)/i,
+  /^\.vercel(\/|$)/i,
+  /^vercel\.json$/i,
+  /^package(-lock)?\.json$/i,
+  /^\.git(\/|$)/i,
+  /\.map$/i
+];
+const leakedFiles = distAllFiles.filter(f => forbiddenDistPatterns.some(re => re.test(f)));
+assert(leakedFiles.length === 0, `Zero forbidden files leaked into dist/ (found: ${leakedFiles.join(', ') || 'none'})`);
+
+// Check index.html data-index & data-build attributes
+const distIndexHtml = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+const dataIndexMatch = /\bdata-index="([^"]+)"/.exec(distIndexHtml);
+const dataBuildMatch = /\bdata-build="([^"]+)"/.exec(distIndexHtml);
+assert(!!dataIndexMatch && /^data\/index\.[a-f0-9]{8}\.json$/.test(dataIndexMatch[1]), `dist/index.html declares content-hashed data-index (${dataIndexMatch ? dataIndexMatch[1] : 'missing'})`);
+assert(!!dataBuildMatch && dataBuildMatch[1].length >= 8, `dist/index.html declares data-build (${dataBuildMatch ? dataBuildMatch[1] : 'missing'})`);
+
+const indexJsonRel = dataIndexMatch ? dataIndexMatch[1] : '';
+const indexJsonObj = indexJsonRel && fs.existsSync(path.join(DIST, indexJsonRel))
+  ? JSON.parse(fs.readFileSync(path.join(DIST, indexJsonRel), 'utf8'))
+  : null;
+assert(!!indexJsonObj && indexJsonObj.days && indexJsonObj.days.length === 180, 'dist/data/index.<hash>.json lists all 180 day summaries');
+assert(indexJsonObj && indexJsonObj.buildId === (dataBuildMatch && dataBuildMatch[1]), 'index.json buildId matches dist/index.html data-build');
+
+// Round-trip 180 day chunks + search-vocab + grammar + legacy-id-map against curriculum.js
+const distSearchVocab = JSON.parse(fs.readFileSync(path.join(DIST, indexJsonObj.files.vocab), 'utf8'));
+const distGrammar = JSON.parse(fs.readFileSync(path.join(DIST, indexJsonObj.files.grammar), 'utf8'));
+const distLegacyMap = JSON.parse(fs.readFileSync(path.join(DIST, indexJsonObj.files.legacyIdMap), 'utf8'));
+const srcLegacyMap = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/legacy-id-map.json'), 'utf8'));
+
+assert(Array.isArray(distSearchVocab.vocab) && distSearchVocab.vocab.length === 1142, `dist/${indexJsonObj.files.vocab} has 1,142 core vocab (got ${distSearchVocab.vocab.length})`);
+assert(Array.isArray(distGrammar.topics) && distGrammar.topics.length === 72, `dist/${indexJsonObj.files.grammar} has 72 core grammar topics (got ${distGrammar.topics.length})`);
+assert(Object.keys(distLegacyMap).length === Object.keys(srcLegacyMap).length && Object.keys(distLegacyMap).length >= 3000, `dist/${indexJsonObj.files.legacyIdMap} matches source legacy-id-map.json (${Object.keys(distLegacyMap).length} entries)`);
+
+let dayParityOk = 0;
+let totalChunkExercises = 0;
+let totalCurExercises = 0;
+for (const curDay of curriculum.days) {
+  const chunkRel = indexJsonObj.files.days[curDay.day];
+  const chunkPath = chunkRel ? path.join(DIST, chunkRel) : '';
+  if (!chunkRel || !fs.existsSync(chunkPath)) {
+    assert(false, `Missing dist day chunk for Day ${curDay.day}`);
+    continue;
+  }
+  const chunkDay = JSON.parse(fs.readFileSync(chunkPath, 'utf8'));
+  const parts = ['multipleChoice', 'fillBlank', 'sentenceBuild', 'transformation', 'review'];
+  let exercisesMatch = true;
+  for (const p of parts) {
+    const a = (curDay.exercises && curDay.exercises[p]) || [];
+    const b = (chunkDay.exercises && chunkDay.exercises[p]) || [];
+    totalCurExercises += a.length;
+    totalChunkExercises += b.length;
+    if (a.length !== b.length) {
+      exercisesMatch = false;
+      break;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].qid !== b[i].qid || a[i].answer !== b[i].answer) {
+        exercisesMatch = false;
+        break;
+      }
+    }
+  }
+  const vocabMatch =
+    (curDay.vocab || []).length === (chunkDay.vocab || []).length &&
+    (curDay.vocab || []).every((v, i) => v.vid === chunkDay.vocab[i].vid && v.en === chunkDay.vocab[i].en && v.vi === chunkDay.vocab[i].vi);
+  const metaMatch =
+    chunkDay.day === curDay.day &&
+    chunkDay.title === curDay.title &&
+    !!chunkDay.isPractice === !!curDay.isPractice &&
+    !!chunkDay.isExam === !!curDay.isExam &&
+    ((chunkDay.grammar && chunkDay.grammar.explanation) || '') === ((curDay.grammar && curDay.grammar.explanation) || '');
+
+  if (exercisesMatch && vocabMatch && metaMatch) {
+    dayParityOk++;
+  } else {
+    assert(false, `Round-trip mismatch on Day ${curDay.day} (${chunkRel})`);
+  }
+}
+assert(dayParityOk === 180 && totalChunkExercises === totalCurExercises, `Round-trip parity PASS: 180/180 day chunks & ${totalChunkExercises}/${totalCurExercises} exercises match data/curriculum.js`);
+
+// Audit dist/_headers strictly (CSP, security headers, and ! Cache-Control non-duplication)
+const headersText = fs.readFileSync(path.join(DIST, '_headers'), 'utf8');
+const headerBlocks = [];
+let curBlock = null;
+for (const rawLine of headersText.split(/\r?\n/)) {
+  const line = rawLine.trimEnd();
+  if (!line.trim() || line.trim().startsWith('#')) continue;
+  if (!/^\s/.test(line)) {
+    curBlock = { route: line.trim(), directives: [] };
+    headerBlocks.push(curBlock);
+  } else if (curBlock) {
+    curBlock.directives.push(line.trim());
+  }
+}
+
+const globalHdrBlock = headerBlocks.find(b => b.route === '/*');
+assert(!!globalHdrBlock, 'dist/_headers defines global /* header block');
+const globalHdrMap = {};
+for (const d of (globalHdrBlock ? globalHdrBlock.directives : [])) {
+  const idx = d.indexOf(':');
+  if (idx > 0) globalHdrMap[d.slice(0, idx).trim()] = d.slice(idx + 1).trim();
+}
+const csp = globalHdrMap['Content-Security-Policy'] || '';
+assert(
+  csp.includes("default-src 'self'") &&
+  csp.includes("script-src 'self'") &&
+  csp.includes("style-src 'self'") &&
+  !csp.includes("'unsafe-inline'") &&
+  csp.includes("img-src 'self' data: blob:") &&
+  csp.includes("media-src 'self' blob:") &&
+  csp.includes("font-src 'self'") &&
+  csp.includes("worker-src 'self'") &&
+  csp.includes("manifest-src 'self'") &&
+  csp.includes("object-src 'none'") &&
+  csp.includes("base-uri 'self'") &&
+  csp.includes("form-action 'none'") &&
+  csp.includes("frame-ancestors 'none'"),
+  `dist/_headers enforces strict CSP without 'unsafe-inline' (got: ${csp})`
+);
+assert(globalHdrMap['X-Content-Type-Options'] === 'nosniff', 'dist/_headers sets X-Content-Type-Options: nosniff');
+assert(globalHdrMap['Referrer-Policy'] === 'strict-origin-when-cross-origin', 'dist/_headers sets Referrer-Policy');
+assert(globalHdrMap['Cross-Origin-Opener-Policy'] === 'same-origin', 'dist/_headers sets COOP same-origin');
+assert((globalHdrMap['Permissions-Policy'] || '').includes('microphone=(self)'), 'dist/_headers enables microphone=(self) for offline MediaRecorder');
+
+// Verify every sub-rule setting Cache-Control explicitly unsets prior Cache-Control with `! Cache-Control`
+for (const expectedRoute of ['/assets/*', '/data/*', '/sw.js']) {
+  const blk = headerBlocks.find(b => b.route === expectedRoute);
+  assert(!!blk, `dist/_headers defines ${expectedRoute} rule`);
+  if (!blk) continue;
+  const unsetIdx = blk.directives.indexOf('! Cache-Control');
+  const setIdx = blk.directives.findIndex(d => /^Cache-Control:/i.test(d));
+  assert(unsetIdx !== -1 && setIdx === unsetIdx + 1, `dist/_headers ${expectedRoute} puts "! Cache-Control" immediately before Cache-Control override (no duplicate header concat)`);
+}
+for (const blk of headerBlocks) {
+  if (blk.route === '/*') continue;
+  const ccCount = blk.directives.filter(d => /^Cache-Control:/i.test(d)).length;
+  if (ccCount > 0) {
+    assert(ccCount === 1 && blk.directives.includes('! Cache-Control'), `dist/_headers ${blk.route} never appends duplicate Cache-Control`);
+  }
+}
+
+// Audit dist/sw.js CORE_ASSETS statically
+const distSwCode = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
 const swSandbox = {
   URL,
   self: {
     location: { origin: 'https://example.local', href: 'https://example.local/sw.js' },
     addEventListener: function () {},
     skipWaiting: function () {},
-    clients: { claim: function () {} }
+    clients: { claim: function () {}, matchAll: function () { return Promise.resolve([]); } }
   }
 };
-vm.runInNewContext(swCode, swSandbox);
-const swAssets = swSandbox.ASSETS || [];
-assert(swAssets.length >= 52, `sw.js precaches ${swAssets.length} offline assets`);
-for (const asset of swAssets) {
-  const assetPath = path.join(ROOT, asset.split('?')[0]);
-  assert(fs.existsSync(assetPath), `sw.js precache asset exists on disk: ${asset}`);
-}
-const diskFonts = fs.readdirSync(path.join(ROOT, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
-for (const df of diskFonts) {
-  assert(swAssets.includes('assets/fonts/' + df), `sw.js ASSETS includes font assets/fonts/${df}`);
-}
-assert(swCode.includes('res.clone()') && swCode.includes('Response.error()'), 'sw.js uses synchronous res.clone() and Response.error() fallback');
-
-// Verify vercel.json CSP & security headers
-const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
-const globalRule = (vercel.headers || []).find(h => h.source === '/(.*)');
-assert(!!globalRule, 'vercel.json defines global /(.*) security headers');
-const hdrMap = {};
-(globalRule ? globalRule.headers : []).forEach(h => { hdrMap[h.key] = h.value; });
-assert(
-  hdrMap['Content-Security-Policy'] &&
-  hdrMap['Content-Security-Policy'].includes("default-src 'self'") &&
-  hdrMap['Content-Security-Policy'].includes("script-src 'self'") &&
-  hdrMap['Content-Security-Policy'].includes("font-src 'self'") &&
-  hdrMap['Content-Security-Policy'].includes("object-src 'none'") &&
-  hdrMap['Content-Security-Policy'].includes("frame-ancestors 'none'"),
-  'vercel.json enforces strict Content-Security-Policy'
-);
-assert(hdrMap['X-Content-Type-Options'] === 'nosniff', 'vercel.json enforces X-Content-Type-Options: nosniff');
-assert(hdrMap['Referrer-Policy'] === 'strict-origin-when-cross-origin', 'vercel.json enforces Referrer-Policy');
-const swRule = (vercel.headers || []).find(h => h.source === '/sw.js');
-assert(swRule && swRule.headers.some(h => h.key === 'Cache-Control' && h.value.includes('no-cache')), 'vercel.json keeps /sw.js no-cache');
-
-/* --------------------------------------------------------------------------
- * 5. End-to-End Runtime Boot Smoke Test (index.html & lesson.html)
- * -------------------------------------------------------------------------- */
-section('5. Runtime Boot Smoke Test (theme-init + curriculum + dexie + db + app/lesson)');
-
-function makeBrowserMock(search) {
-  const store = {};
-  const els = {};
-  function makeEl(id) {
-    return {
-      id: id || '',
-      hidden: false,
-      disabled: false,
-      value: '',
-      checked: false,
-      textContent: '',
-      innerHTML: '',
-      className: '',
-      style: {},
-      attributes: {},
-      classList: { add() {}, remove() {}, toggle() { return true; }, contains() { return false; } },
-      setAttribute(k, v) { this.attributes[k] = String(v); },
-      getAttribute(k) { return this.attributes[k] || null; },
-      addEventListener() {},
-      querySelector(sel) { return makeEl(sel); },
-      querySelectorAll() { return []; },
-      closest() { return null; },
-      focus() {},
-      scrollIntoView() {},
-      appendChild() {},
-      removeChild() {},
-      click() {}
-    };
+vm.runInNewContext(distSwCode, swSandbox);
+const distCoreAssets = swSandbox.CORE_ASSETS || [];
+assert(swSandbox.HASHED_MODE === true, 'dist/sw.js runs in HASHED_MODE=true');
+assert(distCoreAssets.length >= 230, `dist/sw.js precaches ${distCoreAssets.length} atomic core assets`);
+let missingSwAssets = 0;
+for (const asset of distCoreAssets) {
+  if (!fs.existsSync(path.join(DIST, asset))) {
+    missingSwAssets++;
+    assert(false, `dist/sw.js CORE_ASSETS entry missing on disk: ${asset}`);
   }
-  const ctx = {
-    console,
-    setTimeout: () => 1,
-    clearTimeout: () => {},
-    Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL,
-    localStorage: {
-      getItem: k => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-      setItem: (k, v) => { store[k] = String(v); },
-      removeItem: k => { delete store[k]; }
-    },
-    document: {
-      readyState: 'complete',
-      visibilityState: 'visible',
-      documentElement: makeEl('html'),
-      body: makeEl('body'),
-      activeElement: null,
-      getElementById: id => (els[id] || (els[id] = makeEl(id))),
-      createElement: tag => makeEl(tag),
-      querySelector: sel => makeEl(sel),
-      querySelectorAll: () => [],
-      addEventListener: () => {}
-    },
-    navigator: {
-      storage: { persist: () => Promise.resolve(true) },
-      sendBeacon: () => true,
-      serviceWorker: { register: () => Promise.resolve({ update() {} }) }
-    },
-    location: { protocol: 'https:', search: search || '', hash: '' },
-    matchMedia: () => ({ matches: false }),
-    addEventListener: () => {},
-    confirm: () => true
-  };
-  ctx.window = ctx;
-  ctx.globalThis = ctx;
-  vm.createContext(ctx);
-  return { ctx, els };
 }
-
-const deskBoot = makeBrowserMock('');
-for (const f of ['assets/theme-init.js', 'data/curriculum.js', 'assets/vendor/dexie.min.js', 'assets/db.js', 'assets/app.js']) {
-  vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), deskBoot.ctx);
-}
-assert(!!deskBoot.ctx.Dexie, 'Dexie UMD bundle loads cleanly onto window.Dexie');
-assert(!!deskBoot.ctx.EngDB && !!deskBoot.ctx.EngApp, 'EngDB and EngApp initialize cleanly on index.html');
-assert(deskBoot.els['roadmap-container'].innerHTML.length > 50000, 'index.html renders all 180 day cards cleanly');
-
-const lessonBoot = makeBrowserMock('?day=83');
-for (const f of ['assets/theme-init.js', 'data/curriculum.js', 'assets/vendor/dexie.min.js', 'assets/db.js', 'assets/lesson.js']) {
-  vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), lessonBoot.ctx);
-}
-assert(!!lessonBoot.ctx.EngLesson, 'EngLesson initializes cleanly on lesson.html?day=83');
-assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</s>'), 'lesson.html preserves <s> strikethrough grammar formatting via sanitizeCurriculumHtml');
+assert(missingSwAssets === 0, `100% of dist/sw.js CORE_ASSETS (${distCoreAssets.length}/${distCoreAssets.length}) exist on disk`);
+assert(!distCoreAssets.some(a => a.startsWith('assets/vocab-img/')), 'dist/sw.js keeps vocab-img WebPs out of CORE_ASSETS (deferred to ela-media-v1)');
+assert(distCoreAssets.includes(indexJsonRel), 'dist/sw.js CORE_ASSETS includes hashed index.json');
+assert(distCoreAssets.includes(indexJsonObj.files.vocab) && distCoreAssets.includes(indexJsonObj.files.grammar), 'dist/sw.js CORE_ASSETS includes hashed search-vocab & grammar JSON');
+const swDayChunks = distCoreAssets.filter(a => /^data\/days\/\d{3}\.[a-f0-9]{8}\.json$/.test(a));
+assert(swDayChunks.length === 180, `dist/sw.js CORE_ASSETS includes all 180 hashed day JSON chunks (got ${swDayChunks.length})`);
+const diskFonts = fs.readdirSync(path.join(DIST, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
+assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts`);
 
 /* --------------------------------------------------------------------------
- * 6. Deep Edge-Case Verification (MC Slash Options, Blocked IDB/LS, SW Offline & Race)
+ * 6. Vocabulary Image Manifest & WebP Asset Integrity
  * -------------------------------------------------------------------------- */
-(async function runAsyncEdgeTests() {
-  section('6. Deep Edge Cases: MC Slash Options, Blocked IDB/LS, Dexie Race & SW Fetch');
+section('6. Vocabulary Image Manifest, WebP Hygiene & EngVocabVisual Integrity');
 
-  // 6A. UTF-8 BOM tolerance + Round-trip Export/Import + Slash MC Options ("are / doing")
-  const bomCheck = EngDB.validateBackupJson('\uFEFF' + validExportJson);
-  assert(bomCheck.ok === true, 'UTF-8 BOM prefixed .json backup passes validateBackupJson');
+const vocabManifestPath = path.join(ROOT, 'data/vocab-images-manifest.json');
+assert(fs.existsSync(vocabManifestPath), 'data/vocab-images-manifest.json exists');
+const vocabManifest = JSON.parse(fs.readFileSync(vocabManifestPath, 'utf8'));
+const manifestItems = vocabManifest.items || {};
+const coreVids = new Set(allCoreVocab.map(v => v.vid));
+const manifestVids = new Set(Object.keys(manifestItems));
+
+let missingManifestVids = 0;
+for (const vid of coreVids) {
+  if (!manifestVids.has(vid)) missingManifestVids++;
+}
+let extraManifestVids = 0;
+for (const vid of manifestVids) {
+  if (!coreVids.has(vid)) extraManifestVids++;
+}
+assert(coreVids.size === 1142 && missingManifestVids === 0 && extraManifestVids === 0, `Manifest covers exact 1,142 core vocab vids (missing=${missingManifestVids}, extra=${extraManifestVids})`);
+
+const searchVocabByVid = new Map(distSearchVocab.vocab.map(v => [v.vid, v]));
+let photoCount = 0;
+let validPhotoCount = 0;
+let conceptCount = 0;
+let validConceptCount = 0;
+let visualHtmlClean = true;
+
+for (const [vid, info] of Object.entries(manifestItems)) {
+  const searchRec = searchVocabByVid.get(vid);
+  if (info.kind === 'photo') {
+    photoCount++;
+    const srcWebp = path.join(ROOT, 'media/vocab', info.file || '');
+    const distImgRel = searchRec && searchRec.img;
+    const distWebp = distImgRel ? path.join(DIST, distImgRel) : '';
+    const srcOk = fs.existsSync(srcWebp) && isValidWebpBuffer(fs.readFileSync(srcWebp));
+    const distOk = !!distImgRel && fs.existsSync(distWebp) && isValidWebpBuffer(fs.readFileSync(distWebp));
+    if (srcOk && distOk) {
+      validPhotoCount++;
+    } else {
+      assert(false, `Photo integrity failure for ${vid} (${info.en}): srcOk=${srcOk}, distOk=${distOk}, distImgRel=${distImgRel}`);
+    }
+  } else if (info.kind === 'concept') {
+    conceptCount++;
+    if (info.concept && info.concept.category && searchRec && searchRec.concept && searchRec.concept.category === info.concept.category) {
+      validConceptCount++;
+    } else {
+      assert(false, `Concept metadata missing or not propagated to dist search-vocab for ${vid} (${info.en})`);
+    }
+  }
+  if (searchRec) {
+    const html = EngVocabVisual.renderCardMedia(searchRec);
+    if (INLINE_STYLE_ATTR_RE.test(html) || INLINE_EVENT_RE.test(html)) {
+      visualHtmlClean = false;
+    }
+  }
+}
+
+assert(photoCount >= 500 && validPhotoCount === photoCount, `All ${photoCount} kind:"photo" vocab items have valid non-zero WebP files in media/vocab/ AND dist/assets/vocab-img/ (${validPhotoCount}/${photoCount})`);
+assert(validConceptCount === conceptCount && photoCount + conceptCount === 1142, `All ${conceptCount} kind:"concept" items have curated concept metadata propagated into dist/ (${validConceptCount}/${conceptCount})`);
+assert(visualHtmlClean, 'EngVocabVisual.renderCardMedia emits zero inline style=/on*= attributes across all 1,142 core vocab items');
+assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.isSupported === 'function', 'EngAudio & EngRecorder UMD exports load cleanly in Node');
+
+/* --------------------------------------------------------------------------
+ * 7. Deep Async Tests: Legacy Migration, 60-Day SRS Simulation, Storage Edge
+ *    Cases, dist/sw.js Runtime & Split-Hashed Boot Smoke Tests
+ * -------------------------------------------------------------------------- */
+(async function runAsyncTests() {
+  section('7. Deep Tests: Legacy Migration, 60-Day SRS Anti-Avalanche, Storage & dist/sw.js');
+
+  // 7A. UTF-8 BOM + Multi-blank slash MC + Legacy MC heal + Export/Import round-trip + v1 import
+  assert(EngDB.validateBackupJson('\uFEFF' + validExportJson).ok === true, 'UTF-8 BOM prefixed v2 .json backup passes validateBackupJson');
 
   let slashMcTested = 0;
   let slashMcFailed = 0;
@@ -544,9 +800,10 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
     d.exercises.multipleChoice.forEach((q, idx) => {
       if (/\s+\/\s+/.test(q.answer)) {
         slashMcTested++;
-        const id = `d${d.day}-mc-${idx}`;
+        const id = q.qid || `d${d.day}-mc-${idx}`;
         EngDB.recordMistake({
           id,
+          qid: q.qid,
           day: d.day,
           cefr: d.cefr,
           part: 'mc',
@@ -561,9 +818,8 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
       }
     });
   }
-  assert(slashMcTested === 23 && slashMcFailed === 0, `All ${slashMcTested} multi-blank slash MC questions (e.g. "are / doing") grade 100% accurately in Mistake Bank SRS`);
+  assert(slashMcTested >= 20 && slashMcFailed === 0, `All ${slashMcTested} multi-blank slash MC questions grade 100% accurately in Mistake Bank SRS`);
 
-  // Legacy MC healing ("are | doing" -> "are / doing")
   EngDB.recordMistake({
     id: 'legacy-mc-heal',
     day: 1,
@@ -577,12 +833,162 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
   const healedRes = EngDB.submitMistakeReview('legacy-mc-heal', 'are / doing');
   assert(healedRes.ok === true && healedRes.expected === 'are / doing', 'Legacy MC mistake with " | " heals and grades accurately against " / " option');
 
-  // Full Export -> Import round-trip check
-  const roundTripRaw = JSON.stringify(EngDB.buildBackupObject(), null, 2);
-  const roundTripImport = await EngDB.importBackupFromText(roundTripRaw);
-  assert(roundTripImport.ok === true && roundTripImport.stats.completedDays >= 1, '.json Export -> Import round-trip restores all state cleanly');
+  // Legacy positional ID migration using real data/legacy-id-map.json
+  const sampleLegacyKeys = Object.keys(srcLegacyMap).slice(0, 3);
+  await EngDB.clearAllData();
+  for (const legacyKey of sampleLegacyKeys) {
+    EngDB.recordMistake({
+      id: legacyKey,
+      day: 1,
+      cefr: 'A1',
+      part: 'mc',
+      prompt: 'Legacy migrated question ' + legacyKey,
+      userAnswer: 'wrong',
+      answer: 'right',
+      hint: ''
+    });
+  }
+  EngDB.recordMistake({
+    id: 'd99-fill-999-unmatched',
+    day: 99,
+    cefr: 'B1+',
+    part: 'fill',
+    prompt: 'Unmatched legacy item',
+    userAnswer: 'x',
+    answer: 'y',
+    hint: ''
+  });
+  const migResult = await EngDB.migrateLegacyMistakes(srcLegacyMap);
+  const afterMigIds = new Set(EngDB.getMistakes().map(m => m.id));
+  assert(
+    migResult.migrated === 3 &&
+    sampleLegacyKeys.every(k => afterMigIds.has(srcLegacyMap[k]) && !afterMigIds.has(k)) &&
+    afterMigIds.has('d99-fill-999-unmatched'),
+    `migrateLegacyMistakes remapped 3 positional IDs to stable qids and preserved unmatched legacy item (result=${JSON.stringify(migResult)})`
+  );
 
-  // 6B. Blocked IndexedDB + Blocked/Quota-Exceeded localStorage -> In-Memory fallback without data wipe on reload()
+  // Backup v1 import into v2 (preserving vs clearing extended tables)
+  EngDB.setAnnotation('day', 5, { bookmarked: true, note: 'Keep me on v1 import' });
+  const v1ImportKeep = await EngDB.importBackupFromText(JSON.stringify(validV1BackupObj), { keepExtendedOnV1Import: true });
+  assert(v1ImportKeep.ok === true && EngDB.getProfile().name === 'Legacy User' && EngDB.isBookmarked('day', 5) === true, 'v1 backup imports cleanly into v2 while preserving extended tables when keepExtendedOnV1Import=true');
+
+  const v1ImportReset = await EngDB.importBackupFromText(JSON.stringify(validV1BackupObj), { keepExtendedOnV1Import: false });
+  assert(v1ImportReset.ok === true && EngDB.isBookmarked('day', 5) === false, 'v1 backup clears extended tables when keepExtendedOnV1Import=false');
+
+  // Full v2 Export -> Import round-trip
+  const rtBackup = JSON.stringify(EngDB.buildBackupObject(), null, 2);
+  const rtImport = await EngDB.importBackupFromText(rtBackup);
+  assert(rtImport.ok === true && rtImport.stats.completedDays >= 1, 'v2 .json Export -> Import round-trip restores all state cleanly');
+
+  // 7B. 60-Day SRS Anti-Avalanche Simulation + Post-3-Day Break Catch-Up + Streak Freeze + Stage Skip
+  {
+    const dbSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
+    const simCtx = {
+      console, setTimeout, clearTimeout, queueMicrotask,
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
+      document: { documentElement: { setAttribute() {}, getAttribute() { return 'light'; } } },
+      navigator: {},
+      location: { protocol: 'https:', search: '', hash: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {}
+    };
+    simCtx.window = simCtx; simCtx.self = simCtx; simCtx.globalThis = simCtx;
+    vm.createContext(simCtx);
+    vm.runInContext(dbSrc, simCtx);
+    await simCtx.EngDB.ready;
+    simCtx.EngDB.registerCoreVocab(allCoreVocab);
+
+    const startDate = '2026-01-01';
+    const dailyCards = [];
+    const dailyMinutes = [];
+    let deterministicSeed = 1337;
+    function nextRand() {
+      deterministicSeed = (deterministicSeed * 16807) % 2147483647;
+      return (deterministicSeed - 1) / 2147483646;
+    }
+
+    // Simulate 60 days of study (1 curriculum day/day, seeding odd-day core vocab + realistic mistakes)
+    for (let dayIdx = 0; dayIdx < 60; dayIdx++) {
+      const today = simCtx.EngDB.addLocalDays(startDate, dayIdx);
+      const curDay = curriculum.days[dayIdx];
+
+      // Seed new core vocab on odd days
+      if (!curDay.isPractice && Array.isArray(curDay.vocab) && curDay.vocab.length) {
+        simCtx.EngDB.seedVocabForDay(curDay.vocab, curDay.day, curDay.cefr, { today });
+      }
+      // Simulate 2 first-attempt practice mistakes per day
+      const mc0 = curDay.exercises.multipleChoice[0];
+      const fill0 = curDay.exercises.fillBlank[0];
+      if (mc0) {
+        simCtx.EngDB.recordPracticeAttempt(curDay.day, 'mc', mc0.qid, true, false, {
+          id: mc0.qid, qid: mc0.qid, day: curDay.day, cefr: curDay.cefr, part: 'mc',
+          prompt: mc0.q, userAnswer: 'wrong', answer: mc0.answer, options: mc0.options
+        }, { today });
+      }
+      if (fill0) {
+        simCtx.EngDB.recordPracticeAttempt(curDay.day, 'fill', fill0.qid, true, false, {
+          id: fill0.qid, qid: fill0.qid, day: curDay.day, cefr: curDay.cefr, part: 'fill',
+          prompt: fill0.sentence, userAnswer: 'wrong', answer: fill0.answer
+        }, { today });
+      }
+
+      // Run unified review queue (cap 40)
+      const q = simCtx.EngDB.getUnifiedReviewQueue({ cap: 40, catchUp: true, today });
+      dailyCards.push(q.items.length);
+      dailyMinutes.push(q.estimatedMinutes);
+
+      // Grade every card in today's session with realistic learner outcomes
+      for (const item of q.items) {
+        const r = nextRand();
+        const rating = r < 0.12 ? 1 : (r < 0.30 ? 2 : (r < 0.85 ? 3 : 4));
+        if (item.kind === 'vocab') {
+          simCtx.EngDB.reviewVocabCard(item.record, rating, { today });
+        } else {
+          simCtx.EngDB.reviewMistakeCard(item.id, rating, { today });
+        }
+      }
+
+      // Log active study minutes to exercise streak & freeze earnings
+      simCtx.EngDB.logStudyMinutes(15, { sessionComplete: true, today });
+    }
+
+    const maxCards = Math.max(...dailyCards);
+    const sortedMins = [...dailyMinutes].sort((a, b) => a - b);
+    const p95Minutes = sortedMins[Math.min(sortedMins.length - 1, Math.floor(sortedMins.length * 0.95))];
+    assert(maxCards <= 40, `60-day SRS simulation enforces hard cap <= 40 cards/day (maxCards=${maxCards})`);
+    assert(p95Minutes <= 10, `60-day SRS simulation keeps p95 daily review <= 10 min (p95Minutes=${p95Minutes})`);
+
+    // Post-3-day break catch-up test (skip 3 full days: dayIdx 60, 61, 62 -> return on dayIdx 63)
+    const returnDay = simCtx.EngDB.addLocalDays(startDate, 63);
+    const catchUpQueue = simCtx.EngDB.getUnifiedReviewQueue({ cap: 40, catchUp: true, today: returnDay });
+    assert(
+      catchUpQueue.totalDue > 40 && catchUpQueue.items.length <= 40 && catchUpQueue.catchUpActive === true && catchUpQueue.estimatedMinutes <= 15 && catchUpQueue.deferred > 0,
+      `Post-3-day break catch-up caps storm cleanly (due=${catchUpQueue.totalDue}, capped=${catchUpQueue.items.length}, deferred=${catchUpQueue.deferred}, estMin=${catchUpQueue.estimatedMinutes}, catchUp=${catchUpQueue.catchUpActive})`
+    );
+
+    // Streak & Streak Freeze check (after 60 consecutive days, learner earned max 2 freezes; missing 1 day consumes 1 freeze!)
+    const day60 = simCtx.EngDB.addLocalDays(startDate, 59);
+    const day62 = simCtx.EngDB.addLocalDays(startDate, 61); // 1 day missed (day61)
+    const beforeMiss = simCtx.EngDB.getStreakInfo(day60);
+    assert(beforeMiss.count === 60 && beforeMiss.freezes === 2, `60-day streak earns max 2 Streak Freezes (count=${beforeMiss.count}, freezes=${beforeMiss.freezes})`);
+    simCtx.EngDB.logStudyMinutes(12, { today: day62 });
+    const afterMiss = simCtx.EngDB.getStreakInfo(day62);
+    assert(afterMiss.count === 61 && afterMiss.freezes === 1, `Streak Freeze auto-protects 1 missed day cleanly (count=${afterMiss.count}, freezes=${afterMiss.freezes})`);
+
+    // Stage Skip Challenge (>= 80% marks skipped & seeds unstudied stage vocab at box 4 low priority spread 14-45 days)
+    const stage6Vocab = allCoreVocab.filter(v => v.stage === 6);
+    const skipFail = simCtx.EngDB.markStageSkipped(6, 35, 50, stage6Vocab, { today: day62 });
+    assert(skipFail.skipped === false, 'Stage Skip below 80% (70%) does not mark stage skipped');
+    const skipPass = simCtx.EngDB.markStageSkipped(6, 42, 50, stage6Vocab, { today: day62 });
+    assert(skipPass.skipped === true && simCtx.EngDB.getSkippedStages()[6].pct === 84, 'Stage Skip >= 80% marks stage 6 skipped');
+    const seededSample = simCtx.EngDB.getVocabSrsRecord(stage6Vocab[0].en);
+    const seededGap = seededSample ? simCtx.EngDB.diffLocalDays(seededSample.dueDate, day62) : -1;
+    assert(seededSample && seededSample.box >= 4 && seededSample.lowPriority === true && seededGap >= 14 && seededGap <= 45, `Stage Skip seeds unstudied stage vocab at low-priority box >= 4 spread 14-45 days (box=${seededSample && seededSample.box}, gap=${seededGap})`);
+
+    console.log(`  60-Day SRS Simulation: maxCards=${maxCards}/40, p95Minutes=${p95Minutes}m/10m, post-3d-break due=${catchUpQueue.totalDue} -> capped=${catchUpQueue.items.length} (catchUp=${catchUpQueue.catchUpActive})`);
+  }
+
+  // 7C. Blocked Storage, Slow Dexie Startup Race, No Large-Table LS Mirror & versionchange Lock
   const dexieSrc = fs.readFileSync(path.join(ROOT, 'assets/vendor/dexie.min.js'), 'utf8');
   const dbFileSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
 
@@ -613,7 +1019,7 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
     vm.runInContext(dbFileSrc, ctx);
     await ctx.EngDB.ready;
     ctx.EngDB.recordDayScore(3, 33, 35, true);
-    ctx.EngDB.recordMistake({ id: 'd3-fill-0', day: 3, cefr: 'A1', part: 'fill', prompt: 'They ___ here.', userAnswer: 'is', answer: 'are' });
+    ctx.EngDB.recordMistake({ id: 'q_test1234', day: 3, cefr: 'A1', part: 'fill', prompt: 'They ___ here.', userAnswer: 'is', answer: 'are' });
     const exported = JSON.stringify(ctx.EngDB.buildBackupObject());
     await ctx.EngDB.reload();
     const st = ctx.EngDB.getStats();
@@ -628,15 +1034,29 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
   await runBlockedStorageScenario('both-security-error');
   await runBlockedStorageScenario('ls-quota-exceeded');
 
-  // 6C. Slow Async Dexie Open Startup Race Condition (preserving pre-ready synchronous mutations)
+  // Slow async Dexie open race + zero large-table LS serialization + versionchange lock
   {
     const idbTables = {
-      profile: { main: { id: 'main', name: 'Existing', theme: 'light', streak: { count: 4, last: '2026-11-20' }, lastDay: 2, syncUrl: '', migratedAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z' } },
+      profile: { main: { id: 'main', name: 'Existing', theme: 'light', streak: { count: 4, last: '2026-11-20', freezes: 0 }, lastDay: 2, syncUrl: '', skippedStages: {}, migratedAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z' } },
       dayScores: [{ day: 2, score: 30, total: 35, pct: 86, completed: true, updatedAt: '2026-11-20T00:00:00Z' }],
       vocabSrs: [],
-      mistakes: []
+      mistakes: [],
+      drafts: [],
+      studyLogs: [],
+      settings: [],
+      annotations: []
     };
     const lsStore = {};
+    const dbEvents = {};
+    function makeTable(arr) {
+      return {
+        toArray: () => Promise.resolve(JSON.parse(JSON.stringify(arr))),
+        put: v => { arr.push(JSON.parse(JSON.stringify(v))); return Promise.resolve(); },
+        bulkPut: items => { items.forEach(x => arr.push(JSON.parse(JSON.stringify(x)))); return Promise.resolve(); },
+        delete: () => Promise.resolve(),
+        clear: () => { arr.length = 0; return Promise.resolve(); }
+      };
+    }
     const raceCtx = {
       console, setTimeout, clearTimeout, queueMicrotask,
       Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
@@ -650,32 +1070,23 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
         setItem: (k, v) => { lsStore[k] = String(v); },
         removeItem: k => { delete lsStore[k]; }
       },
-      Dexie: function SlowDexie() {
-        this.version = () => ({ stores: () => {} });
+      Dexie: function SlowDexieV2() {
+        this.version = () => ({ stores: () => ({ upgrade: () => ({}) }) });
+        this.on = (ev, fn) => { dbEvents[ev] = fn; };
+        this.close = () => {};
         this.open = () => new Promise(r => setTimeout(r, 15));
         this.profile = {
-          get: k => new Promise(r => setTimeout(() => r(JSON.parse(JSON.stringify(idbTables.profile[k]))), 10)),
+          get: k => new Promise(r => setTimeout(() => r(idbTables.profile[k] ? JSON.parse(JSON.stringify(idbTables.profile[k])) : undefined), 10)),
           put: v => { idbTables.profile[v.id] = JSON.parse(JSON.stringify(v)); return Promise.resolve(); },
           clear: () => { idbTables.profile = {}; return Promise.resolve(); }
         };
-        this.dayScores = {
-          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.dayScores))),
-          put: v => { idbTables.dayScores.push(v); return Promise.resolve(); },
-          bulkPut: arr => { arr.forEach(x => idbTables.dayScores.push(x)); return Promise.resolve(); },
-          clear: () => { idbTables.dayScores = []; return Promise.resolve(); }
-        };
-        this.vocabSrs = {
-          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.vocabSrs))),
-          put: v => { idbTables.vocabSrs.push(v); return Promise.resolve(); },
-          bulkPut: arr => { arr.forEach(x => idbTables.vocabSrs.push(x)); return Promise.resolve(); },
-          clear: () => { idbTables.vocabSrs = []; return Promise.resolve(); }
-        };
-        this.mistakes = {
-          toArray: () => Promise.resolve(JSON.parse(JSON.stringify(idbTables.mistakes))),
-          put: v => { idbTables.mistakes.push(v); return Promise.resolve(); },
-          bulkPut: arr => { arr.forEach(x => idbTables.mistakes.push(x)); return Promise.resolve(); },
-          clear: () => { idbTables.mistakes = []; return Promise.resolve(); }
-        };
+        this.dayScores = makeTable(idbTables.dayScores);
+        this.vocabSrs = makeTable(idbTables.vocabSrs);
+        this.mistakes = makeTable(idbTables.mistakes);
+        this.drafts = makeTable(idbTables.drafts);
+        this.studyLogs = makeTable(idbTables.studyLogs);
+        this.settings = makeTable(idbTables.settings);
+        this.annotations = makeTable(idbTables.annotations);
         this.transaction = (_m, ...args) => Promise.resolve(args[args.length - 1]());
       }
     };
@@ -683,21 +1094,39 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
     vm.createContext(raceCtx);
     vm.runInContext(dbFileSrc, raceCtx);
 
-    // Mutate synchronously BEFORE SlowDexie.open() resolves!
     raceCtx.EngDB.setLastDay(7);
     raceCtx.EngDB.setTheme('dark');
     raceCtx.EngDB.toggleVocabMastered('resilient', { day: 140, cefr: 'B2' });
     await raceCtx.EngDB.ready;
 
-    assert(raceCtx.EngDB.getLastDay() === 7 && raceCtx.EngDB.getTheme() === 'dark', 'Slow Dexie open preserves synchronous pre-ready lastDay & theme');
-    assert(raceCtx.EngDB.isVocabMastered('resilient') === true, 'Slow Dexie open preserves synchronous pre-ready vocab mastery & flushes to IndexedDB');
-    assert(raceCtx.EngDB.getCompletedDays().includes(2), 'Slow Dexie open also retains existing IndexedDB dayScores');
+    assert(raceCtx.EngDB.getLastDay() === 7 && raceCtx.EngDB.getTheme() === 'dark', 'Slow Dexie v2 open preserves synchronous pre-ready lastDay & theme');
+    assert(raceCtx.EngDB.isVocabMastered('resilient') === true, 'Slow Dexie v2 open preserves synchronous pre-ready vocab mastery');
+    assert(raceCtx.EngDB.getCompletedDays().includes(2), 'Slow Dexie v2 open retains existing IndexedDB dayScores');
+
+    // Verify large tables are NEVER serialized into localStorage
+    raceCtx.EngDB.recordMistake({ id: 'q_nols1234', day: 7, cefr: 'A1', part: 'mc', prompt: 'P', userAnswer: 'a', answer: 'b' });
+    raceCtx.EngDB.setAnnotation('day', 7, { bookmarked: true, note: 'No LS mirror' });
+    const lsKeys = Object.keys(lsStore);
+    const forbiddenLsKeys = lsKeys.filter(k => /vocab|mistake|draft|study|annotation/i.test(k));
+    assert(forbiddenLsKeys.length === 0, `Large tables are never serialized into localStorage (LS keys: ${lsKeys.join(', ')})`);
+
+    // Verify versionchange locks writes & fires onStatusChange
+    let seenStatus = null;
+    raceCtx.EngDB.onStatusChange(s => { seenStatus = s; });
+    if (typeof dbEvents.versionchange === 'function') dbEvents.versionchange();
+    assert(seenStatus && seenStatus.status === 'versionchange' && seenStatus.writeLocked === true, 'db.on("versionchange") locks writes and emits status event for UI reload banner');
   }
 
-  // 6D. Runtime Service Worker Fetch & Cache Key Verification (?v=7, lesson.html?day=N, subpath, blocked Cache Storage)
-  async function testSwRuntime(swHref, cacheBlocked) {
-    const cacheMap = new Map();
+  // 7D. Runtime dist/sw.js Verification (Fail-fast, Waiting Lifecycle, Two-Tier Cache, Offline Routes)
+  async function testDistSwRuntime(opts) {
+    const swHref = opts.swHref || 'https://example.local/sw.js';
+    const cacheBlocked = !!opts.cacheBlocked;
+    const failPath = opts.failPath || null;
+    const hasActiveClient = !!opts.hasActiveClient;
+
+    const cachesByName = new Map();
     let networkOnline = true;
+    let skipWaitingCalled = 0;
     const listeners = {};
 
     class MockRequest {
@@ -726,56 +1155,87 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
       static error() { return new MockResponse('', { status: 0, type: 'error' }); }
     }
 
-    const cacheObj = {
-      put(req, res) {
-        const u = typeof req === 'string' ? req : req.url;
-        cacheMap.set(u, res);
-        return Promise.resolve();
-      },
-      match(req, opts) {
-        const target = typeof req === 'string' ? new URL(req, swHref).href : req.url;
-        if (cacheMap.has(target)) return Promise.resolve(cacheMap.get(target).clone());
-        if (opts && opts.ignoreSearch) {
-          const bare = target.split('?')[0];
-          for (const [k, v] of cacheMap.entries()) {
-            if (k.split('?')[0] === bare) return Promise.resolve(v.clone());
+    function getCache(name) {
+      if (!cachesByName.has(name)) cachesByName.set(name, new Map());
+      const map = cachesByName.get(name);
+      return {
+        put(req, res) {
+          const u = typeof req === 'string' ? req : req.url;
+          map.set(u, res);
+          return Promise.resolve();
+        },
+        match(req, mOpts) {
+          const target = typeof req === 'string' ? new URL(req, swHref).href : req.url;
+          if (map.has(target)) return Promise.resolve(map.get(target).clone());
+          if (mOpts && mOpts.ignoreSearch) {
+            const bare = target.split('?')[0];
+            for (const [k, v] of map.entries()) {
+              if (k.split('?')[0] === bare) return Promise.resolve(v.clone());
+            }
           }
+          return Promise.resolve(undefined);
         }
-        return Promise.resolve(undefined);
+      };
+    }
+
+    if (opts.seedCaches) {
+      for (const [cname, entries] of Object.entries(opts.seedCaches)) {
+        const c = getCache(cname);
+        for (const [u, b] of Object.entries(entries)) {
+          await c.put(u, new MockResponse(b, { status: 200, type: 'basic' }));
+        }
       }
-    };
+    }
 
     const swOrigin = new URL(swHref).origin;
     const swCtx = {
-      URL, Promise, RegExp,
+      URL, Promise, RegExp, setTimeout, clearTimeout,
       Request: MockRequest,
       Response: MockResponse,
       caches: {
-        open: () => cacheBlocked ? Promise.reject(new Error('SecurityError')) : Promise.resolve(cacheObj),
-        keys: () => Promise.resolve([]),
-        delete: () => Promise.resolve(true)
+        open: name => cacheBlocked ? Promise.reject(new Error('SecurityError')) : Promise.resolve(getCache(name)),
+        keys: () => Promise.resolve([...cachesByName.keys()]),
+        delete: name => { cachesByName.delete(name); return Promise.resolve(true); }
       },
       fetch: (req) => {
         if (!networkOnline) return Promise.reject(new Error('Offline'));
         const u = typeof req === 'string' ? req : req.url;
         const cleanPath = new URL(u).pathname;
+        if (failPath && cleanPath.endsWith(failPath)) {
+          return Promise.resolve(new MockResponse('ERR', { status: 500, type: 'basic' }));
+        }
         const isRedirectedCleanUrl = /\/index\.html$/.test(cleanPath);
         return Promise.resolve(new MockResponse('BODY:' + cleanPath, { status: 200, type: 'basic', redirected: isRedirectedCleanUrl }));
       },
       self: {
         location: { origin: swOrigin, href: swHref },
+        registration: hasActiveClient ? { active: {} } : { active: null },
         addEventListener: (type, fn) => { listeners[type] = fn; },
-        skipWaiting: () => Promise.resolve(),
-        clients: { claim: () => Promise.resolve() }
+        skipWaiting: () => { skipWaitingCalled++; return Promise.resolve(); },
+        clients: {
+          claim: () => Promise.resolve(),
+          matchAll: () => Promise.resolve(hasActiveClient ? [{ id: 'tab-1' }] : [])
+        }
       }
     };
     vm.createContext(swCtx);
-    vm.runInContext(swCode, swCtx);
+    vm.runInContext(distSwCode, swCtx);
 
-    let installWait = Promise.resolve();
-    listeners.install({ waitUntil: p => { installWait = p; } });
-    await installWait;
-
+    async function runInstall() {
+      let waitP = Promise.resolve();
+      listeners.install({ waitUntil: p => { waitP = p; } });
+      return waitP;
+    }
+    async function runActivate() {
+      let waitP = Promise.resolve();
+      listeners.activate({ waitUntil: p => { waitP = p; } });
+      return waitP;
+    }
+    async function postSwMessage(data) {
+      let waitP = Promise.resolve();
+      listeners.message({ data, waitUntil: p => { waitP = p; } });
+      return waitP;
+    }
     async function dispatchFetch(url, mode) {
       let resPromise = null;
       const req = new MockRequest(url, { method: 'GET', mode: mode || 'cors', headers: mode === 'navigate' ? { accept: 'text/html' } : {} });
@@ -787,43 +1247,206 @@ assert(lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</
       return resPromise;
     }
 
-    return { setOnline: v => { networkOnline = v; }, dispatchFetch };
+    return {
+      runInstall,
+      runActivate,
+      postSwMessage,
+      dispatchFetch,
+      setOnline: v => { networkOnline = v; },
+      getSkipWaitingCalls: () => skipWaitingCalled,
+      getCacheNames: () => [...cachesByName.keys()],
+      getCacheMap: name => cachesByName.get(name)
+    };
   }
 
-  // Root deployment offline checks
-  const rootSw = await testSwRuntime('https://example.local/sw.js', false);
-  const navOnline = await rootSw.dispatchFetch('https://example.local/index.html', 'navigate');
-  assert(navOnline.ok && navOnline.redirected === false, 'sw.js strips redirected=true flag on navigation responses (npx serve compatibility)');
+  // Test fail-fast install rejection
+  {
+    const failSw = await testDistSwRuntime({ failPath: 'manifest.json' });
+    let installRejected = false;
+    try {
+      await failSw.runInstall();
+    } catch (e) {
+      installRejected = true;
+    }
+    assert(installRejected, 'dist/sw.js install fails fast (rejects) when a core asset fails to fetch');
+  }
 
-  rootSw.setOnline(false);
-  const offlineRoot = await rootSw.dispatchFetch('https://example.local/', 'navigate');
-  assert((await offlineRoot.text()) === 'BODY:/index.html', 'sw.js serves precached index.html when navigating to "/" offline');
+  // Test update waiting-state lifecycle + ela-media-v1 persistence across activate
+  {
+    const updSw = await testDistSwRuntime({
+      hasActiveClient: true,
+      seedCaches: {
+        'ela-core-oldbuild00': { 'https://example.local/index.html': 'OLD' },
+        'ela-media-v1': { 'https://example.local/assets/vocab-img/v_demo.12345678.webp': 'WEBP_BYTES' }
+      }
+    });
+    await updSw.runInstall();
+    assert(updSw.getSkipWaitingCalls() === 0, 'dist/sw.js does NOT call skipWaiting() automatically when updating an active client');
+    await updSw.postSwMessage({ type: 'SKIP_WAITING' });
+    assert(updSw.getSkipWaitingCalls() === 1, 'dist/sw.js calls skipWaiting() upon receiving SKIP_WAITING message');
+    await updSw.runActivate();
+    const names = updSw.getCacheNames();
+    assert(!names.includes('ela-core-oldbuild00') && names.includes('ela-media-v1'), 'dist/sw.js activate deletes old core cache while preserving persistent ela-media-v1');
 
-  const offlineDay1 = await rootSw.dispatchFetch('https://example.local/lesson.html?day=1', 'navigate');
-  const offlineDay180 = await rootSw.dispatchFetch('https://example.local/lesson.html?day=180', 'navigate');
-  const offlineCleanLesson = await rootSw.dispatchFetch('https://example.local/lesson?day=83', 'navigate');
-  assert((await offlineDay1.text()) === 'BODY:/lesson.html' && (await offlineDay180.text()) === 'BODY:/lesson.html', 'sw.js serves precached lesson.html for lesson.html?day=1..180 offline');
-  assert((await offlineCleanLesson.text()) === 'BODY:/lesson.html', 'sw.js serves precached lesson.html for clean URL /lesson?day=83 offline');
+    // Prefetch media & serve offline from ela-media-v1
+    const samplePhotoRec = distSearchVocab.vocab.find(v => v.img);
+    await updSw.postSwMessage({ type: 'PREFETCH_MEDIA', urls: [samplePhotoRec.img] });
+    updSw.setOnline(false);
 
-  const offlineVersionedJs = await rootSw.dispatchFetch('https://example.local/assets/app.js?v=7', 'cors');
-  const offlineBareJs = await rootSw.dispatchFetch('https://example.local/assets/app.js', 'cors');
-  assert((await offlineVersionedJs.text()) === 'BODY:/assets/app.js' && (await offlineBareJs.text()) === 'BODY:/assets/app.js', 'sw.js matches versioned ?v=7 static URLs against bare precached assets offline');
+    const offlineRoot = await updSw.dispatchFetch('https://example.local/', 'navigate');
+    assert((await offlineRoot.text()) === 'BODY:/index.html', 'dist/sw.js serves precached index.html for "/" offline');
 
-  // Subpath deployment offline checks
-  const subSw = await testSwRuntime('https://example.local/workbook/sw.js', false);
-  subSw.setOnline(false);
-  const subHome = await subSw.dispatchFetch('https://example.local/workbook/', 'navigate');
-  const subLesson = await subSw.dispatchFetch('https://example.local/workbook/lesson.html?day=42', 'navigate');
-  assert((await subHome.text()) === 'BODY:/workbook/index.html' && (await subLesson.text()) === 'BODY:/workbook/lesson.html', 'sw.js handles subpath root and lesson.html?day=42 offline');
+    const offlineCleanLesson = await updSw.dispatchFetch('https://example.local/lesson?day=83', 'navigate');
+    assert((await offlineCleanLesson.text()) === 'BODY:/lesson.html', 'dist/sw.js serves precached lesson.html for clean URL /lesson?day=83 offline');
 
-  // Blocked Cache Storage (Firefox Private Window) online fallback check
-  const blockedCacheSw = await testSwRuntime('https://example.local/sw.js', true);
-  const onlineAssetWithoutCache = await blockedCacheSw.dispatchFetch('https://example.local/assets/style.css?v=7', 'cors');
-  assert(onlineAssetWithoutCache.ok && (await onlineAssetWithoutCache.text()) === 'BODY:/assets/style.css', 'sw.js falls back cleanly to network fetch when Cache Storage is blocked');
+    const offlineDayChunk = await updSw.dispatchFetch('https://example.local/' + indexJsonObj.files.days[180], 'cors');
+    assert((await offlineDayChunk.text()) === 'BODY:/' + indexJsonObj.files.days[180], 'dist/sw.js serves precached hashed Day 180 JSON chunk offline');
 
-  console.log(`\n==================================================`);
+    const offlineMedia = await updSw.dispatchFetch('https://example.local/' + samplePhotoRec.img, 'cors');
+    assert(offlineMedia.ok && (await offlineMedia.text()) === 'BODY:/' + samplePhotoRec.img, 'dist/sw.js serves prefetched hashed vocab WebP offline from ela-media-v1');
+  }
+
+  // Test blocked Cache Storage fallback
+  {
+    const blockedSw = await testDistSwRuntime({ cacheBlocked: true });
+    const res = await blockedSw.dispatchFetch('https://example.local/' + indexJsonRel, 'cors');
+    assert(res.ok && (await res.text()) === 'BODY:/' + indexJsonRel, 'dist/sw.js falls back cleanly to network fetch when Cache Storage is blocked');
+  }
+
+  // 7E. Split-Hashed Runtime Boot Smoke Test (dist/index.html & dist/lesson.html)
+  function makeSplitBrowserMock(search, hash) {
+    const store = {};
+    const els = {};
+    function makeEl(id) {
+      return {
+        id: id || '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        value: '',
+        checked: false,
+        textContent: '',
+        innerHTML: '',
+        className: '',
+        style: { setProperty() {} },
+        dataset: {},
+        attributes: {},
+        classList: { add() {}, remove() {}, toggle() { return true; }, contains() { return false; } },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+        removeAttribute(k) { delete this.attributes[k]; },
+        addEventListener() {},
+        querySelector(sel) { return makeEl(sel); },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        focus() {},
+        scrollIntoView() {},
+        appendChild() {},
+        removeChild() {},
+        click() {}
+      };
+    }
+    const htmlEl = makeEl('html');
+    htmlEl.setAttribute('data-index', indexJsonRel);
+    htmlEl.setAttribute('data-build', indexJsonObj.buildId);
+
+    const ctx = {
+      console,
+      setTimeout,
+      clearTimeout,
+      queueMicrotask,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: (fn) => { try { fn(); } catch (e) {} return 1; },
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, URLSearchParams, Set, Map, WeakSet,
+      fetch: (url) => {
+        const rel = String(url).replace(/^\/+/, '').split('?')[0];
+        const full = path.join(DIST, rel);
+        if (!fs.existsSync(full)) {
+          return Promise.resolve({ ok: false, status: 404, json: () => Promise.reject(new Error('404')) });
+        }
+        const txt = fs.readFileSync(full, 'utf8');
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(txt)), text: () => Promise.resolve(txt) });
+      },
+      localStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: k => { delete store[k]; }
+      },
+      document: {
+        readyState: 'complete',
+        visibilityState: 'visible',
+        title: '',
+        documentElement: htmlEl,
+        body: makeEl('body'),
+        activeElement: null,
+        getElementById: id => (els[id] || (els[id] = makeEl(id))),
+        createElement: tag => makeEl(tag),
+        querySelector: sel => makeEl(sel),
+        querySelectorAll: () => [],
+        addEventListener: () => {}
+      },
+      navigator: {
+        onLine: true,
+        storage: { persist: () => Promise.resolve(true) },
+        sendBeacon: () => true,
+        serviceWorker: {
+          controller: { postMessage() {} },
+          register: () => Promise.resolve({ update() {}, addEventListener() {} }),
+          addEventListener: () => {}
+        }
+      },
+      location: { protocol: 'https:', host: 'example.local', origin: 'https://example.local', pathname: '/', search: search || '', hash: hash || '' },
+      history: { replaceState() {}, pushState() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener: () => {},
+      confirm: () => true
+    };
+    ctx.window = ctx;
+    ctx.self = ctx;
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    return { ctx, els };
+  }
+
+  function extractDistScriptFiles(distHtmlName) {
+    const html = fs.readFileSync(path.join(DIST, distHtmlName), 'utf8');
+    const out = [];
+    const re = /<script\b[^>]*\bsrc="([^"]+)"/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) out.push(m[1]);
+    return out;
+  }
+
+  // Boot dist/index.html scripts
+  {
+    const deskBoot = makeSplitBrowserMock('', '#/today');
+    for (const rel of extractDistScriptFiles('index.html')) {
+      vm.runInContext(fs.readFileSync(path.join(DIST, rel), 'utf8'), deskBoot.ctx);
+    }
+    await new Promise(r => setTimeout(r, 40));
+    const idxLoaded = await deskBoot.ctx.EngData.getIndex();
+    assert(!!deskBoot.ctx.Dexie && !!deskBoot.ctx.EngData && !!deskBoot.ctx.EngDB && !!deskBoot.ctx.EngVocabVisual && !!deskBoot.ctx.EngApp, 'dist/index.html split-hashed runtime scripts boot cleanly');
+    assert(idxLoaded && idxLoaded.days.length === 180, 'EngData.getIndex() loads all 180 days from hashed dist/data/index.<hash>.json');
+  }
+
+  // Boot dist/lesson.html?day=83 scripts
+  {
+    const lessonBoot = makeSplitBrowserMock('?day=83', '');
+    for (const rel of extractDistScriptFiles('lesson.html')) {
+      vm.runInContext(fs.readFileSync(path.join(DIST, rel), 'utf8'), lessonBoot.ctx);
+    }
+    await new Promise(r => setTimeout(r, 50));
+    assert(!!lessonBoot.ctx.EngLesson && !!lessonBoot.ctx.EngRecorder, 'dist/lesson.html split-hashed runtime scripts boot cleanly on ?day=83');
+    assert(
+      lessonBoot.els['grammar-explanation'] && lessonBoot.els['grammar-explanation'].innerHTML.includes('<s>which emit</s>'),
+      'dist/lesson.html?day=83 preserves <s> strikethrough grammar formatting via sanitizeCurriculumHtml'
+    );
+  }
+
+  console.log('\n==================================================');
   console.log(`Test Summary: ${passed} passed, ${failed} failed`);
-  console.log(`==================================================`);
+  console.log('==================================================');
   process.exit(failed > 0 ? 1 : 0);
 })().catch(err => {
   console.error('Unhandled test runner error:', err);

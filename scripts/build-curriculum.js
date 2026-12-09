@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const extractedS1toS15 = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'extracted-s1-s15.json'), 'utf8')
@@ -12,10 +13,15 @@ const days51to70 = require('./data-s51-s70.js');
 const days71to90 = require('./data-s71-s90.js');
 const {
   createPracticeDay,
-  resetPracticeGeneratorState,
-  deduplicateVocabAcrossDays
+  resetPracticeGeneratorState
 } = require('./generate-practice-days.js');
 const { deduplicateBaseDaysVocab } = require('./practice-day-engine.js');
+const {
+  MC_EXPLANATIONS_BY_BASE_DAY,
+  buildSentenceBuildExplanation
+} = require('./mc-explanations-s1-s30.js');
+
+const CONTENT_VERSION = '4.0.0';
 
 function range(start, end) {
   const arr = [];
@@ -96,9 +102,13 @@ function cleanExplanationHtml(html) {
   if (!html) return '';
   return String(html)
     .replace(/class="eng-formula-box"/g, 'class="eng-formula-box formula"')
+    .replace(/<span\s+style="color:var\(--eng-primary\)"\s*>/gi, '<span class="eng-formula-highlight">')
+    .replace(/\s+style="[^"]*"/gi, '')
     .replace(/[📌🔗💡🔊🔥]/gu, '')
-    .replace(/➔/g, '->')
-    .replace(/·/g, '-')
+    .replace(/Mẹo thi Lớp 8\s*:/gi, 'Mẹo ghi nhớ nhanh:')
+    .replace(/\b(Lớp 8|Grade 8)\b/gi, 'nền tảng')
+    .replace(/➔/g, '→')
+    .replace(/->/g, '→')
     .trim();
 }
 
@@ -106,9 +116,95 @@ function cleanText(str) {
   if (str == null) return '';
   return String(str)
     .replace(/[📌🔗💡🔊🔥]/gu, '')
-    .replace(/➔/g, '->')
-    .replace(/·/g, '-')
+    .replace(/Mẹo thi Lớp 8\s*:/gi, 'Mẹo ghi nhớ nhanh:')
+    .replace(/\b(Lớp 8|Grade 8)\b/gi, 'nền tảng')
+    .replace(/➔/g, '→')
+    .replace(/->/g, '→')
     .trim();
+}
+
+function normForId(str) {
+  return String(str == null ? '' : str)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\*\*/g, '')
+    .replace(/->|➔/g, '→')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normForLegacyMatch(str) {
+  return normForId(str).replace(/·/g, '-');
+}
+
+function computeVid(en) {
+  return 'v_' + crypto.createHash('sha256')
+    .update(String(en).trim().toLowerCase())
+    .digest('hex')
+    .slice(0, 8);
+}
+
+function computeBaseQid(day, part, prompt, answer) {
+  const payload = `${day}|${part}|${normForId(prompt)}|${normForId(answer)}`;
+  return 'q_' + crypto.createHash('sha256')
+    .update(payload)
+    .digest('hex')
+    .slice(0, 8);
+}
+
+const PART_SPECS = [
+  ['multipleChoice', 'mc', q => q.q, q => q.answer],
+  ['fillBlank', 'fill', q => q.sentence, q => q.answer],
+  ['sentenceBuild', 'build', q => q.answer, q => q.answer],
+  ['transformation', 'trans', q => q.sentence, q => q.answer],
+  ['review', 'review', q => q.sentence, q => q.answer]
+];
+
+// Capture v3 positional IDs BEFORE overwriting data/curriculum.js
+const outDir = path.join(__dirname, '..', 'data');
+const outFile = path.join(outDir, 'curriculum.js');
+const legacyMapFile = path.join(outDir, 'legacy-id-map.json');
+
+function captureLegacyV3Snapshot() {
+  if (!fs.existsSync(outFile)) return null;
+  try {
+    delete require.cache[require.resolve(outFile)];
+    const prev = require(outFile);
+    const prevVer = prev && prev.meta && (prev.meta.contentVersion || prev.meta.version);
+    if (!prev || !Array.isArray(prev.days) || (prevVer && !String(prevVer).startsWith('3.'))) {
+      return null;
+    }
+    const entries = [];
+    for (const d of prev.days) {
+      if (!d || !d.exercises) continue;
+      for (const [field, part, getP, getA] of PART_SPECS) {
+        const list = Array.isArray(d.exercises[field]) ? d.exercises[field] : [];
+        list.forEach((q, idx) => {
+          entries.push({
+            legacyId: `d${d.day}-${part}-${idx}`,
+            day: d.day,
+            part,
+            normPrompt: normForLegacyMatch(getP(q)),
+            normAnswer: normForLegacyMatch(getA(q))
+          });
+        });
+      }
+    }
+    return entries;
+  } catch (err) {
+    console.warn('Warning: could not read existing data/curriculum.js for legacy snapshot:', err.message);
+    return null;
+  }
+}
+
+const v3Snapshot = captureLegacyV3Snapshot();
+let existingLegacyMap = null;
+if (!v3Snapshot && fs.existsSync(legacyMapFile)) {
+  try {
+    existingLegacyMap = JSON.parse(fs.readFileSync(legacyMapFile, 'utf8'));
+  } catch (err) {
+    existingLegacyMap = null;
+  }
 }
 
 function stageForBaseDay(baseDay) {
@@ -154,7 +250,7 @@ function enrichFillItem(q, day) {
   if (item.answer === 'farther') {
     item.alternatives = Array.from(new Set([...(item.alternatives || []), 'further']));
   }
-  if (item.sentence.includes('You ___ (should/mustn\'t) watch TV so close') && item.answer === 'shouldn\'t') {
+  if (item.sentence.includes("You ___ (should/mustn't) watch TV so close") && item.answer === "shouldn't") {
     item.sentence = "You ___ (shouldn't/have to) watch TV so close to the screen.";
     item.hint = "Lời khuyên không nên làm gì (shouldn't)";
   }
@@ -283,14 +379,16 @@ function buildBaseDay1to15(baseDay) {
 
   const rawEx = raw.exercises || {};
   const extraEx = enrichments.examExtraExercisesByDay[baseDay] || {};
+  const curatedMcExpl = MC_EXPLANATIONS_BY_BASE_DAY[baseDay] || [];
 
-  const multipleChoice = (rawEx.multipleChoice || []).map(q => {
+  const multipleChoice = (rawEx.multipleChoice || []).map((q, qi) => {
+    const expl = q.explanation ? cleanText(q.explanation) : (curatedMcExpl[qi] ? cleanText(curatedMcExpl[qi]) : '');
     const out = {
       q: cleanText(q.q),
       options: (q.options || []).map(cleanText),
       answer: cleanText(q.answer)
     };
-    if (q.explanation) out.explanation = cleanText(q.explanation);
+    if (expl) out.explanation = expl;
     return out;
   });
 
@@ -302,6 +400,7 @@ function buildBaseDay1to15(baseDay) {
       answer: cleanText(q.answer)
     };
     if (q.vi) out.vi = cleanText(q.vi);
+    if (q.explanation) out.explanation = cleanText(q.explanation);
     return out;
   });
 
@@ -324,9 +423,9 @@ function buildBaseDay1to15(baseDay) {
     isExam,
     isPractice: false,
     estimatedMinutes: isExam ? 30 : 20,
-    title: meta.title,
-    titleEn: meta.titleEn,
-    dailyGoal: meta.dailyGoal,
+    title: cleanText(meta.title),
+    titleEn: cleanText(meta.titleEn),
+    dailyGoal: cleanText(meta.dailyGoal),
     vocab,
     grammar,
     dialogue,
@@ -342,6 +441,7 @@ function buildBaseDay1to15(baseDay) {
 
 function normalizeBaseDay16to90(d) {
   const st = stageForBaseDay(d.day);
+  const curatedMcExpl = MC_EXPLANATIONS_BY_BASE_DAY[d.day] || [];
   return {
     day: d.day,
     id: `day-${d.day}`,
@@ -387,13 +487,14 @@ function normalizeBaseDay16to90(d) {
           }))
         },
     exercises: {
-      multipleChoice: d.exercises.multipleChoice.map(q => {
+      multipleChoice: d.exercises.multipleChoice.map((q, qi) => {
+        const expl = q.explanation ? cleanText(q.explanation) : (curatedMcExpl[qi] ? cleanText(curatedMcExpl[qi]) : '');
         const out = {
           q: cleanText(q.q),
           options: q.options.map(cleanText),
           answer: cleanText(q.answer)
         };
-        if (q.explanation) out.explanation = cleanText(q.explanation);
+        if (expl) out.explanation = expl;
         return out;
       }),
       fillBlank: d.exercises.fillBlank.map(q => enrichFillItem(q, d.day)),
@@ -403,6 +504,7 @@ function normalizeBaseDay16to90(d) {
           answer: cleanText(q.answer)
         };
         if (q.vi) out.vi = cleanText(q.vi);
+        if (q.explanation) out.explanation = cleanText(q.explanation);
         return out;
       }),
       transformation: d.exercises.transformation.map(q => enrichTransItem(q, d.day)),
@@ -422,7 +524,7 @@ days31to50.forEach(d => baseDays.push(normalizeBaseDay16to90(d)));
 days51to70.forEach(d => baseDays.push(normalizeBaseDay16to90(d)));
 days71to90.forEach(d => baseDays.push(normalizeBaseDay16to90(d)));
 
-// Fix any typo in Base Day 24 vocab example
+// Fix typo in Base Day 24 vocab example
 baseDays.forEach(d => {
   d.vocab.forEach(v => {
     v.example = v.example.replace('took offtwenty', 'took off twenty');
@@ -432,7 +534,28 @@ baseDays.forEach(d => {
 // Deduplicate vocabulary across the 90 Base Days using curated B1+/B2 academic replacements
 deduplicateBaseDaysVocab(baseDays);
 
-// 2. Interleave each Base Day k (placed at Odd Day 2k - 1) with its paired Practice/Review Day (Even Day 2k)
+// Clean all core vocab fields and assign deterministic `vid` BEFORE building Practice Days
+const seenVids = new Set();
+baseDays.forEach(d => {
+  d.vocab = d.vocab.map(v => {
+    const en = cleanText(v.en);
+    const vid = computeVid(en);
+    if (seenVids.has(vid)) {
+      throw new Error(`Duplicate vid ${vid} for core vocab "${en}" on baseDay ${d.day}`);
+    }
+    seenVids.add(vid);
+    return {
+      vid,
+      en,
+      pos: cleanText(v.pos),
+      ipa: cleanText(v.ipa),
+      vi: cleanText(v.vi),
+      example: cleanText(v.example)
+    };
+  });
+});
+
+// 2. Interleave each Base Day k (Odd Day 2k - 1) with its paired Practice Day (Even Day 2k)
 resetPracticeGeneratorState();
 const days = [];
 const prevBaseDaysPool = [];
@@ -468,10 +591,16 @@ baseDays.forEach((baseDay, idx) => {
     cefr: st.cefr,
     stage: st.stage,
     stageName: st.stageName,
-    title,
-    titleEn,
+    title: cleanText(title),
+    titleEn: cleanText(titleEn),
     isPractice: false
   };
+
+  // Ensure every Odd Day sentenceBuild has a concise structure explanation
+  oddDayObj.exercises.sentenceBuild = oddDayObj.exercises.sentenceBuild.map(q => ({
+    ...q,
+    explanation: cleanText(q.explanation || buildSentenceBuildExplanation(q.answer, oddDayObj))
+  }));
 
   const evenDayObj = createPracticeDay(oddDayObj, evenDayNum, st, prevBaseDaysPool);
 
@@ -480,10 +609,66 @@ baseDays.forEach((baseDay, idx) => {
   prevBaseDaysPool.push(oddDayObj);
 });
 
-// Final safety pass to guarantee 0 duplicate vocabulary across all 180 days
-deduplicateVocabAcrossDays(days);
+// 3. Assign deterministic unique `qid` across ALL exercises on ALL 180 days
+const usedQids = new Set();
+const v4LookupBySignature = new Map();
+const allV4Qids = new Set();
 
-// 3. Comprehensive Validation across all 180 days
+days.forEach(d => {
+  for (const [field, part, getP, getA] of PART_SPECS) {
+    const list = d.exercises[field];
+    list.forEach(q => {
+      const prompt = getP(q);
+      const answer = getA(q);
+      const baseQid = computeBaseQid(d.day, part, prompt, answer);
+      let qid = baseQid;
+      let suffix = 2;
+      while (usedQids.has(qid)) {
+        qid = `${baseQid}_${suffix++}`;
+      }
+      usedQids.add(qid);
+      allV4Qids.add(qid);
+      q.qid = qid;
+
+      const sig = `${d.day}|${part}|${normForLegacyMatch(prompt)}|${normForLegacyMatch(answer)}`;
+      if (!v4LookupBySignature.has(sig)) {
+        v4LookupBySignature.set(sig, qid);
+      }
+    });
+  }
+});
+
+// 4. Build legacy-id-map.json ({ legacyId: newQid }) for Mistake Bank migration
+const legacyIdMap = {};
+if (v3Snapshot && v3Snapshot.length) {
+  for (const entry of v3Snapshot) {
+    const sig = `${entry.day}|${entry.part}|${entry.normPrompt}|${entry.normAnswer}`;
+    const matchedQid = v4LookupBySignature.get(sig);
+    if (matchedQid) {
+      legacyIdMap[entry.legacyId] = matchedQid;
+    }
+  }
+} else {
+  // Idempotent rebuild after data/curriculum.js is already v4.0.0:
+  // preserve valid existing mappings and ensure all Odd Day positional IDs stay mapped
+  if (existingLegacyMap && typeof existingLegacyMap === 'object') {
+    for (const [lid, qid] of Object.entries(existingLegacyMap)) {
+      if (allV4Qids.has(qid)) {
+        legacyIdMap[lid] = qid;
+      }
+    }
+  }
+  days.forEach(d => {
+    if (d.day % 2 !== 1) return;
+    for (const [field, part] of PART_SPECS) {
+      d.exercises[field].forEach((q, idx) => {
+        legacyIdMap[`d${d.day}-${part}-${idx}`] = q.qid;
+      });
+    }
+  });
+}
+
+// 5. Core Sanity Validation across all 180 days
 let totalVocab = 0;
 let totalQuestions = 0;
 if (days.length !== 180) {
@@ -494,7 +679,21 @@ days.forEach((d, idx) => {
   const expectedDay = idx + 1;
   if (d.day !== expectedDay) throw new Error(`Day mismatch: expected ${expectedDay}, got ${d.day}`);
   if (d.id !== `day-${expectedDay}`) throw new Error(`ID mismatch on day ${d.day}`);
-  if (!d.vocab || d.vocab.length < 10) throw new Error(`Day ${d.day} has too few vocab items: ${d.vocab ? d.vocab.length : 0}`);
+
+  if (d.isPractice) {
+    if (!Array.isArray(d.vocab) || d.vocab.length !== 0) {
+      throw new Error(`Practice Day ${d.day} must have vocab: [], got ${d.vocab ? d.vocab.length : 'none'}`);
+    }
+    if (!Array.isArray(d.reviewVocabIds) || d.reviewVocabIds.length < 10) {
+      throw new Error(`Practice Day ${d.day} has too few reviewVocabIds: ${d.reviewVocabIds ? d.reviewVocabIds.length : 0}`);
+    }
+  } else {
+    if (!Array.isArray(d.vocab) || d.vocab.length < 10) {
+      throw new Error(`Day ${d.day} has too few vocab items: ${d.vocab ? d.vocab.length : 0}`);
+    }
+    totalVocab += d.vocab.length;
+  }
+
   if (!d.grammar || !d.grammar.point || !d.grammar.explanation || !d.grammar.commonMistake || !d.grammar.memoryTip) {
     throw new Error(`Day ${d.day} missing grammar fields`);
   }
@@ -504,6 +703,7 @@ days.forEach((d, idx) => {
   if (!d.isExam && (!d.dialogue || !d.dialogue.lines || d.dialogue.lines.length < 4)) {
     throw new Error(`Regular/Practice Day ${d.day} missing dialogue lines`);
   }
+
   const ex = d.exercises;
   ['multipleChoice', 'fillBlank', 'sentenceBuild', 'transformation', 'review'].forEach(k => {
     if (!Array.isArray(ex[k]) || ex[k].length === 0) {
@@ -514,6 +714,9 @@ days.forEach((d, idx) => {
     if (!q.options.includes(q.answer)) {
       throw new Error(`Day ${d.day} MC #${qi + 1}: answer "${q.answer}" not in options ${JSON.stringify(q.options)}`);
     }
+    if (!q.explanation || !q.explanation.trim()) {
+      throw new Error(`Day ${d.day} MC #${qi + 1}: missing explanation`);
+    }
   });
   ex.sentenceBuild.forEach((q, qi) => {
     const wSorted = q.words.slice().sort().join('|');
@@ -521,9 +724,11 @@ days.forEach((d, idx) => {
     if (wSorted !== aTokens) {
       throw new Error(`Day ${d.day} Build #${qi + 1}: words [${q.words.join(' ')}] != answer "${q.answer}"`);
     }
+    if (!q.explanation || !q.explanation.trim()) {
+      throw new Error(`Day ${d.day} Build #${qi + 1}: missing explanation`);
+    }
   });
 
-  totalVocab += d.vocab.length;
   const qCount =
     ex.multipleChoice.length +
     ex.fillBlank.length +
@@ -533,11 +738,16 @@ days.forEach((d, idx) => {
   totalQuestions += qCount;
 });
 
+if (totalVocab !== 1142) {
+  throw new Error(`Expected 1142 core vocab items, got ${totalVocab}`);
+}
+
 const curriculum = {
   meta: {
     title: "English Learning App — Lộ trình 180 Ngày A1 đến B2",
     subtitle: "180-Day Progressive English Workbook (CEFR A1 to B2 — 90 Lesson/Exam Days + 90 Practice & Drill Days)",
-    version: "3.0.0",
+    version: CONTENT_VERSION,
+    contentVersion: CONTENT_VERSION,
     totalDays: 180,
     totalStages: 6,
     totalVocab,
@@ -549,31 +759,26 @@ const curriculum = {
   days
 };
 
-const outDir = path.join(__dirname, '..', 'data');
 if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
-const jsOutput = `/* English Learning App — 180-Day A1 to B2 Curriculum Data
+// Output minified JSON in data/curriculum.js (saves ~1 MB raw)
+const jsOutput = `/* English Learning App — 180-Day A1 to B2 Curriculum Data (v${CONTENT_VERSION})
  * Generated by scripts/build-curriculum.js
- * Total Days: ${days.length} | Total Vocabulary: ${totalVocab} | Total Exercises: ${totalQuestions}
+ * Total Days: ${days.length} | Core Vocabulary: ${totalVocab} | Total Exercises: ${totalQuestions}
  */
 (function (root) {
   'use strict';
-
-  var ENGLISH_CURRICULUM = ${JSON.stringify(curriculum, null, 2)};
-
-  if (typeof window !== 'undefined') {
-    window.ENGLISH_CURRICULUM = ENGLISH_CURRICULUM;
-  }
-  if (root && typeof root === 'object') {
-    root.ENGLISH_CURRICULUM = ENGLISH_CURRICULUM;
-  }
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = ENGLISH_CURRICULUM;
-  }
+  var ENGLISH_CURRICULUM = ${JSON.stringify(curriculum)};
+  if (typeof window !== 'undefined') { window.ENGLISH_CURRICULUM = ENGLISH_CURRICULUM; }
+  if (root && typeof root === 'object') { root.ENGLISH_CURRICULUM = ENGLISH_CURRICULUM; }
+  if (typeof module !== 'undefined' && module.exports) { module.exports = ENGLISH_CURRICULUM; }
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));
 `;
 
-const outFile = path.join(outDir, 'curriculum.js');
 fs.writeFileSync(outFile, jsOutput, 'utf8');
-console.log(`Successfully built ${outFile}`);
-console.log(`Total Days: ${days.length} | Total Vocab: ${totalVocab} | Total Questions: ${totalQuestions}`);
+fs.writeFileSync(legacyMapFile, JSON.stringify(legacyIdMap, null, 2) + '\n', 'utf8');
+
+const sizeKB = (Buffer.byteLength(jsOutput, 'utf8') / 1024).toFixed(1);
+console.log(`Successfully built ${outFile} (${sizeKB} KB)`);
+console.log(`Emitted ${legacyMapFile} (${Object.keys(legacyIdMap).length} legacy ID mappings)`);
+console.log(`Total Days: ${days.length} | Core Vocab: ${totalVocab} | Total Questions: ${totalQuestions}`);

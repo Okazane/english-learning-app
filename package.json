@@ -1,0 +1,20 @@
+{
+  "name": "english-learning-app",
+  "version": "4.0.0",
+  "private": true,
+  "description": "180-Day Offline-First English Learning PWA (CEFR A1 to B2) deployed on Cloudflare Workers Static Assets",
+  "scripts": {
+    "build:curriculum": "node scripts/build-curriculum.js",
+    "build": "node scripts/build-dist.js",
+    "dev": "wrangler dev",
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:dry-run": "npm run build && wrangler deploy --dry-run",
+    "validate": "node scripts/validate-curriculum.js",
+    "test:security": "node scripts/test-offline-and-security.js",
+    "test": "node scripts/validate-curriculum.js && node scripts/test-offline-and-security.js"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6",
+    "wrangler": "^4.172.1"
+  }
+}

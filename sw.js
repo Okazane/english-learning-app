@@ -1,9 +1,11 @@
-/* English Learning App — 100% Offline PWA Service Worker (v7).
- * - Network-First (with synchronous res.clone()) for HTML navigation so updates appear immediately online.
- * - Stale-While-Revalidate (with Response.error() fallback) for static assets, fonts, icons & curriculum.js
- *   so repeat loads are 0ms instant and 100% offline-capable.
+/* English Learning App — 100% Offline PWA Service Worker (v8, fail-fast & waiting update).
+ * - install fetches core assets with cache:'reload' and fails fast if any core file fails
+ *   so an incomplete install never wipes a working offline cache.
+ * - Only calls skipWaiting() automatically on initial install; updates wait for SKIP_WAITING.
  */
-var CACHE = 'english-learning-app-v7';
+'use strict';
+
+var CACHE = 'english-learning-app-v8';
 var ASSETS = [
   'index.html',
   'lesson.html',
@@ -66,19 +68,30 @@ self.addEventListener('install', function (event) {
       .then(function (cache) {
         return Promise.all(ASSETS.map(function (relUrl) {
           var canonicalUrl = new URL(relUrl, scopeUrl).href;
-          return fetch(canonicalUrl)
+          return fetch(canonicalUrl, { cache: 'reload' })
             .then(function (res) {
-              if (!res || !res.ok) return;
+              if (!res || !res.ok) throw new Error('Precache failed: ' + relUrl);
               return cleanRedirectedResponse(res).then(function (cleanRes) {
                 return cache.put(new Request(canonicalUrl, { method: 'GET' }), cleanRes);
               });
-            })
-            .catch(function () {});
+            });
         }));
       })
-      .catch(function () {})
-      .then(function () { return self.skipWaiting(); })
+      .then(function () {
+        return self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      })
+      .then(function (clients) {
+        if (!self.registration || !self.registration.active || clients.length === 0) {
+          return self.skipWaiting();
+        }
+      })
   );
+});
+
+self.addEventListener('message', function (event) {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', function (event) {
@@ -113,8 +126,6 @@ function isHtmlNavigation(req, url) {
   return accept.indexOf('text/html') !== -1;
 }
 
-// lesson.html?day=1 ... ?day=180 (and clean /lesson?day=N) share one cached lesson.html document;
-// "/" and "/subpath/" map to ".../index.html"; static assets strip ?v=... query params.
 function normalizeCacheKey(req, url, isHtml) {
   var pathname = url.pathname;
   if (isHtml) {
@@ -140,7 +151,6 @@ self.addEventListener('fetch', function (event) {
   var key = normalizeCacheKey(req, url, isHtml);
 
   if (isHtml) {
-    // Network-First for HTML navigation with synchronous res.clone() before returning res
     event.respondWith(
       fetch(req)
         .then(function (res) {
@@ -175,7 +185,6 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // Stale-While-Revalidate for static assets, fonts, icons & data/curriculum.js
   event.respondWith(
     caches.open(CACHE)
       .then(function (cache) {
@@ -200,7 +209,6 @@ self.addEventListener('fetch', function (event) {
         });
       })
       .catch(function () {
-        // Graceful online fallback if Cache Storage is blocked (e.g. Firefox Private Window)
         return fetch(req).catch(function () { return Response.error(); });
       })
   );
