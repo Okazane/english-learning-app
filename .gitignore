@@ -6,3 +6,14 @@ dist/
 .env*
 .DS_Store
 scripts/extracted-s1-s15.json
+scratch/
+data/real-photo-candidates.json
+data/real-photo-manifest.json
+data/ai-photo-queue.json
+data/ai-prompts-shard-*.json
+data/ai-rejected-*.json
+data/ai-tier2-*.json
+data/ai-manifest-shard-*.json
+data/ai-vocab-shards.json
+data/vision-*.json
+data/visual-plan-part-*.json

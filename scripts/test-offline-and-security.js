@@ -553,7 +553,7 @@ section('5. dist/ Integrity, Round-Trip 180-Day Parity, _headers & sw.js Audit')
 assert(fs.existsSync(DIST), 'dist/ build output directory exists (run npm run build first)');
 
 const distAllFiles = walkFiles(DIST, DIST);
-assert(distAllFiles.length > 900 && distAllFiles.length < 20000, `dist/ total file count (${distAllFiles.length}) is well under Cloudflare 20,000 Free limit`);
+assert(distAllFiles.length >= 600 && distAllFiles.length < 20000, `dist/ total file count (${distAllFiles.length}) is well under Cloudflare 20,000 Free limit`);
 
 // Forbidden leaked files check
 const forbiddenDistPatterns = [
@@ -761,6 +761,8 @@ let photoCount = 0;
 let validPhotoCount = 0;
 let conceptCount = 0;
 let validConceptCount = 0;
+let diagramCount = 0;
+let validDiagramCount = 0;
 let visualHtmlClean = true;
 
 for (const [vid, info] of Object.entries(manifestItems)) {
@@ -784,6 +786,13 @@ for (const [vid, info] of Object.entries(manifestItems)) {
     } else {
       assert(false, `Concept metadata missing or not propagated to dist search-vocab for ${vid} (${info.en})`);
     }
+  } else if (info.kind === 'diagram') {
+    diagramCount++;
+    if (info.diagram && info.diagram.archetype && searchRec && searchRec.diagram && searchRec.diagram.archetype === info.diagram.archetype) {
+      validDiagramCount++;
+    } else {
+      assert(false, `Diagram metadata missing or not propagated to dist search-vocab for ${vid} (${info.en})`);
+    }
   }
   if (searchRec) {
     const html = EngVocabVisual.renderCardMedia(searchRec);
@@ -793,8 +802,8 @@ for (const [vid, info] of Object.entries(manifestItems)) {
   }
 }
 
-assert(photoCount >= 500 && validPhotoCount === photoCount, `All ${photoCount} kind:"photo" vocab items have valid non-zero WebP files in media/vocab/ AND dist/assets/vocab-img/ (${validPhotoCount}/${photoCount})`);
-assert(validConceptCount === conceptCount && photoCount + conceptCount === 1142, `All ${conceptCount} kind:"concept" items have curated concept metadata propagated into dist/ (${validConceptCount}/${conceptCount})`);
+assert(photoCount >= 400 && validPhotoCount === photoCount, `All ${photoCount} kind:"photo" vocab items have valid non-zero WebP files in media/vocab/ AND dist/assets/vocab-img/ (${validPhotoCount}/${photoCount})`);
+assert(validConceptCount === conceptCount && validDiagramCount === diagramCount && photoCount + conceptCount + diagramCount === 1142, `All ${conceptCount} concept + ${diagramCount} diagram items have metadata propagated into dist/ (${validConceptCount}/${conceptCount}, ${validDiagramCount}/${diagramCount})`);
 assert(visualHtmlClean, 'EngVocabVisual.renderCardMedia emits zero inline style=/on*= attributes across all 1,142 core vocab items');
 assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.isSupported === 'function', 'EngAudio & EngRecorder UMD exports load cleanly in Node');
 

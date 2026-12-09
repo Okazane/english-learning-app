@@ -64,10 +64,11 @@ function buildHashedDataChunks(curriculum, distDir) {
   const grammarIndex = [];
   const seenVocab = new Set();
 
-  // Load optional vocab image manifest if generated (P5)
+  // Load optional vocab image/diagram manifest if generated (P5)
   const imgManifestPath = path.join(ROOT, 'data', 'vocab-images-manifest.json');
   const imgByVid = {};
   const conceptByVid = {};
+  const diagramByVid = {};
   const mediaFileMap = {};
   if (fs.existsSync(imgManifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(imgManifestPath, 'utf8'));
@@ -75,7 +76,26 @@ function buildHashedDataChunks(curriculum, distDir) {
     const mediaDistDir = path.join(distDir, 'assets', 'vocab-img');
     for (const [vid, info] of Object.entries(manifest.items || manifest || {})) {
       if (!info || typeof info !== 'object') continue;
-      if (info.file) {
+      if (info.kind === 'diagram') {
+        const dObj = (info.diagram && typeof info.diagram === 'object') ? info.diagram : info;
+        diagramByVid[vid] = {
+          kind: 'diagram',
+          diagram: {
+            archetype: dObj.archetype || '',
+            leftLabel: dObj.leftLabel || '',
+            rightLabel: dObj.rightLabel || '',
+            visualHint: dObj.visualHint || ''
+          }
+        };
+        if (info.concept && typeof info.concept === 'object') {
+          diagramByVid[vid].concept = {
+            category: info.concept.category || '',
+            accentTone: info.concept.accentTone || '',
+            iconKey: info.concept.iconKey || '',
+            collocation: info.concept.collocation || ''
+          };
+        }
+      } else if (info.file && (!info.kind || info.kind === 'photo')) {
         const srcFile = path.join(mediaSrcDir, info.file);
         if (fs.existsSync(srcFile)) {
           const buf = fs.readFileSync(srcFile);
@@ -86,6 +106,7 @@ function buildHashedDataChunks(curriculum, distDir) {
           const relUrl = `assets/vocab-img/${hashedName}`;
           mediaFileMap[vid] = relUrl;
           imgByVid[vid] = {
+            kind: 'photo',
             img: relUrl,
             imgAlt: info.alt || info.en || '',
             imgCredit: info.credit || info.author || '',
@@ -96,10 +117,13 @@ function buildHashedDataChunks(curriculum, distDir) {
         }
       } else if (info.kind === 'concept' && info.concept && typeof info.concept === 'object') {
         conceptByVid[vid] = {
-          category: info.concept.category || '',
-          accentTone: info.concept.accentTone || '',
-          iconKey: info.concept.iconKey || '',
-          collocation: info.concept.collocation || ''
+          kind: 'concept',
+          concept: {
+            category: info.concept.category || '',
+            accentTone: info.concept.accentTone || '',
+            iconKey: info.concept.iconKey || '',
+            collocation: info.concept.collocation || ''
+          }
         };
       }
     }
@@ -108,7 +132,8 @@ function buildHashedDataChunks(curriculum, distDir) {
   function enrichVocabItem(v) {
     if (!v || !v.vid) return v;
     if (imgByVid[v.vid]) return { ...v, ...imgByVid[v.vid] };
-    if (conceptByVid[v.vid]) return { ...v, concept: conceptByVid[v.vid] };
+    if (diagramByVid[v.vid]) return { ...v, ...diagramByVid[v.vid] };
+    if (conceptByVid[v.vid]) return { ...v, ...conceptByVid[v.vid] };
     return v;
   }
 
@@ -176,13 +201,19 @@ function buildHashedDataChunks(curriculum, distDir) {
           example: v.example || ''
         };
         if (v.img) {
+          rec.kind = 'photo';
           rec.img = v.img;
           rec.imgAlt = v.imgAlt || v.en;
           rec.imgCredit = v.imgCredit || '';
           rec.imgLicense = v.imgLicense || '';
           rec.imgSource = v.imgSource || '';
           if (v.imgSourceUrl) rec.imgSourceUrl = v.imgSourceUrl;
+        } else if (v.kind === 'diagram' || v.diagram) {
+          rec.kind = 'diagram';
+          rec.diagram = v.diagram || {};
+          if (v.concept) rec.concept = v.concept;
         } else if (v.concept) {
+          rec.kind = 'concept';
           rec.concept = v.concept;
         }
         searchVocab.push(rec);
@@ -244,7 +275,8 @@ function buildHashedDataChunks(curriculum, distDir) {
       ...(curriculum.meta || {}),
       coreVocabCount: searchVocab.length,
       grammarTopicsCount: grammarIndex.length,
-      illustratedVocabCount: Object.keys(mediaFileMap).length
+      illustratedVocabCount: Object.keys(mediaFileMap).length,
+      diagramVocabCount: Object.keys(diagramByVid).length
     },
     stages: curriculum.stages || [],
     files: {
@@ -267,7 +299,8 @@ function buildHashedDataChunks(curriculum, distDir) {
     grammarRel,
     legacyMapRel,
     dayFiles: Object.values(dayFileMap),
-    mediaCount: Object.keys(mediaFileMap).length
+    mediaCount: Object.keys(mediaFileMap).length,
+    diagramCount: Object.keys(diagramByVid).length
   };
 }
 
@@ -708,7 +741,7 @@ function build() {
 
   const totalDistFiles = walkFiles(DIST, DIST).length;
   console.log(`Built dist/ successfully (mode=${splitMode ? 'split-hashed' : 'p0-lift-and-shift'}, BUILD_ID=${buildId})`);
-  console.log(`Core precache assets: ${coreAssets.length} | Total files in dist/: ${totalDistFiles}${dataInfo ? ` | Vocab images: ${dataInfo.mediaCount}` : ''}`);
+  console.log(`Core precache assets: ${coreAssets.length} | Total files in dist/: ${totalDistFiles}${dataInfo ? ` | Vocab images: ${dataInfo.mediaCount}, diagrams: ${dataInfo.diagramCount}` : ''}`);
 }
 
 build();

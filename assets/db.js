@@ -1,19 +1,23 @@
-/* English Learning App — Local IndexedDB Layer (Dexie.js v4 -> Schema v2),
+/* English Learning App — Local IndexedDB Layer (Dexie.js v4 -> Schema v3),
  * Unified Anti-Avalanche SRS Engine (Vocab + Mistakes), Draft Autosave, Study Logs,
- * Settings, Annotations, Word-Level Contraction-Aware Diff, .json Backup v1/v2 Validator
- * & Hardened Sync Engine.
- * Works both in the browser (window.EngDB) and in Node.js test suites (module.exports).
+ * Settings, Annotations, Custom Vocab Media, Word-Level Contraction-Aware Diff,
+ * .json Backup v1/v2 Validator & Hardened Sync Engine.
+ * Works both in the browser (window.EngDB & window.VocabDB) and in Node.js test suites (module.exports).
  */
 (function (root, factory) {
+  var api = factory(root || globalThis);
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(root || globalThis);
+    module.exports = api;
   } else {
-    root.EngDB = factory(root);
+    root.EngDB = api;
+    root.VocabDB = api;
   }
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
 
   var MAX_BACKUP_BYTES = 5 * 1024 * 1024; // 5 MB strict limit
+  var MAX_CUSTOM_IMAGE_BYTES = 250 * 1024; // 250 KB strict limit per custom vocab image
+  var CUSTOM_IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i;
   var TOTAL_DAYS_MAX = 180;
   var VALID_CEFR = ['A1', 'A2', 'A2+', 'B1', 'B1+', 'B2'];
   var VALID_PARTS = ['mc', 'fill', 'build', 'trans', 'review'];
@@ -672,7 +676,7 @@
       : {
           app: true, schemaVersion: true, appBuildId: true, contentVersion: true, exportedAt: true,
           profile: true, dayScores: true, vocabSrs: true, mistakes: true,
-          drafts: true, studyLogs: true, settings: true, annotations: true
+          drafts: true, studyLogs: true, settings: true, annotations: true, customMedia: true
         };
 
     if (!onlyAllowedKeys(rawObj, allowedRoot)) {
@@ -1076,11 +1080,13 @@
       cleanMistakes.push(rec);
     }
 
-    // Validate v2 extended tables: drafts, studyLogs, settings, annotations
+    // Validate v2 extended tables: drafts, studyLogs, settings, annotations, customMedia
     var cleanDrafts = [];
     var cleanStudyLogs = [];
     var cleanSettings = [];
     var cleanAnnotations = [];
+    var cleanCustomMedia = [];
+    var hasCustomMedia = false;
 
     if (ver === 2) {
       // drafts
@@ -1296,12 +1302,64 @@
           });
         }
       }
+
+      // customMedia (optional in v2 backups for backward compatibility)
+      if (rawObj.customMedia !== undefined) {
+        hasCustomMedia = true;
+        var rawMediaList = null;
+        if (Array.isArray(rawObj.customMedia)) {
+          rawMediaList = rawObj.customMedia;
+        } else if (isPlainSafeObject(rawObj.customMedia)) {
+          rawMediaList = Object.keys(rawObj.customMedia).map(function (k) {
+            var entry = rawObj.customMedia[k];
+            if (isPlainSafeObject(entry) && entry.vid === undefined) {
+              return Object.assign({ vid: k }, entry);
+            }
+            return entry;
+          });
+        } else {
+          return { ok: false, error: 'Danh sách ảnh cá nhân (customMedia) không hợp lệ.' };
+        }
+        if (rawMediaList.length > 500) {
+          return { ok: false, error: 'Danh sách ảnh cá nhân (customMedia) vượt quá giới hạn 500 mục.' };
+        }
+        var seenMediaVids = {};
+        for (var cmi = 0; cmi < rawMediaList.length; cmi++) {
+          var cm = rawMediaList[cmi];
+          if (!isPlainSafeObject(cm) || !onlyAllowedKeys(cm, {
+            vid: true, dataUrl: true, label: true, updatedAt: true
+          })) {
+            return { ok: false, error: 'Bản ghi customMedia[' + cmi + '] không đúng cấu trúc.' };
+          }
+          if (!isSafeString(cm.vid, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(cm.vid) || seenMediaVids[cm.vid]) {
+            return { ok: false, error: 'Mã vid tại customMedia[' + cmi + '] không hợp lệ hoặc trùng lặp.' };
+          }
+          seenMediaVids[cm.vid] = true;
+          if (typeof cm.dataUrl !== 'string' || !CUSTOM_IMAGE_DATA_URL_RE.test(cm.dataUrl) || utf8ByteLength(cm.dataUrl) > MAX_CUSTOM_IMAGE_BYTES) {
+            return { ok: false, error: 'Dữ liệu ảnh dataUrl tại customMedia[' + cmi + '] không hợp lệ hoặc vượt quá 250KB.' };
+          }
+          var cmLabel = cm.label == null ? 'Ảnh cá nhân' : cm.label;
+          if (!isSafeString(cmLabel, 0, 120)) {
+            return { ok: false, error: 'Nhãn ảnh tại customMedia[' + cmi + '] không hợp lệ.' };
+          }
+          if (cm.updatedAt !== undefined && !isValidIsoOrEmpty(cm.updatedAt)) {
+            return { ok: false, error: 'Thời gian updatedAt tại customMedia[' + cmi + '] không hợp lệ.' };
+          }
+          cleanCustomMedia.push({
+            vid: cm.vid,
+            dataUrl: cm.dataUrl,
+            label: cmLabel.trim() || 'Ảnh cá nhân',
+            updatedAt: cm.updatedAt || new Date().toISOString()
+          });
+        }
+      }
     }
 
     var nowIso = new Date().toISOString();
     return {
       ok: true,
       schemaVersion: ver,
+      hasCustomMedia: hasCustomMedia,
       appBuildId: ver === 2 ? (rawObj.appBuildId || '') : '',
       contentVersion: ver === 2 ? (rawObj.contentVersion || '4.0.0') : '3.0.0',
       data: {
@@ -1328,7 +1386,8 @@
         drafts: cleanDrafts,
         studyLogs: cleanStudyLogs,
         settings: cleanSettings,
-        annotations: cleanAnnotations
+        annotations: cleanAnnotations,
+        customMedia: cleanCustomMedia
       }
     };
   }
@@ -1550,6 +1609,7 @@
     studyLogs: {},   // 'YYYY-MM-DD' -> studyLog record
     settings: Object.assign({}, DEFAULT_SETTINGS),
     annotations: {}, // id -> annotation record
+    customMedia: {}, // vid -> { vid, dataUrl, label, updatedAt }
     storageMode: canWriteLS ? 'localStorage' : 'In-Memory'
   };
 
@@ -1868,6 +1928,19 @@
         });
       }
 
+      // Upgrade cleanly to v3 adding customMedia store while preserving all v2 tables & indexes identically
+      inst.version(3).stores({
+        profile: 'id',
+        dayScores: 'day, completed, updatedAt',
+        vocabSrs: 'word, vid, day, cefr, mastered, box, dueDate, nextReviewAt, intervalDays, lapses, updatedAt',
+        mistakes: 'id, qid, day, cefr, part, resolved, box, dueDate, nextReviewAt, updatedAt',
+        drafts: 'day, contentVersion, updatedAt',
+        studyLogs: 'date',
+        settings: 'key',
+        annotations: 'id, kind, refId, bookmarked, updatedAt',
+        customMedia: 'vid'
+      });
+
       // Multi-tab schema upgrade protection
       if (typeof inst.on === 'function') {
         inst.on('versionchange', function () {
@@ -1904,7 +1977,7 @@
     } catch (e) {}
   }
 
-  function hydrateStateFromTables(prof, scoresArr, vocabArr, mistakesArr, draftsArr, logsArr, settingsArr, annotationsArr) {
+  function hydrateStateFromTables(prof, scoresArr, vocabArr, mistakesArr, draftsArr, logsArr, settingsArr, annotationsArr, customMediaArr) {
     var todayStr = dateKey();
     if (prof) {
       var sv = validateSyncUrl(prof.syncUrl || '');
@@ -1995,6 +2068,20 @@
         if (an && an.id) state.annotations[an.id] = an;
       });
     }
+
+    if (customMediaArr !== undefined) {
+      state.customMedia = {};
+      (customMediaArr || []).forEach(function (cm) {
+        if (cm && cm.vid && typeof cm.dataUrl === 'string' && CUSTOM_IMAGE_DATA_URL_RE.test(cm.dataUrl)) {
+          state.customMedia[cm.vid] = {
+            vid: cm.vid,
+            dataUrl: cm.dataUrl,
+            label: (typeof cm.label === 'string' && cm.label.trim()) ? cm.label.trim().slice(0, 120) : 'Ảnh cá nhân',
+            updatedAt: cm.updatedAt || new Date().toISOString()
+          };
+        }
+      });
+    }
   }
 
   function readAllTablesFromInstance(inst) {
@@ -2006,7 +2093,8 @@
       inst.drafts ? inst.drafts.toArray() : Promise.resolve([]),
       inst.studyLogs ? inst.studyLogs.toArray() : Promise.resolve([]),
       inst.settings ? inst.settings.toArray() : Promise.resolve([]),
-      inst.annotations ? inst.annotations.toArray() : Promise.resolve([])
+      inst.annotations ? inst.annotations.toArray() : Promise.resolve([]),
+      inst.customMedia ? inst.customMedia.toArray() : Promise.resolve([])
     ]);
   }
 
@@ -2016,6 +2104,7 @@
     if (inst.studyLogs) list.push(inst.studyLogs);
     if (inst.settings) list.push(inst.settings);
     if (inst.annotations) list.push(inst.annotations);
+    if (inst.customMedia) list.push(inst.customMedia);
     return list;
   }
 
@@ -2042,7 +2131,7 @@
       return Promise.resolve(state);
     }
     return readAllTablesFromInstance(db).then(function (res) {
-      hydrateStateFromTables(res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7]);
+      hydrateStateFromTables(res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8]);
       writeLightweightPaintKeys();
       notify();
       return state;
@@ -2068,7 +2157,7 @@
     return inst.open()
       .then(function () {
         db = inst;
-        state.storageMode = 'IndexedDB (Dexie v2)';
+        state.storageMode = 'IndexedDB (Dexie v3)';
         return readAllTablesFromInstance(db);
       })
       .then(function (res) {
@@ -2080,10 +2169,12 @@
         var existingLogs = res[5] || [];
         var existingSettings = res[6] || [];
         var existingAnnotations = res[7] || [];
+        var existingCustomMedia = res[8] || [];
 
         var hasIdbData = !!(existingProfile && existingProfile.migratedAt) ||
           existingScores.length > 0 || existingVocab.length > 0 || existingMistakes.length > 0 ||
-          existingLogs.length > 0 || existingDrafts.length > 0 || existingAnnotations.length > 0;
+          existingLogs.length > 0 || existingDrafts.length > 0 || existingAnnotations.length > 0 ||
+          existingCustomMedia.length > 0;
 
         if (!hasIdbData || dirtyBeforeReady.replacedAll) {
           var nowIso = new Date().toISOString();
@@ -2095,6 +2186,7 @@
           var draftRows = Object.keys(state.drafts).map(function (k) { return state.drafts[k]; });
           var logRows = Object.keys(state.studyLogs).map(function (k) { return state.studyLogs[k]; });
           var annRows = Object.keys(state.annotations).map(function (k) { return state.annotations[k]; });
+          var customMediaRows = Object.keys(state.customMedia).map(function (k) { return state.customMedia[k]; });
           var setRows = Object.keys(state.settings).map(function (k) {
             return { key: k, value: state.settings[k], updatedAt: nowIso };
           });
@@ -2109,6 +2201,7 @@
               if (db.studyLogs) db.studyLogs.clear();
               if (db.settings) db.settings.clear();
               if (db.annotations) db.annotations.clear();
+              if (db.customMedia) db.customMedia.clear();
             }
             db.profile.put(state.profile);
             if (scoreRows.length) db.dayScores.bulkPut(scoreRows);
@@ -2118,6 +2211,7 @@
             if (db.studyLogs && logRows.length) db.studyLogs.bulkPut(logRows);
             if (db.settings && setRows.length) db.settings.bulkPut(setRows);
             if (db.annotations && annRows.length) db.annotations.bulkPut(annRows);
+            if (db.customMedia && customMediaRows.length) db.customMedia.bulkPut(customMediaRows);
           }).then(function () {
             isReady = true;
             lsSetStr(KEYS.migrated, state.profile.migratedAt);
@@ -2141,7 +2235,7 @@
 
         hydrateStateFromTables(
           existingProfile, existingScores, existingVocab, existingMistakes,
-          existingDrafts, existingLogs, existingSettings, existingAnnotations
+          existingDrafts, existingLogs, existingSettings, existingAnnotations, existingCustomMedia
         );
 
         // Overlay pre-ready mutations so early UI actions are preserved
@@ -3757,6 +3851,123 @@
     return out;
   }
 
+  // v3 Custom Vocab Media (Offline Memory Anchors, validated data:image/ <= 250KB)
+  function validateCustomVocabImageInput(vid, dataUrl, label) {
+    var cleanVid = String(vid == null ? '' : vid).trim();
+    if (!isSafeString(cleanVid, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(cleanVid) || isForbiddenKey(cleanVid)) {
+      return { ok: false, error: 'Mã từ vựng (vid) không hợp lệ.' };
+    }
+    if (typeof dataUrl !== 'string' || dataUrl.indexOf('data:image/') !== 0) {
+      return { ok: false, error: 'Ảnh phải có định dạng data:image/ hợp lệ.' };
+    }
+    if (!CUSTOM_IMAGE_DATA_URL_RE.test(dataUrl)) {
+      return { ok: false, error: 'Chỉ hỗ trợ ảnh raster base64 (WebP, JPEG, PNG, GIF, AVIF).' };
+    }
+    if (utf8ByteLength(dataUrl) > MAX_CUSTOM_IMAGE_BYTES) {
+      return { ok: false, error: 'Dung lượng ảnh vượt quá giới hạn tối đa 250KB.' };
+    }
+    var rawLabel = label === undefined || label === null ? 'Ảnh cá nhân' : String(label);
+    var cleanLabel = rawLabel.replace(CONTROL_CHARS_RE, '').trim().slice(0, 120) || 'Ảnh cá nhân';
+    return { ok: true, vid: cleanVid, dataUrl: dataUrl, label: cleanLabel };
+  }
+
+  function saveCustomVocabImage(vid, dataUrl, label) {
+    var checked = validateCustomVocabImageInput(vid, dataUrl, label);
+    if (!checked.ok) {
+      return Promise.reject(new Error(checked.error));
+    }
+    return readyPromise.then(function () {
+      if (writeLocked) {
+        return Promise.reject(new Error(dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.'));
+      }
+      var rec = {
+        vid: checked.vid,
+        dataUrl: checked.dataUrl,
+        label: checked.label,
+        updatedAt: new Date().toISOString()
+      };
+      state.customMedia[checked.vid] = rec;
+      var writeP = Promise.resolve();
+      if (db && db.customMedia) {
+        writeP = db.customMedia.put(rec).catch(function (err) {
+          handleWriteError(err);
+          throw err;
+        });
+      }
+      return writeP.then(function () {
+        broadcastUpdate();
+        notify();
+        return Object.assign({}, rec);
+      });
+    });
+  }
+
+  function getCustomVocabImage(vid) {
+    var cleanVid = String(vid == null ? '' : vid).trim();
+    if (!cleanVid || isForbiddenKey(cleanVid)) return Promise.resolve(null);
+    return readyPromise.then(function () {
+      var cached = state.customMedia[cleanVid];
+      if (cached) return Object.assign({}, cached);
+      if (db && db.customMedia && typeof db.customMedia.get === 'function') {
+        return db.customMedia.get(cleanVid).then(function (row) {
+          if (!row || typeof row.dataUrl !== 'string') return null;
+          state.customMedia[cleanVid] = row;
+          return Object.assign({}, row);
+        }).catch(function () { return null; });
+      }
+      return null;
+    });
+  }
+
+  function deleteCustomVocabImage(vid) {
+    var cleanVid = String(vid == null ? '' : vid).trim();
+    if (!cleanVid || isForbiddenKey(cleanVid)) return Promise.resolve(false);
+    return readyPromise.then(function () {
+      if (writeLocked) {
+        return Promise.reject(new Error(dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.'));
+      }
+      delete state.customMedia[cleanVid];
+      var delP = Promise.resolve();
+      if (db && db.customMedia) {
+        delP = db.customMedia.delete(cleanVid).catch(handleWriteError);
+      }
+      return delP.then(function () {
+        broadcastUpdate();
+        notify();
+        return true;
+      });
+    });
+  }
+
+  function getAllCustomVocabImages() {
+    return readyPromise.then(function () {
+      var out = {};
+      var keys = Object.keys(state.customMedia);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!isForbiddenKey(k) && state.customMedia[k]) {
+          out[k] = Object.assign({}, state.customMedia[k]);
+        }
+      }
+      return out;
+    });
+  }
+
+  function getCustomMediaRows() {
+    return Object.keys(state.customMedia)
+      .filter(function (k) { return !isForbiddenKey(k) && state.customMedia[k]; })
+      .sort()
+      .map(function (k) {
+        var cm = state.customMedia[k];
+        return {
+          vid: cm.vid,
+          dataUrl: cm.dataUrl,
+          label: cm.label || 'Ảnh cá nhân',
+          updatedAt: cm.updatedAt || new Date().toISOString()
+        };
+      });
+  }
+
   function getStats() {
     var allMistakes = Object.keys(state.mistakes).length;
     var unresolved = getUnresolvedMistakeCount();
@@ -3854,6 +4065,7 @@
       };
     });
     var annotationRows = getAnnotations();
+    var customMediaRows = getCustomMediaRows();
     var st = state.profile.streak || {};
 
     return {
@@ -3882,7 +4094,8 @@
       drafts: draftRows,
       studyLogs: studyLogRows,
       settings: settingRows,
-      annotations: annotationRows
+      annotations: annotationRows,
+      customMedia: customMediaRows
     };
   }
 
@@ -3931,10 +4144,12 @@
       ? Object.keys(ALLOWED_SETTINGS_KEYS).map(function (k) { return { key: k, value: state.settings[k], updatedAt: new Date().toISOString() }; })
       : clean.settings;
     var nextAnnotations = keepExtended ? getAnnotations() : clean.annotations;
+    var preserveCustomMedia = keepExtended || (!isV1 && !checked.hasCustomMedia);
+    var nextCustomMedia = preserveCustomMedia ? getCustomMediaRows() : (clean.customMedia || []);
 
     hydrateStateFromTables(
       clean.profile, clean.dayScores, clean.vocabSrs, clean.mistakes,
-      nextDrafts, nextLogs, nextSettings, nextAnnotations
+      nextDrafts, nextLogs, nextSettings, nextAnnotations, nextCustomMedia
     );
     writeLightweightPaintKeys();
     lsSetStr(KEYS.migrated, clean.profile.migratedAt);
@@ -3966,6 +4181,10 @@
           if (db.annotations) {
             db.annotations.clear();
             if (clean.annotations.length) db.annotations.bulkPut(clean.annotations);
+          }
+          if (db.customMedia && !preserveCustomMedia) {
+            db.customMedia.clear();
+            if (nextCustomMedia.length) db.customMedia.bulkPut(nextCustomMedia);
           }
         }
       });
@@ -4019,6 +4238,7 @@
     state.studyLogs = {};
     state.settings = Object.assign({}, DEFAULT_SETTINGS);
     state.annotations = {};
+    state.customMedia = {};
     applyDomFontSize(DEFAULT_SETTINGS.fontSize);
 
     Object.keys(KEYS).forEach(function (k) { lsRemove(KEYS[k]); });
@@ -4038,6 +4258,7 @@
         if (db.studyLogs) db.studyLogs.clear();
         if (db.settings) db.settings.clear();
         if (db.annotations) db.annotations.clear();
+        if (db.customMedia) db.customMedia.clear();
         db.profile.put(state.profile);
       });
     }
@@ -4112,6 +4333,7 @@
 
   return {
     MAX_BACKUP_BYTES: MAX_BACKUP_BYTES,
+    MAX_CUSTOM_IMAGE_BYTES: MAX_CUSTOM_IMAGE_BYTES,
     SYNC_URL_REGEX: SYNC_URL_REGEX,
     SRS_RATINGS: SRS_RATINGS,
     STAGE_RANGES: STAGE_RANGES,
@@ -4212,11 +4434,19 @@
     isBookmarked: isBookmarked,
     getAnnotations: getAnnotations,
 
+    // v3 Table: Custom Vocab Media (Offline Learner Memory Anchors)
+    saveCustomVocabImage: saveCustomVocabImage,
+    getCustomVocabImage: getCustomVocabImage,
+    deleteCustomVocabImage: deleteCustomVocabImage,
+    getAllCustomVocabImages: getAllCustomVocabImages,
+
     getStats: getStats,
 
     // Backup & Sync
     buildBackupObject: buildBackupObject,
+    exportBackup: buildBackupObject,
     exportBackupToFile: exportBackupToFile,
+    importBackup: importBackupObject,
     importBackupObject: importBackupObject,
     importBackupFromText: importBackupFromText,
     clearAllData: clearAllData,

@@ -1,10 +1,10 @@
-/* English Learning App v4.0 — Focused 4-Step Lesson Workbench Controller (lesson.html)
- * Supports: Odd Lesson Days, Even Practice/Review Hub Days, Milestone Exam Days & Stage Skip Challenge.
- * Features: Split-Data Async Loader, Media Prefetch, Illustrated Vocab + Concept Cards,
- * 4-Rating SRS, Active Recall (Levenshtein <= 1), Quick Concept Check, Personal Notes,
- * Roleplay/Shadowing, Dictation Cloze, Offline MediaRecorder, Guided Practice (1st-attempt scoring,
- * hidden hints, Word-level Diff), Exam Mode (Palette, Flag, Optional Timer), Draft Autosave (500ms).
- * Strictly CSP-safe: no inline styles, no inline DOM event attributes.
+/* English Learning App | Focused 4-Step Lesson Workbench Controller (lesson.html)
+ * Supports: Odd Lesson Days, Even Practice/Review Hub Days, Milestone Exam Days, Stage Skip Challenge.
+ * Features: Split-Data Async Loader, Media Prefetch, Documentary Photos + Brilliant SVG Diagrams,
+ * Offline Learner Memory Anchor ("Đổi ảnh"), Visual Active Recall ("Ảnh → Từ"), 4-Rating SRS,
+ * Quick Concept Check, Personal Notes, Roleplay, Dictation Cloze, Offline MediaRecorder,
+ * Guided Practice (first-attempt scoring, Word-level Diff), Exam Mode (Palette, Flag, Timer), Draft Autosave.
+ * Strictly CSP-safe: zero inline styles, zero inline event attributes.
  */
 (function () {
   'use strict';
@@ -17,6 +17,10 @@
 
   var PASS_RATIO = 0.7;
   var SKIP_PASS_RATIO = 0.8;
+  var REVIEW_MODE_KEY = 'ela_review_mode';
+  var MEDIA_PREFS_KEY = 'ela_media_prefs';
+  var MAX_CUSTOM_IMG_BYTES = 80 * 1024;
+  var SAFE_DATA_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/i;
 
   var TYPES = [
     { key: 'mc', field: 'multipleChoice', block: 'ex-block-mc', label: 'Trắc nghiệm' },
@@ -50,18 +54,19 @@
 
   var activeTab = 'vocab';
   var visitedTabs = { vocab: true };
+  var reviewMode = loadReviewMode();
 
-  // Odd warmup & Even SRS sessions
+  var customMediaMap = {};
+  var mediaPrefs = loadMediaPrefs();
+  var activeMediaVocab = null;
+
   var warmupState = { queue: [], index: 0, open: false, revealed: false, feedback: null, done: 0 };
   var evenSrsState = { queue: [], index: 0, revealed: false, feedback: null, done: 0, meta: null };
 
-  // Step 1 Flashcard deck
   var deckIndex = 0;
   var deckFlipped = false;
-  var deckRecallFb = null;
   var dayVocabSeeded = false;
 
-  // Step 3 Dialogue / Roleplay / Dictation / Recorder
   var dlgMode = 'listen';
   var dlgPlaying = false;
   var dlgSeqHandle = null;
@@ -71,29 +76,25 @@
   var recStartMs = 0;
   var recLastCleanup = null;
 
-  // Step 4 Practice Engine
   var ALL_EX = { mc: [], fill: [], build: [], trans: [], review: [] };
   var EX = { mc: [], fill: [], build: [], trans: [], review: [] };
   var compactScope = false;
-  var practiceMode = 'guided'; // 'guided' | 'exam'
+  var practiceMode = 'guided';
   var buildState = [];
-  var firstAttempt = {};       // qidStr -> { ok, given }
-  var checkedMap = {};         // qidStr -> true (locked in Guided Mode or after submit)
-  var flagsSet = new Set();    // Set<qidStr>
+  var firstAttempt = {};
+  var checkedMap = {};
+  var flagsSet = new Set();
   var submitted = false;
   var lastWrong = [];
-  var focusedQ = null;         // { type, i, qidStr }
+  var focusedQ = null;
 
-  // Exam countdown timer
   var timerRunning = false;
   var timerSecondsLeft = 35 * 60;
   var timerInterval = null;
 
-  // Study time tracker
   var activeSecondsBuffer = 0;
   var studyTickInterval = null;
 
-  // SW update
   var waitingSwWorker = null;
   var swReloading = false;
 
@@ -110,6 +111,14 @@
     return DB.sanitizeCurriculumHtml(esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'));
   }
   function setText(id, v) { var el = $(id); if (el) el.textContent = v; }
+  function setStatus(id, msg, kind) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.remove('is-ok', 'is-error');
+    if (kind === 'ok') el.classList.add('is-ok');
+    else if (kind === 'error') el.classList.add('is-error');
+  }
   function setLabel(el, txt) {
     if (!el) return;
     var l = el.querySelector('.btn-label');
@@ -121,6 +130,7 @@
     return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
   }
   function vocabKey(en) { return String(en || '').trim().toLowerCase(); }
+  function vidOf(v) { return (v && (v.vid || vocabKey(v.en))) || ''; }
   function debounce(fn, ms) {
     var t = null;
     return function () {
@@ -152,7 +162,407 @@
     if (AUDIO && typeof AUDIO.speak === 'function') AUDIO.speak(stripHtml(text));
   }
 
-  /* ---------- Theme & Font Size ---------- */
+  /* ---------- Review Mode & Media Prefs ---------- */
+  function loadReviewMode() {
+    try {
+      var stored = localStorage.getItem(REVIEW_MODE_KEY);
+      if (stored === 'word' || stored === 'visual') return stored;
+    } catch (e) {}
+    return 'visual';
+  }
+
+  function saveReviewMode(mode) {
+    reviewMode = mode === 'word' ? 'word' : 'visual';
+    try { localStorage.setItem(REVIEW_MODE_KEY, reviewMode); } catch (e) {}
+    syncEvenReviewModeUI();
+  }
+
+  function syncEvenReviewModeUI() {
+    var seg = $('even-review-mode-seg');
+    if (seg) {
+      each(seg.querySelectorAll('[data-even-review-mode]'), function (b) {
+        var on = b.getAttribute('data-even-review-mode') === reviewMode;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+  }
+
+  function loadMediaPrefs() {
+    try {
+      var raw = localStorage.getItem(MEDIA_PREFS_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return {};
+  }
+
+  function saveMediaPrefs() {
+    try { localStorage.setItem(MEDIA_PREFS_KEY, JSON.stringify(mediaPrefs)); } catch (e) {}
+  }
+
+  /* ---------- Feature #5: Custom Media DB + Brilliant SVG Diagram Renderer ---------- */
+  function getCustomMediaDb() {
+    if (window.VocabDB && typeof window.VocabDB.getAllCustomVocabImages === 'function') return window.VocabDB;
+    if (window.EngDB && typeof window.EngDB.getAllCustomVocabImages === 'function') return window.EngDB;
+    return null;
+  }
+
+  function loadCustomMediaMap() {
+    var api = getCustomMediaDb();
+    if (!api || typeof api.getAllCustomVocabImages !== 'function') {
+      return Promise.resolve(customMediaMap);
+    }
+    return Promise.resolve(api.getAllCustomVocabImages()).then(function (map) {
+      customMediaMap = (map && typeof map === 'object') ? map : {};
+      return customMediaMap;
+    }).catch(function () {
+      customMediaMap = {};
+      return customMediaMap;
+    });
+  }
+
+  function getConceptsApi() {
+    if (window.VocabConcepts && typeof window.VocabConcepts.renderConceptSvg === 'function') {
+      return window.VocabConcepts;
+    }
+    if (window.EngVocabVisual && typeof window.EngVocabVisual.renderConceptSvg === 'function') {
+      return window.EngVocabVisual;
+    }
+    return null;
+  }
+
+  function buildManifestEntry(v) {
+    return {
+      vid: vidOf(v),
+      kind: v.kind || (v.diagram ? 'diagram' : (v.concept ? 'concept' : (v.img ? 'photo' : 'diagram'))),
+      diagram: v.diagram || null,
+      concept: v.concept || null,
+      en: v.en || '',
+      vi: v.vi || '',
+      pos: v.pos || '',
+      cefr: v.cefr || ''
+    };
+  }
+
+  function renderVocabDiagramHtml(v, opts) {
+    var o = opts || {};
+    var conceptsApi = getConceptsApi();
+    var manifestEntry = buildManifestEntry(v);
+    var vocabArg = o.hideWord ? Object.assign({}, v, { hideWord: true }) : v;
+
+    if (conceptsApi && typeof conceptsApi.renderConceptSvg === 'function') {
+      var svgMarkup = conceptsApi.renderConceptSvg(vocabArg, manifestEntry);
+      if (svgMarkup && typeof svgMarkup === 'string') {
+        var cls = 'vocab-media vocab-media--diagram' +
+          (o.compact ? ' vocab-media--compact' : '') +
+          (o.hideWord ? ' vocab-media--clue' : '');
+        var ariaLabel = o.hideWord
+          ? 'Sơ đồ khái niệm gợi ý từ vựng'
+          : ('Sơ đồ khái niệm: ' + (v.en || 'từ vựng'));
+        return '<figure class="' + cls + '" role="img" aria-label="' + esc(ariaLabel) + '">' +
+          svgMarkup +
+        '</figure>';
+      }
+    }
+    if (VISUAL && typeof VISUAL.renderConceptCard === 'function') {
+      return VISUAL.renderConceptCard(v, o);
+    }
+    return '';
+  }
+
+  function renderCustomPhotoHtml(v, dataUrl, opts) {
+    var o = opts || {};
+    var cls = 'vocab-media vocab-media--custom' +
+      (o.compact ? ' vocab-media--compact' : '') +
+      (o.hideWord ? ' vocab-media--clue' : '');
+    var altText = o.hideWord
+      ? 'Ảnh ghi nhớ gợi ý từ vựng'
+      : ('Ảnh ghi nhớ cá nhân: ' + (v.en || 'từ vựng'));
+    return '<figure class="' + cls + '">' +
+      '<img class="vocab-photo" src="' + esc(dataUrl) + '" width="480" height="320" alt="' + esc(altText) + '">' +
+    '</figure>';
+  }
+
+  function renderVocabMediaHtml(v, opts) {
+    if (!v) return '';
+    var o = opts || {};
+    var vid = vidOf(v);
+
+    if (vid && mediaPrefs[vid] === 'diagram') {
+      return renderVocabDiagramHtml(v, o);
+    }
+
+    var customRec = vid && customMediaMap[vid];
+    if (customRec && typeof customRec.dataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(customRec.dataUrl)) {
+      return renderCustomPhotoHtml(v, customRec.dataUrl, o);
+    }
+
+    if (v.kind === 'diagram' || (v.diagram && !v.img)) {
+      return renderVocabDiagramHtml(v, o);
+    }
+
+    if (v.img && VISUAL && typeof VISUAL.renderCardMedia === 'function') {
+      return VISUAL.renderCardMedia(v, o);
+    }
+
+    return renderVocabDiagramHtml(v, o);
+  }
+
+  /* ---------- Client-Side Canvas Compression (480x320 <= 80KB) ---------- */
+  function estimateDataUrlBytes(dataUrl) {
+    var comma = dataUrl.indexOf(',');
+    if (comma === -1) return dataUrl.length;
+    var b64 = dataUrl.slice(comma + 1);
+    return Math.ceil((b64.length * 3) / 4);
+  }
+
+  function compressImageToDataUrl(fileOrBlob) {
+    return new Promise(function (resolve, reject) {
+      if (!fileOrBlob || !fileOrBlob.type || fileOrBlob.type.indexOf('image/') !== 0) {
+        reject(new Error('Tệp không phải định dạng hình ảnh hợp lệ.'));
+        return;
+      }
+      var objUrl = URL.createObjectURL(fileOrBlob);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(objUrl);
+        try {
+          var targetW = 480;
+          var targetH = 320;
+          var canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          var ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Trình duyệt không hỗ trợ xử lý ảnh cục bộ.'));
+            return;
+          }
+
+          var sw = img.naturalWidth || img.width || targetW;
+          var sh = img.naturalHeight || img.height || targetH;
+          var targetRatio = targetW / targetH;
+          var srcRatio = sw / sh;
+          var sx = 0, sy = 0, cw = sw, ch = sh;
+          if (srcRatio > targetRatio) {
+            cw = Math.round(sh * targetRatio);
+            sx = Math.round((sw - cw) / 2);
+          } else if (srcRatio < targetRatio) {
+            ch = Math.round(sw / targetRatio);
+            sy = Math.round((sh - ch) / 2);
+          }
+
+          ctx.fillStyle = '#F1F4F7';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, sx, sy, cw, ch, 0, 0, targetW, targetH);
+
+          var qualities = [0.82, 0.72, 0.62, 0.50, 0.40, 0.32];
+          var dataUrl = '';
+          var probeWebp = canvas.toDataURL('image/webp', 0.8);
+          var mime = probeWebp.indexOf('data:image/webp') === 0 ? 'image/webp' : 'image/jpeg';
+
+          for (var i = 0; i < qualities.length; i++) {
+            dataUrl = canvas.toDataURL(mime, qualities[i]);
+            if (estimateDataUrlBytes(dataUrl) <= MAX_CUSTOM_IMG_BYTES) break;
+          }
+
+          if (!SAFE_DATA_IMAGE_RE.test(dataUrl) || estimateDataUrlBytes(dataUrl) > MAX_CUSTOM_IMG_BYTES) {
+            reject(new Error('Ảnh sau khi nén vẫn vượt quá 80 KB. Hãy thử ảnh gọn hơn.'));
+            return;
+          }
+          resolve({ dataUrl: dataUrl, bytes: estimateDataUrlBytes(dataUrl) });
+        } catch (err) {
+          reject(new Error('Không thể nén hình ảnh trên trình duyệt này.'));
+        }
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Không thể đọc tệp hình ảnh đã chọn.'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  /* ---------- Learner Memory Anchor Dialog ("Đổi ảnh") ---------- */
+  function isMediaDialogOpen() {
+    var dlg = $('vocab-media-dialog');
+    return !!(dlg && (dlg.open || dlg.getAttribute('data-open') === '1'));
+  }
+
+  function renderMediaDialogPreview() {
+    var prev = $('media-dialog-preview');
+    if (!prev || !activeMediaVocab) return;
+    prev.innerHTML = renderVocabMediaHtml(activeMediaVocab, { eager: true });
+    if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+      VISUAL.attachImageFallbackHandler(prev);
+    }
+  }
+
+  function openMediaDialogForVocab(v) {
+    var dlg = $('vocab-media-dialog');
+    if (!dlg || !v) return;
+    activeMediaVocab = v;
+    setText('media-dialog-word-meta', [v.en, v.vi].filter(Boolean).join(' · '));
+    setStatus('media-dialog-status', '', '');
+    renderMediaDialogPreview();
+
+    if (typeof dlg.showModal === 'function') {
+      try {
+        if (!dlg.open) dlg.showModal();
+      } catch (e) {
+        dlg.setAttribute('open', '');
+      }
+    } else {
+      dlg.setAttribute('open', '');
+    }
+    dlg.setAttribute('data-open', '1');
+    document.body.classList.add('modal-open');
+  }
+
+  function closeMediaDialog() {
+    var dlg = $('vocab-media-dialog');
+    if (!dlg) return;
+    if (typeof dlg.close === 'function' && dlg.open) {
+      try { dlg.close(); } catch (e) {}
+    }
+    dlg.removeAttribute('open');
+    dlg.removeAttribute('data-open');
+    activeMediaVocab = null;
+    if (!document.querySelector('.modal:not([hidden])')) {
+      document.body.classList.remove('modal-open');
+    }
+  }
+
+  function refreshLessonMediaViews() {
+    renderVocabGrid();
+    var deck = $('vocab-deck');
+    if (deck && !deck.hidden) renderVocabDeck();
+    var evenStage = $('even-srs-stage');
+    if (evenStage && D && D.isPractice) renderInlineSrsStage(evenStage, evenSrsState, 'even');
+    var warmStage = $('odd-warmup-stage');
+    if (warmStage && warmupState.open) renderInlineSrsStage(warmStage, warmupState, 'warmup');
+  }
+
+  function handleCustomImageFile(fileOrBlob) {
+    if (!activeMediaVocab) return;
+    var vid = vidOf(activeMediaVocab);
+    if (!vid) return;
+    setStatus('media-dialog-status', 'Đang nén ảnh về 480×320...', '');
+
+    compressImageToDataUrl(fileOrBlob).then(function (res) {
+      var api = getCustomMediaDb();
+      delete mediaPrefs[vid];
+      saveMediaPrefs();
+
+      var saveP = (api && typeof api.saveCustomVocabImage === 'function')
+        ? Promise.resolve(api.saveCustomVocabImage(vid, res.dataUrl))
+        : Promise.resolve();
+
+      return saveP.then(function () {
+        customMediaMap[vid] = { vid: vid, dataUrl: res.dataUrl, updatedAt: new Date().toISOString() };
+        renderMediaDialogPreview();
+        refreshLessonMediaViews();
+        var kb = Math.max(1, Math.round(res.bytes / 1024));
+        setStatus('media-dialog-status', 'Đã lưu ảnh ghi nhớ (' + kb + ' KB, hoạt động 100% offline).', 'ok');
+      });
+    }).catch(function (err) {
+      setStatus('media-dialog-status', (err && err.message) || 'Không thể lưu hình ảnh.', 'error');
+    });
+  }
+
+  function initMediaDialogEvents() {
+    var dlg = $('vocab-media-dialog');
+    if (!dlg) return;
+
+    var closeBtn = $('media-dialog-close');
+    if (closeBtn) closeBtn.addEventListener('click', closeMediaDialog);
+    dlg.addEventListener('cancel', closeMediaDialog);
+    dlg.addEventListener('click', function (ev) {
+      if (ev.target === dlg) closeMediaDialog();
+    });
+
+    var uploadBtn = $('media-upload-btn');
+    var fileInp = $('media-file-input');
+    if (uploadBtn && fileInp) {
+      uploadBtn.addEventListener('click', function () {
+        fileInp.value = '';
+        fileInp.click();
+      });
+      fileInp.addEventListener('change', function () {
+        var f = fileInp.files && fileInp.files[0];
+        if (f) handleCustomImageFile(f);
+      });
+    }
+
+    var diagBtn = $('media-diagram-btn');
+    if (diagBtn) {
+      diagBtn.addEventListener('click', function () {
+        if (!activeMediaVocab) return;
+        var vid = vidOf(activeMediaVocab);
+        if (!vid) return;
+        mediaPrefs[vid] = 'diagram';
+        saveMediaPrefs();
+        renderMediaDialogPreview();
+        refreshLessonMediaViews();
+        setStatus('media-dialog-status', 'Đã chuyển sang sơ đồ khái niệm cho từ này.', 'ok');
+      });
+    }
+
+    var resetBtn = $('media-reset-btn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        if (!activeMediaVocab) return;
+        var vid = vidOf(activeMediaVocab);
+        if (!vid) return;
+        delete mediaPrefs[vid];
+        saveMediaPrefs();
+        delete customMediaMap[vid];
+        var api = getCustomMediaDb();
+        var delP = (api && typeof api.deleteCustomVocabImage === 'function')
+          ? Promise.resolve(api.deleteCustomVocabImage(vid))
+          : Promise.resolve();
+        delP.then(function () {
+          renderMediaDialogPreview();
+          refreshLessonMediaViews();
+          setStatus('media-dialog-status', 'Đã khôi phục ảnh mặc định.', 'ok');
+        }).catch(function () {
+          renderMediaDialogPreview();
+          refreshLessonMediaViews();
+          setStatus('media-dialog-status', 'Đã khôi phục ảnh mặc định.', 'ok');
+        });
+      });
+    }
+
+    document.addEventListener('paste', function (ev) {
+      if (!isMediaDialogOpen() || !activeMediaVocab) return;
+      var items = ev.clipboardData && ev.clipboardData.items;
+      if (!items || !items.length) return;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.indexOf('image/') === 0) {
+          var blob = items[i].getAsFile();
+          if (blob) {
+            ev.preventDefault();
+            handleCustomImageFile(blob);
+            return;
+          }
+        }
+      }
+    });
+  }
+
+  /* ---------- Scrolled Header, Theme & Font Size ---------- */
+  function initScrolledHeader() {
+    var topbar = $('topbar');
+    if (!topbar) return;
+    function syncScroll() {
+      topbar.classList.toggle('is-scrolled', (window.scrollY || 0) > 4);
+    }
+    syncScroll();
+    window.addEventListener('scroll', syncScroll, { passive: true });
+  }
+
   function applyTheme(t) {
     var theme = t === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', theme);
@@ -230,7 +640,7 @@
     if (typeof DB.onStatusChange === 'function') DB.onStatusChange(onSt);
   }
 
-  /* ---------- Active Study Time Tracker (Humane Streak) ---------- */
+  /* ---------- Active Study Time Tracker ---------- */
   function flushStudyTime(forcePartial) {
     if (activeSecondsBuffer >= 60) {
       var mins = Math.floor(activeSecondsBuffer / 60);
@@ -268,19 +678,15 @@
     var back = $('back-to-roadmap');
     if (back) back.setAttribute('href', homeHref('/roadmap'));
 
-    var metaBadge = 'Day ' + pad2(D.day) + ' · ' + D.cefr;
-    if (SKIP_STAGE) metaBadge += ' · Vượt Chặng ' + SKIP_STAGE;
-    else if (D.isExam) metaBadge += ' · Bài thi';
-    else if (D.isPractice) metaBadge += ' · Ôn Day ' + pad2(D.reviewOfDay || (D.day - 1));
+    var subParts = ['Ngày ' + pad2(D.day), D.cefr];
+    if (SKIP_STAGE) subParts.push('Vượt giai đoạn ' + SKIP_STAGE);
+    else if (D.isExam) subParts.push('Bài thi cột mốc');
+    else if (D.isPractice) subParts.push('Ôn ngày ' + pad2(D.reviewOfDay || (D.day - 1)));
+    if (D.titleEn) subParts.push(D.titleEn);
 
-    var badge = $('lesson-meta-badge');
-    if (badge) {
-      badge.textContent = metaBadge;
-      badge.setAttribute('data-cefr', D.cefr);
-    }
     setText('lesson-title', D.title || '');
-    setText('lesson-sub', (D.titleEn ? D.titleEn + ' · ' : '') + (D.dailyGoal || ''));
-    document.title = 'Day ' + pad2(D.day) + ' — ' + (D.title || '') + ' | English Learning App';
+    setText('lesson-sub', subParts.join(' · '));
+    document.title = 'Ngày ' + pad2(D.day) + ' | ' + (D.title || '') + ' | English Learning App';
 
     renderScoreBadge();
     renderDayBookmark();
@@ -313,9 +719,7 @@
       btn.hidden = disable;
       btn.disabled = disable;
     }
-    if (disable && modal && !modal.hidden) {
-      closeModal(modal);
-    }
+    if (disable && modal && !modal.hidden) closeModal(modal);
   }
 
   var lastModalOpener = null;
@@ -330,7 +734,7 @@
   function closeModal(el) {
     if (!el || el.hidden) return;
     el.hidden = true;
-    document.body.classList.remove('modal-open');
+    if (!isMediaDialogOpen()) document.body.classList.remove('modal-open');
     if (lastModalOpener && lastModalOpener.focus) {
       try { lastModalOpener.focus(); } catch (e) {}
     }
@@ -342,7 +746,7 @@
     var g = D.grammar || {};
     var cm = g.commonMistake;
     body.innerHTML =
-      '<h3 class="card-box-title">' + esc(stripHtml(g.point || 'Ngữ pháp bài học')) + '</h3>' +
+      '<h3 class="section-heading">' + esc(stripHtml(g.point || 'Ngữ pháp bài học')) + '</h3>' +
       '<div class="grammar-explanation">' + DB.sanitizeCurriculumHtml(g.explanation || '') + '</div>' +
       (cm ? (
         '<div class="mistake">' +
@@ -432,7 +836,7 @@
     if (D.isPractice) {
       setText('tablabel-vocab', 'Ôn SRS');
       setText('tablabel-grammar', 'Tóm tắt');
-      setText('tablabel-dialogue', 'Dictation');
+      setText('tablabel-dialogue', 'Chép chính tả');
       setText('tablabel-practice', 'Thực hành');
     } else if (D.isExam) {
       setText('tablabel-vocab', 'Từ tổng hợp');
@@ -447,7 +851,7 @@
       var gramPanel = $('tab-grammar');
       if (gramPanel) {
         var nb = gramPanel.querySelector('[data-next-tab="dialogue"]');
-        if (nb) { nb.setAttribute('data-next-tab', 'practice'); setLabel(nb, 'Sang Bước 4: Bài tập'); }
+        if (nb) { nb.setAttribute('data-next-tab', 'practice'); setLabel(nb, 'Sang bước 4: Bài tập'); }
       }
     }
 
@@ -473,16 +877,12 @@
     });
 
     var hash = (location.hash || '').replace('#', '');
-    if (SKIP_STAGE > 0) {
-      showTab('practice', false);
-    } else if (TAB_ORDER.indexOf(hash) !== -1) {
-      showTab(hash, false);
-    } else {
-      showTab('vocab', false);
-    }
+    if (SKIP_STAGE > 0) showTab('practice', false);
+    else if (TAB_ORDER.indexOf(hash) !== -1) showTab(hash, false);
+    else showTab('vocab', false);
   }
 
-  /* ---------- Shared Inline SRS Card Renderer (Odd Warmup & Even Review Hub) ---------- */
+  /* ---------- Shared Inline SRS Card Renderer (Visual Active Recall) ---------- */
   function enrichVocabRecord(rec) {
     var hit = (rec.vid && VOCAB_BY_VID[rec.vid]) || VOCAB_BY_WORD[vocabKey(rec.word || rec.en)] || null;
     if (hit) return Object.assign({}, hit, { box: rec.box, dueDate: rec.dueDate });
@@ -515,70 +915,77 @@
   function renderInlineSrsStage(stageEl, stateObj, scopeKey) {
     if (!stageEl) return;
     if (!stateObj.queue.length) {
-      stageEl.innerHTML = '<p class="empty">Không có thẻ SRS nào đến hạn lúc này — chuyển xuống ôn từ lõi hoặc sang Bước 2!</p>';
+      stageEl.innerHTML = '<p class="empty">Không có thẻ SRS nào đến hạn lúc này. Hãy ôn từ lõi bên dưới hoặc sang bước 2.</p>';
       return;
     }
     if (stateObj.index >= stateObj.queue.length) {
-      stageEl.innerHTML = '<div class="srs-card"><div class="srs-card-front">' +
-        '<span class="pill-tag pill-done">Hoàn thành ôn SRS</span>' +
-        '<p class="card-box-title">Đã hoàn thành ' + stateObj.done + ' thẻ ôn tập!</p>' +
-      '</div></div>';
+      stageEl.innerHTML = '<article class="srs-card"><div class="srs-card-front">' +
+        '<p class="meta-success">Hoàn thành ôn SRS</p>' +
+        '<p class="section-heading">Đã hoàn thành ' + stateObj.done + ' thẻ ôn tập.</p>' +
+      '</div></article>';
       return;
     }
 
     var item = stateObj.queue[stateObj.index];
     var pct = Math.round((stateObj.index / stateObj.queue.length) * 100);
-    var visualClueOn = !!DB.getSetting('flashcardVisualClue');
+    var isVisualMode = reviewMode !== 'word';
 
     if (item.kind === 'vocab') {
       var v = enrichVocabRecord(item.record);
-      var isSingle = /^[A-Za-z][A-Za-z'-]{2,}$/.test(String(v.en || '').trim());
-      var mediaFront = (visualClueOn && VISUAL) ? VISUAL.renderCardMedia(v, { hideWord: true, eager: true }) : '';
-      var mediaBack = VISUAL ? VISUAL.renderCardMedia(v, { compact: true }) : '';
+      var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+      var frontHtml = '';
+      var backHtml = '';
+
+      if (isVisualMode) {
+        frontHtml =
+          renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
+          '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+          (!stateObj.revealed ? '<button class="btn btn-primary btn-sm" type="button" data-inline-reveal="' + scopeKey + '">Lật thẻ xem đáp án</button>' : '');
+        backHtml =
+          '<p class="srs-word">' + esc(v.en) + '</p>' +
+          (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+          (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+          (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
+      } else {
+        frontHtml =
+          '<p class="srs-word">' + esc(v.en) + '</p>' +
+          (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+          '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+          (!stateObj.revealed ? '<button class="btn btn-primary btn-sm" type="button" data-inline-reveal="' + scopeKey + '">Lật thẻ xem nghĩa</button>' : '');
+        backHtml =
+          renderVocabMediaHtml(v, { eager: true }) +
+          (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+          (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
+      }
 
       stageEl.innerHTML =
         '<div class="srs-progress-row">' +
-          '<span>Thẻ ' + (stateObj.index + 1) + ' / ' + stateObj.queue.length + ' · Từ vựng lõi</span>' +
+          '<span>Thẻ ' + (stateObj.index + 1) + ' / ' + stateObj.queue.length + ' · ' + (isVisualMode ? 'Ảnh → Từ' : 'Từ → Nghĩa') + '</span>' +
           '<progress class="meter-bar meter-compact" value="' + pct + '" max="100"></progress>' +
         '</div>' +
         '<article class="srs-card">' +
           '<div class="srs-card-head">' +
-            '<span class="cefr-tag" data-cefr="' + esc(v.cefr) + '">' + esc(v.cefr) + '</span>' +
-            '<span class="pill-tag">Day ' + pad2(v.day) + ' · Hộp ' + (item.box || 1) + '</span>' +
+            '<span class="meta-text">Ngày ' + pad2(v.day) + ' · Trình độ ' + esc(v.cefr) + ' · Hộp ' + (item.box || 1) + '</span>' +
           '</div>' +
-          '<div class="srs-card-front">' +
-            mediaFront +
-            (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
-            '<button class="btn btn-ghost btn-sm" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-            (!stateObj.revealed && isSingle ? (
-              '<div class="srs-recall-row">' +
-                '<input type="text" class="input" data-inline-recall-input="' + scopeKey + '" placeholder="Gõ lại từ tiếng Anh..." autocomplete="off" spellcheck="false">' +
-                '<button class="btn btn-soft btn-sm" type="button" data-inline-recall-check="' + scopeKey + '">Kiểm tra</button>' +
-              '</div>'
-            ) : '') +
-            (stateObj.feedback ? '<p class="srs-recall-fb ' + (stateObj.feedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(stateObj.feedback.text) + '</p>' : '') +
-            (!stateObj.revealed ? '<button class="btn btn-primary btn-sm" type="button" data-inline-reveal="' + scopeKey + '">Hiện đáp án</button>' : '') +
-          '</div>' +
+          '<div class="srs-card-front">' + frontHtml + '</div>' +
           (stateObj.revealed ? (
             '<div class="srs-card-back">' +
-              (!visualClueOn ? mediaBack : '') +
-              '<p class="srs-word">' + esc(v.en) + '</p>' +
-              (v.ipa ? '<span class="vocab-ipa">' + esc(v.ipa) + '</span>' : '') +
-              (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
+              backHtml +
               '<div class="srs-rating-grid">' +
                 '<button type="button" class="srs-rate-btn rate-again" data-inline-rate="' + scopeKey + ':1"><span>Quên</span><span class="srs-rate-sub">Ôn lại</span></button>' +
-                '<button type="button" class="srs-rate-btn rate-hard" data-inline-rate="' + scopeKey + ':2"><span>Khó</span><span class="srs-rate-sub">×1.2</span></button>' +
+                '<button type="button" class="srs-rate-btn rate-hard" data-inline-rate="' + scopeKey + ':2"><span>Khó</span><span class="srs-rate-sub">Giữ hộp</span></button>' +
                 '<button type="button" class="srs-rate-btn rate-good" data-inline-rate="' + scopeKey + ':3"><span>Tốt</span><span class="srs-rate-sub">+1 hộp</span></button>' +
                 '<button type="button" class="srs-rate-btn rate-easy" data-inline-rate="' + scopeKey + ':4"><span>Dễ</span><span class="srs-rate-sub">+2 hộp</span></button>' +
               '</div>' +
             '</div>'
           ) : '') +
         '</article>';
-      if (VISUAL) VISUAL.attachImageFallbackHandler(stageEl);
+      if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+        VISUAL.attachImageFallbackHandler(stageEl);
+      }
       return;
     }
 
-    // Mistake card
     var m = item.record;
     var isMc = m.part === 'mc' && Array.isArray(m.options) && m.options.length > 0;
     var inputArea = isMc
@@ -594,15 +1001,14 @@
       '</div>' +
       '<article class="srs-card">' +
         '<div class="srs-card-head">' +
-          '<span class="cefr-tag" data-cefr="' + esc(m.cefr) + '">' + esc(m.cefr) + '</span>' +
-          '<span class="pill-tag">Day ' + pad2(m.day) + ' · Hộp ' + (m.box || 1) + '</span>' +
+          '<span class="meta-text">Ngày ' + pad2(m.day) + ' · Trình độ ' + esc(m.cefr) + ' · Hộp ' + (m.box || 1) + '</span>' +
         '</div>' +
         '<p class="mistake-prompt">' + esc(m.prompt) + '</p>' +
         (!stateObj.revealed ? (
           inputArea +
           '<div class="q-action-row">' +
             '<button type="button" class="btn btn-primary btn-sm" data-inline-mk-check="' + scopeKey + '">Kiểm tra</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" data-inline-reveal="' + scopeKey + '">Xem đáp án</button>' +
+            '<button type="button" class="text-action" data-inline-reveal="' + scopeKey + '">Xem đáp án</button>' +
           '</div>'
         ) : (
           '<div class="srs-card-back">' +
@@ -632,20 +1038,6 @@
         return;
       }
 
-      if (closest(ev.target, '[data-inline-recall-check="' + scopeKey + '"]')) {
-        var inp = containerEl.querySelector('[data-inline-recall-input="' + scopeKey + '"]');
-        var item = stateObj.queue[stateObj.index];
-        if (!inp || !item) return;
-        var v = enrichVocabRecord(item.record);
-        var chk = DB.vocabMatches(inp.value, v.en);
-        stateObj.revealed = true;
-        stateObj.feedback = chk.ok
-          ? { ok: true, text: chk.exact ? 'Chính xác tuyệt đối!' : 'Đạt (chấp nhận 1 lỗi gõ): "' + v.en + '".' }
-          : { ok: false, text: 'Chưa đúng. Đáp án là "' + v.en + '".' };
-        renderInlineSrsStage(containerEl, stateObj, scopeKey);
-        return;
-      }
-
       if (closest(ev.target, '[data-inline-mk-check="' + scopeKey + '"]')) {
         var mItem = stateObj.queue[stateObj.index];
         if (!mItem || mItem.kind !== 'mistake') return;
@@ -659,7 +1051,7 @@
         stateObj.revealed = true;
         stateObj.feedback = {
           ok: ok,
-          text: ok ? 'Chính xác!' : 'Chưa đúng. Xem đối chiếu bên dưới.',
+          text: ok ? 'Chính xác.' : 'Chưa đúng. Xem đối chiếu bên dưới.',
           diffHtml: (!ok && m.part !== 'mc' && val.trim()) ? renderWordDiffHtml(val, DB.acceptedAnswers(qObj)) : ''
         };
         renderInlineSrsStage(containerEl, stateObj, scopeKey);
@@ -699,7 +1091,7 @@
     var banner = $('odd-warmup-banner');
     var stage = $('odd-warmup-stage');
     if (!banner || !stage) return;
-    setText('warmup-sub', 'Có ' + q.items.length + ' thẻ ưu tiên cao (~' + q.estimatedMinutes + ' phút) nên ôn nhanh trước bài mới.');
+    setText('warmup-sub', 'Có ' + q.items.length + ' thẻ ưu tiên cao (khoảng ' + q.estimatedMinutes + ' phút) nên ôn nhanh trước bài mới.');
     banner.hidden = false;
 
     var toggleBtn = $('warmup-toggle-btn');
@@ -741,6 +1133,14 @@
     });
   }
 
+  function findVocabItemByVid(vid) {
+    if (!vid) return null;
+    for (var i = 0; i < VOCAB_ITEMS.length; i++) {
+      if (vidOf(VOCAB_ITEMS[i]) === vid) return VOCAB_ITEMS[i];
+    }
+    return VOCAB_BY_VID[vid] || VOCAB_BY_WORD[vid] || null;
+  }
+
   function renderVocabGrid() {
     var grid = $('vocab-grid');
     if (!grid) return;
@@ -748,29 +1148,29 @@
     grid.classList.toggle('hide-vocab-images', !showImages);
 
     if (!VOCAB_ITEMS.length) {
-      grid.innerHTML = '<p class="empty">Ngày thi này không có danh sách từ mới riêng — hãy chuyển sang Bước 2 hoặc Bước 4.</p>';
+      grid.innerHTML = '<p class="empty">Ngày thi này không có danh sách từ mới riêng. Hãy chuyển sang bước 2 hoặc bước 4.</p>';
       return;
     }
 
     grid.innerHTML = VOCAB_ITEMS.map(function (v) {
       var on = DB.isVocabMastered(v.en);
-      var vid = v.vid || vocabKey(v.en);
+      var vid = vidOf(v);
       var isBm = DB.isBookmarked('vocab', String(vid));
-      var mediaHtml = (showImages && VISUAL) ? VISUAL.renderCardMedia(v) : '';
+      var mediaHtml = showImages ? renderVocabMediaHtml(v) : '';
+      var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
 
-      return '<article class="vcard' + (on ? ' is-mastered' : '') + '" data-en="' + esc(v.en) + '">' +
+      return '<article class="vcard' + (on ? ' is-mastered' : '') + '" data-en="' + esc(v.en) + '" data-vid="' + esc(vid) + '">' +
         mediaHtml +
         '<div class="vcard-top">' +
           '<div class="vcard-head">' +
             '<strong class="vcard-en">' + esc(v.en) + '</strong>' +
-            (v.pos ? '<span class="vcard-pos">' + esc(v.pos) + '</span>' : '') +
+            (metaLine ? '<span class="meta-line">' + esc(metaLine) + '</span>' : '') +
           '</div>' +
           '<div class="vcard-tools">' +
             '<button type="button" class="icon-btn icon-btn-sm' + (isBm ? ' is-active' : '') + '" data-bm-vocab="' + esc(vid) + '" aria-pressed="' + (isBm ? 'true' : 'false') + '" aria-label="Đánh dấu từ ' + esc(v.en) + '">' + icon(isBm ? 'bookmark-fill' : 'bookmark', 'icon-sm') + '</button>' +
             '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.en) + '" aria-label="Phát âm ' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '</button>' +
           '</div>' +
         '</div>' +
-        (v.ipa ? '<span class="vcard-ipa">' + esc(v.ipa) + '</span>' : '') +
         '<p class="vcard-vi">' + esc(v.vi || '') + '</p>' +
         (v.example ? (
           '<div class="vcard-ex-row">' +
@@ -779,14 +1179,19 @@
           '</div>'
         ) : '') +
         '<div class="vcard-foot">' +
+          '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' +
+            icon('image', 'icon-sm') + '<span>Đổi ảnh</span>' +
+          '</button>' +
           '<button type="button" class="vcard-master' + (on ? ' is-on' : '') + '" data-master="' + esc(v.en) + '" data-vid="' + esc(vid) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
-            (on ? 'Đã thuộc' : 'Đánh dấu đã thuộc') +
+            (on ? 'Đã thuộc' : 'Đánh dấu thuộc') +
           '</button>' +
         '</div>' +
       '</article>';
     }).join('');
 
-    if (VISUAL) VISUAL.attachImageFallbackHandler(grid);
+    if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+      VISUAL.attachImageFallbackHandler(grid);
+    }
   }
 
   function renderVocabDeck() {
@@ -795,38 +1200,38 @@
     if (!VOCAB_ITEMS.length) { deck.innerHTML = ''; return; }
     deckIndex = Math.max(0, Math.min(VOCAB_ITEMS.length - 1, deckIndex));
     var v = VOCAB_ITEMS[deckIndex];
-    var visualClueOn = !!DB.getSetting('flashcardVisualClue');
-    var isSingle = /^[A-Za-z][A-Za-z'-]{2,}$/.test(String(v.en || '').trim());
-    var mediaFront = (visualClueOn && VISUAL) ? VISUAL.renderCardMedia(v, { hideWord: true, eager: true }) : '';
-    var mediaBack = VISUAL ? VISUAL.renderCardMedia(v, { compact: true }) : '';
+    var isVisualMode = reviewMode !== 'word';
+    var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+
+    var frontBody = isVisualMode
+      ? renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
+        '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>'
+      : '<p class="srs-word">' + esc(v.en) + '</p>' +
+        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+        '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>';
+
+    var backBody = isVisualMode
+      ? '<p class="srs-word">' + esc(v.en) + '</p>' +
+        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+        '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
+        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '')
+      : renderVocabMediaHtml(v, { eager: true }) +
+        '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
+        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
 
     deck.innerHTML =
-      '<div class="deck-count" aria-live="polite">Thẻ ' + (deckIndex + 1) + ' / ' + VOCAB_ITEMS.length + ' · Flashcard 3D &amp; Truy hồi SRS</div>' +
+      '<div class="deck-count" aria-live="polite">Thẻ ' + (deckIndex + 1) + ' / ' + VOCAB_ITEMS.length + ' · ' + (isVisualMode ? 'Ảnh → Từ' : 'Từ → Nghĩa') + '</div>' +
       '<div class="flashcard-scene">' +
         '<article class="flashcard-3d' + (deckFlipped ? ' is-flipped' : '') + (DB.isVocabMastered(v.en) ? ' is-mastered' : '') + '">' +
           '<div class="flashcard-face flashcard-face--front">' +
-            mediaFront +
-            (visualClueOn ? '<p class="srs-vi">' + esc(v.vi || '') + '</p>' : '<p class="srs-word">' + esc(v.en) + '</p>') +
-            (v.pos ? '<span class="vcard-pos">' + esc(v.pos) + '</span>' : '') +
-            '<button type="button" class="btn btn-ghost btn-sm" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-            (isSingle ? (
-              '<div class="srs-recall-row">' +
-                '<input type="text" class="input" id="deck-recall-input" placeholder="Gõ lại từ tiếng Anh để truy hồi..." autocomplete="off" spellcheck="false">' +
-                '<button type="button" class="btn btn-soft btn-sm" data-deck="check-recall">Kiểm tra</button>' +
-              '</div>'
-            ) : '') +
-            '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật xem đáp án &amp; Chấm SRS</span></button>' +
+            frontBody +
+            '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ xem đáp án</span></button>' +
           '</div>' +
           '<div class="flashcard-face flashcard-face--back">' +
-            (!visualClueOn ? mediaBack : '') +
-            (deckRecallFb ? '<p class="srs-recall-fb ' + (deckRecallFb.ok ? 'is-ok' : 'is-bad') + '">' + esc(deckRecallFb.text) + '</p>' : '') +
-            '<p class="srs-word">' + esc(v.en) + '</p>' +
-            (v.ipa ? '<span class="vcard-ipa">' + esc(v.ipa) + '</span>' : '') +
-            '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
-            (v.example ? '<p class="vcard-ex">"' + esc(v.example) + '"</p>' : '') +
+            backBody +
             '<div class="srs-rating-grid">' +
               '<button type="button" class="srs-rate-btn rate-again" data-deck-rate="1"><span>Quên</span><span class="srs-rate-sub">Hộp 1</span></button>' +
-              '<button type="button" class="srs-rate-btn rate-hard" data-deck-rate="2"><span>Khó</span><span class="srs-rate-sub">×1.2</span></button>' +
+              '<button type="button" class="srs-rate-btn rate-hard" data-deck-rate="2"><span>Khó</span><span class="srs-rate-sub">Giữ hộp</span></button>' +
               '<button type="button" class="srs-rate-btn rate-good" data-deck-rate="3"><span>Tốt</span><span class="srs-rate-sub">+1 hộp</span></button>' +
               '<button type="button" class="srs-rate-btn rate-easy" data-deck-rate="4"><span>Dễ</span><span class="srs-rate-sub">+2 hộp</span></button>' +
             '</div>' +
@@ -834,12 +1239,16 @@
         '</article>' +
       '</div>' +
       '<div class="deck-controls">' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-deck="prev"' + (deckIndex === 0 ? ' disabled' : '') + '>' + icon('arrow-left', 'icon-sm') + '<span>Thẻ trước</span></button>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ</span></button>' +
-        '<button type="button" class="btn btn-primary btn-sm" data-deck="next"' + (deckIndex === VOCAB_ITEMS.length - 1 ? ' disabled' : '') + '><span>Thẻ sau</span>' + icon('arrow-right', 'icon-sm') + '</button>' +
+        '<button type="button" class="text-action" data-deck="prev"' + (deckIndex === 0 ? ' disabled' : '') + '>' + icon('arrow-left', 'icon-sm') + '<span>Thẻ trước</span></button>' +
+        '<span class="meta-sep" aria-hidden="true">·</span>' +
+        '<button type="button" class="text-action" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ</span></button>' +
+        '<span class="meta-sep" aria-hidden="true">·</span>' +
+        '<button type="button" class="text-action" data-deck="next"' + (deckIndex === VOCAB_ITEMS.length - 1 ? ' disabled' : '') + '><span>Thẻ sau</span>' + icon('arrow-right', 'icon-sm') + '</button>' +
       '</div>';
 
-    if (VISUAL) VISUAL.attachImageFallbackHandler(deck);
+    if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+      VISUAL.attachImageFallbackHandler(deck);
+    }
   }
 
   function setVocabMode(mode) {
@@ -850,7 +1259,7 @@
     if (deck) deck.hidden = !isDeck;
     if (gb) { gb.classList.toggle('is-active', !isDeck); gb.setAttribute('aria-pressed', !isDeck ? 'true' : 'false'); }
     if (db) { db.classList.toggle('is-active', isDeck); db.setAttribute('aria-pressed', isDeck ? 'true' : 'false'); }
-    if (isDeck) { deckFlipped = false; deckRecallFb = null; renderVocabDeck(); }
+    if (isDeck) { deckFlipped = false; renderVocabDeck(); }
   }
 
   function initStep1Vocab() {
@@ -859,29 +1268,32 @@
       : (Array.isArray(D.vocab) ? D.vocab : []);
 
     if (D.isPractice) {
-      setText('step1-title', 'Bước 1 · Phiên ôn SRS Hợp nhất & Từ vựng lõi Day ' + pad2(D.reviewOfDay || (D.day - 1)));
-      setText('step1-hint', 'Ngày chẵn không tạo từ ghép giả — tập trung ôn hàng đợi SRS hợp nhất (≤ 40 thẻ) và truy hồi từ lõi ngày hôm trước.');
+      setText('step1-title', 'Ôn SRS hợp nhất và từ lõi ngày ' + pad2(D.reviewOfDay || (D.day - 1)));
+      setText('step1-hint', 'Ngày thực hành tập trung ôn hàng đợi SRS hợp nhất (tối đa 40 thẻ) và truy hồi từ lõi ngày hôm trước.');
       var evenSec = $('even-srs-section');
       var evenStage = $('even-srs-stage');
       var evenHead = $('even-review-vocab-head');
       if (evenSec) evenSec.hidden = false;
       if (evenHead) {
         evenHead.hidden = false;
-        setText('even-review-vocab-title', 'Từ vựng lõi ôn lại từ Day ' + pad2(D.reviewOfDay || (D.day - 1)) + ' (' + VOCAB_ITEMS.length + ' từ)');
+        setText('even-review-vocab-title', 'Từ vựng lõi ôn lại từ ngày ' + pad2(D.reviewOfDay || (D.day - 1)) + ' (' + VOCAB_ITEMS.length + ' từ)');
       }
       var q = DB.getUnifiedReviewQueue({ cap: 40, catchUp: true });
       evenSrsState = { queue: q.items.slice(), index: 0, revealed: false, feedback: null, done: 0, meta: q };
       setText('even-srs-meta', q.totalDue
-        ? ('Hàng đợi hôm nay: ' + q.items.length + ' thẻ (~' + q.estimatedMinutes + ' phút).' + (q.catchUpActive ? ' Đang bật Chế độ Bắt kịp.' : ''))
-        : 'Hiện chưa có thẻ SRS đến hạn — hãy ôn các từ lõi bên dưới!');
+        ? ('Hàng đợi hôm nay: ' + q.items.length + ' thẻ (khoảng ' + q.estimatedMinutes + ' phút).' + (q.catchUpActive ? ' Đang bật chế độ bắt kịp.' : ''))
+        : 'Hiện chưa có thẻ SRS đến hạn. Hãy ôn các từ lõi bên dưới.');
+      syncEvenReviewModeUI();
       renderInlineSrsStage(evenStage, evenSrsState, 'even');
       wireInlineSrsContainer(evenStage, evenSrsState, 'even');
 
-      var evenVc = $('even-visual-clue-toggle');
-      if (evenVc) {
-        evenVc.checked = !!DB.getSetting('flashcardVisualClue');
-        evenVc.addEventListener('change', function () {
-          DB.setSetting('flashcardVisualClue', !!evenVc.checked);
+      var evenSeg = $('even-review-mode-seg');
+      if (evenSeg) {
+        evenSeg.addEventListener('click', function (ev) {
+          var b = closest(ev.target, '[data-even-review-mode]');
+          if (!b) return;
+          saveReviewMode(b.getAttribute('data-even-review-mode'));
+          evenSrsState.revealed = false;
           renderInlineSrsStage(evenStage, evenSrsState, 'even');
         });
       }
@@ -914,6 +1326,14 @@
         var sp = closest(ev.target, '[data-speak]');
         if (sp) { speakText(sp.getAttribute('data-speak')); return; }
 
+        var cm = closest(ev.target, '[data-change-media]');
+        if (cm) {
+          var cmVid = cm.getAttribute('data-change-media');
+          var vObj = findVocabItemByVid(cmVid);
+          if (vObj) openMediaDialogForVocab(vObj);
+          return;
+        }
+
         var bm = closest(ev.target, '[data-bm-vocab]');
         if (bm) {
           var vid = bm.getAttribute('data-bm-vocab');
@@ -931,7 +1351,7 @@
           var isOn = DB.toggleVocabMastered(en, { vid: mb.getAttribute('data-vid'), day: D.day, cefr: D.cefr });
           mb.classList.toggle('is-on', isOn);
           mb.setAttribute('aria-pressed', isOn ? 'true' : 'false');
-          mb.textContent = isOn ? 'Đã thuộc' : 'Đánh dấu đã thuộc';
+          mb.textContent = isOn ? 'Đã thuộc' : 'Đánh dấu thuộc';
           var card = closest(mb, '.vcard');
           if (card) card.classList.toggle('is-mastered', isOn);
           updateMasteredCounter();
@@ -941,25 +1361,13 @@
         var dk = closest(ev.target, '[data-deck]');
         if (dk) {
           var act = dk.getAttribute('data-deck');
-          if (act === 'prev') { deckIndex--; deckFlipped = false; deckRecallFb = null; renderVocabDeck(); }
-          else if (act === 'next') { deckIndex++; deckFlipped = false; deckRecallFb = null; renderVocabDeck(); }
+          if (act === 'prev') { deckIndex--; deckFlipped = false; renderVocabDeck(); }
+          else if (act === 'next') { deckIndex++; deckFlipped = false; renderVocabDeck(); }
           else if (act === 'flip') {
             deckFlipped = !deckFlipped;
             var card3d = tab.querySelector('.flashcard-3d');
             if (card3d) card3d.classList.toggle('is-flipped', deckFlipped);
             else renderVocabDeck();
-          }
-          else if (act === 'check-recall') {
-            var inp = $('deck-recall-input');
-            var v = VOCAB_ITEMS[deckIndex];
-            if (inp && v) {
-              var chk = DB.vocabMatches(inp.value, v.en);
-              deckFlipped = true;
-              deckRecallFb = chk.ok
-                ? { ok: true, text: chk.exact ? 'Chính xác tuyệt đối!' : 'Đạt (chấp nhận 1 lỗi gõ): "' + v.en + '".' }
-                : { ok: false, text: 'Chưa đúng. Đáp án đúng là "' + v.en + '".' };
-              renderVocabDeck();
-            }
           }
           return;
         }
@@ -980,23 +1388,14 @@
             renderVocabGrid();
             if (deckIndex < VOCAB_ITEMS.length - 1) deckIndex++;
             deckFlipped = false;
-            deckRecallFb = null;
             renderVocabDeck();
           }
-        }
-      });
-
-      tab.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' && ev.target && ev.target.id === 'deck-recall-input') {
-          ev.preventDefault();
-          var btn = tab.querySelector('[data-deck="check-recall"]');
-          if (btn) btn.click();
         }
       });
     }
   }
 
-  /* ---------- STEP 2: GRAMMAR + 1 QUICK CONCEPT CHECK + PERSONAL NOTE ---------- */
+  /* ---------- STEP 2: GRAMMAR + QUICK CONCEPT CHECK + PERSONAL NOTE ---------- */
   function initStep2Grammar() {
     var g = D.grammar || {};
     setText('grammar-point', stripHtml(g.point || 'Điểm ngữ pháp trọng tâm'));
@@ -1028,7 +1427,6 @@
     var tip = $('grammar-tip');
     if (tip) tip.innerHTML = g.memoryTip ? '<p>' + mdInline(g.memoryTip) + '</p>' : '';
 
-    // 1 Quick Concept Check auto-generated from commonMistake
     var ccCard = $('grammar-concept-check');
     var ccOpts = $('concept-check-options');
     var ccFb = $('concept-check-fb');
@@ -1057,14 +1455,13 @@
           });
           if (ccFb) {
             ccFb.className = 'q-feedback ' + (ok ? 'fb-ok' : 'fb-bad');
-            ccFb.innerHTML = '<span class="fb-mark">' + (ok ? 'Chính xác!' : 'Chưa đúng — câu đúng đã được tô xanh.') + '</span>' +
+            ccFb.innerHTML = '<span class="fb-mark">' + (ok ? 'Chính xác.' : 'Chưa đúng. Câu đúng đã được đánh dấu.') + '</span>' +
               (cm.note ? ' <span class="fb-note">' + mdInline(cm.note) + '</span>' : '');
           }
         });
       }
     }
 
-    // Personal Lesson Note (debounced autosave via EngDB.setAnnotation)
     var noteInp = $('lesson-note-input');
     var noteStatus = $('lesson-note-status');
     if (noteInp) {
@@ -1187,11 +1584,11 @@
 
       return '<div class="dictation-row" id="dict-row-' + idx + '">' +
         '<div class="dictation-top">' +
-          '<span class="pill-tag">' + esc(it.speaker) + ' · Câu ' + (idx + 1) + '</span>' +
+          '<span class="meta-text">' + esc(it.speaker) + ' · Câu ' + (idx + 1) + '</span>' +
           '<div class="panel-tools">' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-speak="' + esc(it.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe câu</span></button>' +
-            '<button type="button" class="btn btn-soft btn-xs" data-dict-check="' + idx + '">Kiểm tra</button>' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-dict-reveal="' + idx + '">Hiện đáp án</button>' +
+            '<button type="button" class="text-action" data-speak="' + esc(it.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe câu</span></button>' +
+            '<button type="button" class="text-action" data-dict-check="' + idx + '">Kiểm tra</button>' +
+            '<button type="button" class="text-action" data-dict-reveal="' + idx + '">Hiện đáp án</button>' +
           '</div>' +
         '</div>' +
         '<p class="dictation-sentence">' + sentenceHtml + '</p>' +
@@ -1243,7 +1640,6 @@
     var speakers = [];
     lines.forEach(function (l) { if (speakers.indexOf(l.speaker) === -1) speakers.push(l.speaker); });
 
-    // Roleplay mute-speaker selector
     var muteSel = $('roleplay-mute-select');
     if (muteSel) {
       muteSel.innerHTML = '<option value="">Nghe đủ các vai</option>' +
@@ -1307,7 +1703,6 @@
       });
     }
 
-    // Dictation / Cloze
     dictationItems = buildDictationForLines(lines);
     renderDictation();
     var dictBox = $('dialogue-dictation');
@@ -1334,8 +1729,8 @@
           if (fb) {
             fb.className = 'q-feedback ' + (allOk ? 'fb-ok' : 'fb-bad');
             fb.textContent = allOk
-              ? 'Chính xác! Bạn đã nghe và chép đúng toàn bộ từ khóa.'
-              : 'Chưa khớp hết. Hãy nghe lại tốc độ 0.75× hoặc bấm "Hiện đáp án".';
+              ? 'Chính xác. Bạn đã nghe và chép đúng toàn bộ từ khóa.'
+              : 'Chưa khớp hết. Hãy nghe lại tốc độ 0.75× hoặc bấm Hiện đáp án.';
           }
           return;
         }
@@ -1355,7 +1750,6 @@
       });
     }
 
-    // Offline MediaRecorder UI
     var recSel = $('recorder-line-select');
     var recSample = $('recorder-sample-text');
     var recPlayBtn = $('recorder-play-sample-btn');
@@ -1400,7 +1794,7 @@
                 recAudio.hidden = false;
                 if (recStatus) {
                   recStatus.className = 'sync-status is-ok';
-                  recStatus.textContent = 'Đã ghi xong (' + (Math.round(res.durationMs / 100) / 10) + ' giây). Bấm phát bên dưới để tự so sánh với mẫu TTS!';
+                  recStatus.textContent = 'Đã ghi xong (' + (Math.round(res.durationMs / 100) / 10) + ' giây). Bấm phát bên dưới để tự so sánh với mẫu TTS.';
                 }
               }
             });
@@ -1449,11 +1843,10 @@
       });
     }
 
-    // Even Days default straight into Dictation Cloze!
     setDialogueMode(D.isPractice ? 'dictation' : 'listen');
   }
 
-  /* ---------- STEP 4: DUAL PRACTICE ENGINE (GUIDED + EXAM + DIFF + DRAFT AUTOSAVE) ---------- */
+  /* ---------- STEP 4: DUAL PRACTICE ENGINE ---------- */
   function sentenceWithInput(sentence, makeInput) {
     var s = String(sentence);
     var segs = s.split(BLANK_G);
@@ -1496,7 +1889,6 @@
       TYPES.forEach(function (t) { EX[t.key] = ALL_EX[t.key].slice(); });
       return;
     }
-    // Balanced ~20 questions across 5 parts: target [5, 4, 4, 3, 4]
     var quotas = { mc: 5, fill: 4, build: 4, trans: 3, review: 4 };
     TYPES.forEach(function (t) {
       EX[t.key] = ALL_EX[t.key].slice(0, quotas[t.key] || 4);
@@ -1544,8 +1936,8 @@
     var qidStr = questionKey(type, i, q);
     var showCheck = practiceMode === 'guided';
     return '<div class="q-action-row">' +
-      (showCheck ? '<button type="button" class="btn btn-soft btn-xs" data-check-one="' + type + ':' + i + '">Kiểm tra câu này</button>' : '') +
-      (hasHint ? '<button type="button" class="btn btn-ghost btn-xs" data-toggle-hint="' + esc(qidStr) + '" aria-expanded="false">' + icon('bulb', 'icon-sm') + '<span>Xem gợi ý (H)</span></button>' : '') +
+      (showCheck ? '<button type="button" class="text-action" data-check-one="' + type + ':' + i + '">Kiểm tra câu này</button>' : '') +
+      (hasHint ? '<button type="button" class="text-action" data-toggle-hint="' + esc(qidStr) + '" aria-expanded="false">' + icon('bulb', 'icon-sm') + '<span>Xem gợi ý (H)</span></button>' : '') +
     '</div>' +
     (hasHint ? '<p class="q-hint" data-hint-body="' + esc(qidStr) + '" hidden><span class="q-hint-label">Gợi ý:</span> ' + esc(q.hint) + '</p>' : '');
   }
@@ -1586,7 +1978,6 @@
 
     var globalIdx = 0;
 
-    // 1. MC
     var mcBox = $('eng-mc');
     if (mcBox) {
       mcBox.innerHTML = EX.mc.map(function (q, i) {
@@ -1607,7 +1998,6 @@
       }).join('');
     }
 
-    // 2. Fill
     var fillBox = $('eng-fill');
     if (fillBox) {
       fillBox.innerHTML = EX.fill.map(function (q, i) {
@@ -1624,7 +2014,6 @@
       }).join('');
     }
 
-    // 3. Build
     var buildBox = $('eng-build');
     if (buildBox) {
       buildBox.innerHTML = EX.build.map(function (q, i) {
@@ -1645,7 +2034,6 @@
       EX.build.forEach(function (q, i) { renderBuildQuestion(i); });
     }
 
-    // 4. Transformation & 5. Review
     [
       { key: 'trans', boxId: 'eng-transform', cls: 'trans-input' },
       { key: 'review', boxId: 'eng-review', cls: 'review-input' }
@@ -1823,7 +2211,6 @@
     firstAttempt = Object.assign({}, dr.firstAttempt || {});
     flagsSet = new Set(Array.isArray(dr.flags) ? dr.flags : []);
 
-    // If any saved answer belongs to questions beyond compact 20, expand automatically
     var savedKeys = Object.keys(dr.answers || {});
     if (compactScope && savedKeys.length) {
       var inCompact = new Set();
@@ -1907,7 +2294,7 @@
     var qidStr = questionKey(type, i, q);
     var fa = firstAttempt[qidStr];
     var faNote = (!isRestored && fa && !fa.ok && res.ok)
-      ? ' <span class="fb-note">(Đúng ở lần thử lại — điểm hệ thống giữ kết quả lần thử đầu.)</span>'
+      ? ' <span class="fb-note">(Đúng ở lần thử lại. Điểm hệ thống giữ kết quả lần thử đầu.)</span>'
       : '';
 
     if (res.ok) {
@@ -1988,9 +2375,7 @@
           firstCorrect++;
           breakdown[t.key][0]++;
         }
-        if (!res.ok) {
-          lastWrong.push({ type: t.key, i: i });
-        }
+        if (!res.ok) lastWrong.push({ type: t.key, i: i });
         showFeedback(t.key, i, res, false);
         lockQuestion(t.key, i, true);
       });
@@ -2004,9 +2389,8 @@
     DB.logStudyMinutes(1, { sessionComplete: true });
     seedDayVocabOnce();
     DB.clearDraft(D.day);
-    setText('draft-status', 'Đã nộp bài & xoá bản nháp.');
+    setText('draft-status', 'Đã nộp bài và xoá bản nháp.');
 
-    // Stage Skip Challenge evaluation (>= 80%)
     var skipMsgHtml = '';
     if (SKIP_STAGE > 0) {
       var skipPassed = (firstCorrect / total) >= SKIP_PASS_RATIO;
@@ -2014,11 +2398,11 @@
         var stageVocab = Object.keys(VOCAB_BY_VID).map(function (k) { return VOCAB_BY_VID[k]; })
           .filter(function (v) { return v && Number(v.stage) === SKIP_STAGE; });
         var skipRes = DB.markStageSkipped(SKIP_STAGE, firstCorrect, total, stageVocab);
-        skipMsgHtml = ' <span class="pill-tag pill-done">Vượt Chặng ' + SKIP_STAGE + ' thành công (' + pct + '% ≥ 80%)!</span> ' +
-          (skipRes && skipRes.seededVocab ? ('Đã rải ' + skipRes.seededVocab + ' từ vựng chặng vào SRS ưu tiên thấp. ') : '') +
-          '<a class="mistake-day-link" href="' + esc(homeHref('/roadmap')) + '">Về lộ trình sang chặng tiếp theo →</a>';
+        skipMsgHtml = ' <span class="meta-success">Vượt giai đoạn ' + SKIP_STAGE + ' thành công (' + pct + '%).</span> ' +
+          (skipRes && skipRes.seededVocab ? ('Đã rải ' + skipRes.seededVocab + ' từ vựng vào SRS ưu tiên thấp. ') : '') +
+          '<a class="text-link" href="' + esc(homeHref('/roadmap')) + '">Về lộ trình sang giai đoạn tiếp theo →</a>';
       } else {
-        skipMsgHtml = ' Cần đạt tối thiểu 80% để vượt Chặng ' + SKIP_STAGE + ' (bạn đạt ' + pct + '%).';
+        skipMsgHtml = ' Cần đạt tối thiểu 80% để vượt giai đoạn ' + SKIP_STAGE + ' (bạn đạt ' + pct + '%).';
       }
     }
 
@@ -2028,7 +2412,7 @@
       out.classList.toggle('is-fail', !passed);
       out.innerHTML = '<strong>' + firstCorrect + '/' + total + ' (' + pct + '% tính theo lần thử đầu)</strong>. ' +
         (passed
-          ? 'Đạt yêu cầu! Day ' + pad2(D.day) + ' đã hoàn thành.'
+          ? 'Đạt yêu cầu. Ngày ' + pad2(D.day) + ' đã hoàn thành.'
           : 'Cần đạt tối thiểu ' + Math.ceil(total * PASS_RATIO) + '/' + total + ' để hoàn thành bài.') +
         skipMsgHtml;
     }
@@ -2079,7 +2463,7 @@
     if (first && first.scrollIntoView) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  /* ---------- Practice Mode, Scope & Optional Countdown Timer ---------- */
+  /* ---------- Practice Mode, Scope & Countdown Timer ---------- */
   function stopExamTimer() {
     timerRunning = false;
     clearInterval(timerInterval);
@@ -2091,10 +2475,7 @@
   function toggleExamTimer() {
     var disp = $('exam-timer-display');
     var btn = $('exam-timer-toggle');
-    if (timerRunning) {
-      stopExamTimer();
-      return;
-    }
+    if (timerRunning) { stopExamTimer(); return; }
     timerRunning = true;
     if (btn) btn.textContent = 'Tạm dừng';
     timerInterval = setInterval(function () {
@@ -2138,7 +2519,7 @@
     if (SKIP_STAGE > 0) {
       var skipBanner = $('skip-challenge-banner');
       if (skipBanner) skipBanner.hidden = false;
-      setText('skip-challenge-title', 'Kiểm tra vượt Chặng ' + SKIP_STAGE + ' · Đạt ≥ 80% để đánh dấu Đã vượt');
+      setText('skip-challenge-title', 'Kiểm tra vượt giai đoạn ' + SKIP_STAGE + ' · Đạt từ 80% để đánh dấu đã vượt');
     }
 
     var scopeBtn = $('practice-scope-btn');
@@ -2147,7 +2528,7 @@
       var syncScopeLabel = function () {
         scopeBtn.textContent = compactScope
           ? ('Mở rộng toàn bộ ' + totalAll + ' câu')
-          : 'Thu gọn ~20 câu trọng tâm';
+          : 'Thu gọn 20 câu trọng tâm';
       };
       syncScopeLabel();
       scopeBtn.addEventListener('click', function () {
@@ -2232,9 +2613,7 @@
         var jump = closest(ev.target, '[data-jump-q]');
         if (jump) {
           var targetEl = $(jump.getAttribute('data-jump-q'));
-          if (targetEl && targetEl.scrollIntoView) {
-            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
+          if (targetEl && targetEl.scrollIntoView) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           return;
         }
 
@@ -2289,7 +2668,6 @@
       });
     }
 
-    // Keyboard shortcuts (1/2/3/4, H, Enter) STRICTLY guarded when focus is NOT in text input/textarea/select!
     document.addEventListener('keydown', function (ev) {
       if (activeTab !== 'practice' || ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return;
       var t = ev.target;
@@ -2316,19 +2694,13 @@
 
       if (ev.key === 'h' || ev.key === 'H') {
         var hb = qItem.querySelector('[data-toggle-hint]');
-        if (hb) {
-          ev.preventDefault();
-          hb.click();
-        }
+        if (hb) { ev.preventDefault(); hb.click(); }
         return;
       }
 
       if (ev.key === 'Enter' && practiceMode === 'guided' && tag !== 'button' && tag !== 'a') {
         var cb = qItem.querySelector('[data-check-one]');
-        if (cb) {
-          ev.preventDefault();
-          cb.click();
-        }
+        if (cb) { ev.preventDefault(); cb.click(); }
       }
     });
 
@@ -2360,9 +2732,9 @@
     }
 
     nav.innerHTML =
-      (prevD ? linkHtml('nav-prev', lessonHref(prevD.day), '← Day ' + pad2(prevD.day), prevD.title) : linkHtml('nav-prev', homeHref('/today'), '← Hôm nay', 'Về bàn học')) +
-      linkHtml('nav-home', homeHref('/roadmap'), 'Lộ trình', '180 ngày A1 → B2') +
-      (nextD ? linkHtml('nav-next', lessonHref(nextD.day), 'Day ' + pad2(nextD.day) + ' →', nextD.title) : linkHtml('nav-next', homeHref('/profile'), 'Hoàn thành →', 'Xem thống kê'));
+      (prevD ? linkHtml('nav-prev', lessonHref(prevD.day), '← Ngày ' + pad2(prevD.day), prevD.title) : linkHtml('nav-prev', homeHref('/today'), '← Hôm nay', 'Về bàn học')) +
+      linkHtml('nav-home', homeHref('/roadmap'), 'Lộ trình', '180 ngày A1 đến B2') +
+      (nextD ? linkHtml('nav-next', lessonHref(nextD.day), 'Ngày ' + pad2(nextD.day) + ' →', nextD.title) : linkHtml('nav-next', homeHref('/profile'), 'Hoàn thành →', 'Xem thống kê'));
   }
 
   /* ---------- Mobile Keyboard Viewport Guard ---------- */
@@ -2386,10 +2758,12 @@
 
   /* ---------- Bootstrap ---------- */
   function init() {
+    initScrolledHeader();
     initTheme();
     initServiceWorker();
     initDbStatusBanner();
     initHeaderTools();
+    initMediaDialogEvents();
     initMobileKeyboardGuard();
 
     var params = parseParams();
@@ -2403,14 +2777,14 @@
       applyTheme(DB.getTheme());
       applyFontSize(DB.getSetting('fontSize'));
 
-      // Load requested day AND core vocab index (for SRS enrichment & stage skip vocab)
       return Promise.all([
         DATA.getDay(params.day),
-        DATA.getVocabIndex().catch(function () { return []; })
+        DATA.getVocabIndex().catch(function () { return []; }),
+        loadCustomMediaMap()
       ]);
-    }).then(function (pair) {
-      D = pair[0];
-      var vocabIdx = pair[1] || [];
+    }).then(function (triple) {
+      D = triple[0];
+      var vocabIdx = triple[1] || [];
       vocabIdx.forEach(function (v) {
         if (!v) return;
         if (v.vid) VOCAB_BY_VID[v.vid] = v;
@@ -2438,7 +2812,6 @@
       renderBottomNav();
       startStudyTimer();
 
-      // Background media prefetch for current day + next 3 days
       DATA.prefetchDayMedia(D.day);
 
       DB.subscribe(function () {
@@ -2454,7 +2827,7 @@
         statusBox.hidden = false;
         statusBox.classList.add('notice-error');
         statusBox.innerHTML = 'Không thể tải bài học: ' + esc((err && err.message) || 'Lỗi mạng hoặc chưa lưu offline.') +
-          ' <a class="mistake-day-link" href="' + esc(homeHref('/roadmap')) + '">Về Lộ trình →</a>';
+          ' <a class="text-link" href="' + esc(homeHref('/roadmap')) + '">Về lộ trình →</a>';
       }
     });
 
