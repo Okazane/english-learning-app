@@ -4,6 +4,9 @@ dist/
 .vercel/
 .env
 .env*
+.dev.vars
+.dev.vars*
+worker-configuration.d.ts
 .DS_Store
 scripts/extracted-s1-s15.json
 scratch/

@@ -9,8 +9,12 @@
     "dev": "wrangler dev",
     "deploy": "npm run build && wrangler deploy",
     "deploy:dry-run": "npm run build && wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply english-learning-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply english-learning-db --remote",
+    "types": "wrangler types",
     "validate": "node scripts/validate-curriculum.js",
     "test:security": "node scripts/test-offline-and-security.js",
+    "test:worker": "node scripts/test-worker-d1.js",
     "test": "node scripts/validate-curriculum.js && node scripts/test-offline-and-security.js"
   },
   "devDependencies": {

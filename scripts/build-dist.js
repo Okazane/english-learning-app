@@ -53,6 +53,23 @@ function isSplitDataReady() {
   return fs.existsSync(path.join(ROOT, 'assets', 'data-loader.js'));
 }
 
+function extractReferencedFonts(fontsCssPath) {
+  if (!fs.existsSync(fontsCssPath)) return [];
+  const css = fs.readFileSync(fontsCssPath, 'utf8');
+  const out = new Set();
+  const re = /url\(\s*['"]?([^'")]+)['"]?\s*\)/g;
+  let m;
+  while ((m = re.exec(css)) !== null) {
+    const raw = m[1].trim().split('?')[0].split('#')[0];
+    if (!raw || raw.startsWith('data:')) continue;
+    const normalized = raw.replace(/^\.?\//, '');
+    if (normalized.startsWith('fonts/')) {
+      out.add(normalized.slice('fonts/'.length));
+    }
+  }
+  return Array.from(out).sort();
+}
+
 function buildHashedDataChunks(curriculum, distDir) {
   const dataOutDir = path.join(distDir, 'data');
   const daysOutDir = path.join(dataOutDir, 'days');
@@ -340,25 +357,45 @@ function generateCloudflareHeaders(hasHashedAssets, allowMic) {
       '  ! Cache-Control',
       '  Cache-Control: public, max-age=31536000, immutable',
       '',
+      '/assets/vocab-img/*',
+      '  ! Cache-Control',
+      '  Cache-Control: public, max-age=31536000, immutable',
+      '',
+      '/assets/fonts/*',
+      '  ! Cache-Control',
+      '  Cache-Control: public, max-age=31536000, immutable',
+      '',
+      '/assets/icons/*',
+      '  ! Cache-Control',
+      '  Cache-Control: public, max-age=86400',
+      '',
+      '/assets/vendor/*',
+      '  ! Cache-Control',
+      '  Cache-Control: public, max-age=86400',
+      '',
       '/data/*',
       '  ! Cache-Control',
       '  Cache-Control: public, max-age=31536000, immutable',
       ''
     );
   } else {
-    // Unhashed P0 mode: immutable only for fonts & vendored dexie; no-cache (ETag revalidate) for JS/CSS/data
+    // Unhashed P0 mode: immutable only for fonts & vocab-img; 1-day cache for unhashed icons/vendor
     lines.push(
       '/assets/fonts/*',
       '  ! Cache-Control',
       '  Cache-Control: public, max-age=31536000, immutable',
       '',
-      '/assets/vendor/*',
+      '/assets/vocab-img/*',
       '  ! Cache-Control',
       '  Cache-Control: public, max-age=31536000, immutable',
       '',
+      '/assets/vendor/*',
+      '  ! Cache-Control',
+      '  Cache-Control: public, max-age=86400',
+      '',
       '/assets/icons/*',
       '  ! Cache-Control',
-      '  Cache-Control: public, max-age=86400, stale-while-revalidate=604800',
+      '  Cache-Control: public, max-age=86400',
       ''
     );
   }
@@ -400,6 +437,26 @@ function cleanRedirectedResponse(res) {
   });
 }
 
+function isCacheableResponse(res) {
+  if (!res || !res.ok) return false;
+  if (res.type !== 'basic') return false;
+  var cc = '';
+  if (res.headers && typeof res.headers.get === 'function') {
+    cc = res.headers.get('cache-control') || res.headers.get('Cache-Control') || '';
+  } else if (res.headers && typeof res.headers === 'object') {
+    cc = res.headers['cache-control'] || res.headers['Cache-Control'] || '';
+  }
+  if (/(?:^|[,\\s])(no-store|private)(?:$|[,\\s=])/i.test(cc)) return false;
+  return true;
+}
+
+function cachePutSafe(cache, key, res) {
+  if (!isCacheableResponse(res)) return Promise.resolve();
+  return cleanRedirectedResponse(res).then(function (cleanRes) {
+    return cache.put(key, cleanRes);
+  });
+}
+
 function isHtmlNavigation(req, url) {
   if (req.mode === 'navigate') return true;
   if (url.pathname.slice(-1) === '/' || /\\.html$/i.test(url.pathname)) return true;
@@ -435,9 +492,10 @@ function fetchInBatches(urls, scopeUrl, cache, batchSize) {
         if (!res || !res.ok) {
           throw new Error('Precache failed (' + (res ? res.status : 'network') + '): ' + relUrl);
         }
-        return cleanRedirectedResponse(res).then(function (cleanRes) {
-          return cache.put(new Request(canonicalUrl, { method: 'GET' }), cleanRes);
-        });
+        if (!isCacheableResponse(res)) {
+          throw new Error('Precache refused (non-basic or no-store/private): ' + relUrl);
+        }
+        return cachePutSafe(cache, new Request(canonicalUrl, { method: 'GET' }), res);
       });
     })).then(nextBatch);
   }
@@ -470,6 +528,15 @@ self.addEventListener('message', function (event) {
     self.skipWaiting();
     return;
   }
+  if (data.type === 'GET_VERSION') {
+    var versionPayload = { type: 'SW_VERSION', buildId: BUILD_ID, hasApiBypass: true };
+    if (event.ports && event.ports[0] && typeof event.ports[0].postMessage === 'function') {
+      event.ports[0].postMessage(versionPayload);
+    } else if (event.source && typeof event.source.postMessage === 'function') {
+      event.source.postMessage(versionPayload);
+    }
+    return;
+  }
   if (data.type === 'PREFETCH_MEDIA' && Array.isArray(data.urls) && data.urls.length) {
     var scopeUrl = new URL('./', self.location.href);
     var safeUrls = data.urls.filter(function (u) {
@@ -483,8 +550,8 @@ self.addEventListener('message', function (event) {
           return cache.match(key).then(function (hit) {
             if (hit) return;
             return fetch(full).then(function (res) {
-              if (res && res.ok && res.type === 'basic') {
-                return cache.put(key, res);
+              if (isCacheableResponse(res)) {
+                return cachePutSafe(cache, key, res);
               }
             }).catch(function () {});
           });
@@ -523,9 +590,12 @@ function fetchWithTimeout(req, ms) {
 
 self.addEventListener('fetch', function (event) {
   var req = event.request;
-  if (!req || req.method !== 'GET') return;
+  if (!req) return;
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.indexOf('/api/') === 0) return;
+  if (url.pathname === '/api') return;
+  if (req.method !== 'GET') return;
   if (/\\/sw\\.js$/i.test(url.pathname)) return;
 
   var scopeUrl = new URL('./', self.location.href);
@@ -539,8 +609,8 @@ self.addEventListener('fetch', function (event) {
           return cache.match(mediaKey).then(function (hit) {
             if (hit) return hit;
             return fetch(req).then(function (res) {
-              if (res && res.ok && res.type === 'basic') {
-                cache.put(mediaKey, res.clone()).catch(function () {});
+              if (isCacheableResponse(res)) {
+                cachePutSafe(cache, mediaKey, res.clone()).catch(function () {});
               }
               return res;
             });
@@ -559,12 +629,10 @@ self.addEventListener('fetch', function (event) {
     event.respondWith(
       fetchWithTimeout(req, 3000)
         .then(function (res) {
-          if (res && res.ok && res.type === 'basic') {
+          if (isCacheableResponse(res)) {
             var copy = res.clone();
-            cleanRedirectedResponse(copy)
-              .then(function (cleanCopy) {
-                return caches.open(CORE_CACHE).then(function (c) { return c.put(key, cleanCopy); });
-              })
+            caches.open(CORE_CACHE)
+              .then(function (c) { return cachePutSafe(c, key, copy); })
               .catch(function () {});
           }
           if (res && res.redirected && req.mode === 'navigate') {
@@ -601,8 +669,8 @@ self.addEventListener('fetch', function (event) {
           }
           var networkFetch = fetch(req)
             .then(function (res) {
-              if (res && res.ok && res.type === 'basic') {
-                cache.put(key, res.clone()).catch(function () {});
+              if (isCacheableResponse(res)) {
+                cachePutSafe(cache, key, res.clone()).catch(function () {});
               }
               return res;
             })
@@ -632,8 +700,19 @@ function build() {
   const splitMode = isSplitDataReady();
   const hashMap = {}; // relSrcPath -> relHashedDistPath
 
-  // 1. Copy static asset subdirectories (fonts, icons, vendor)
-  for (const sub of ['fonts', 'icons', 'vendor']) {
+  // 1a. Copy ONLY .woff2 font files actively referenced by assets/fonts.css (keeps unused sources untouched in repo)
+  const referencedFonts = extractReferencedFonts(path.join(ROOT, 'assets', 'fonts.css'));
+  const srcFontsDir = path.join(ROOT, 'assets', 'fonts');
+  for (const relFont of referencedFonts) {
+    const fullSrc = path.join(srcFontsDir, relFont);
+    if (!fs.existsSync(fullSrc)) {
+      throw new Error(`Font referenced in assets/fonts.css missing on disk: assets/fonts/${relFont}`);
+    }
+    copyFileClean(fullSrc, path.join(DIST, 'assets', 'fonts', relFont));
+  }
+
+  // 1b. Copy static asset subdirectories (icons, vendor)
+  for (const sub of ['icons', 'vendor']) {
     const srcSub = path.join(ROOT, 'assets', sub);
     if (!fs.existsSync(srcSub)) continue;
     for (const rel of walkFiles(srcSub, srcSub)) {
@@ -643,11 +722,16 @@ function build() {
     }
   }
 
-  // 2. Copy/hash top-level assets/*.js and assets/*.css
+  // 2. Copy/hash top-level assets/*.js and assets/*.css (includes assets/cloud-sync.js whenever present)
   const assetDir = path.join(ROOT, 'assets');
   const topAssetFiles = fs.readdirSync(assetDir, { withFileTypes: true })
     .filter(e => e.isFile() && /\.(js|css)$/i.test(e.name))
-    .map(e => e.name);
+    .map(e => e.name)
+    .sort();
+  const hasCloudSync = fs.existsSync(path.join(assetDir, 'cloud-sync.js'));
+  if (hasCloudSync && !topAssetFiles.includes('cloud-sync.js')) {
+    topAssetFiles.push('cloud-sync.js');
+  }
 
   for (const name of topAssetFiles) {
     const srcPath = path.join(assetDir, name);
@@ -680,9 +764,11 @@ function build() {
 
   for (const hf of htmlFiles) {
     let html = fs.readFileSync(path.join(ROOT, hf), 'utf8');
-    // Rewrite asset paths to hashed filenames in split mode
+    // Rewrite asset paths to hashed filenames in split mode (preserving leading "/" for root-absolute paths like 404.html)
     if (splitMode) {
       for (const [origRel, hashedRel] of Object.entries(hashMap)) {
+        html = html.split(`"/${origRel}"`).join(`"/${hashedRel}"`);
+        html = html.split(`'/${origRel}'`).join(`'/${hashedRel}'`);
         html = html.split(`"${origRel}"`).join(`"${hashedRel}"`);
         html = html.split(`'${origRel}'`).join(`'${hashedRel}'`);
       }
@@ -740,7 +826,7 @@ function build() {
   }
 
   const totalDistFiles = walkFiles(DIST, DIST).length;
-  console.log(`Built dist/ successfully (mode=${splitMode ? 'split-hashed' : 'p0-lift-and-shift'}, BUILD_ID=${buildId})`);
+  console.log(`Built dist/ successfully (mode=${splitMode ? 'split-hashed' : 'p0-lift-and-shift'}, BUILD_ID=${buildId}, fonts=${referencedFonts.length}, cloudSync=${hasCloudSync})`);
   console.log(`Core precache assets: ${coreAssets.length} | Total files in dist/: ${totalDistFiles}${dataInfo ? ` | Vocab images: ${dataInfo.mediaCount}, diagrams: ${dataInfo.diagramCount}` : ''}`);
 }
 

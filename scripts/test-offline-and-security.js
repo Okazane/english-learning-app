@@ -513,8 +513,12 @@ while ((fm = fontUrlRe.exec(fontsCss)) !== null) {
   }
 }
 const loraFonts = [...referencedFonts].filter(f => f.startsWith('lora-'));
-assert(referencedFonts.size === 51, `Expected 51 self-hosted .woff2 subset files in fonts.css, got ${referencedFonts.size}`);
+const interFonts = [...referencedFonts].filter(f => f.startsWith('inter-'));
+const srcDiskFonts = fs.readdirSync(path.join(ROOT, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
+assert(referencedFonts.size === 27, `Expected 27 active self-hosted .woff2 subset files in fonts.css (15 Inter + 12 Lora), got ${referencedFonts.size}`);
+assert(interFonts.length === 15, `Expected 15 self-hosted Inter .woff2 subsets in fonts.css, got ${interFonts.length}`);
 assert(loraFonts.length === 12, `Expected 12 self-hosted Lora serif .woff2 subsets in fonts.css, got ${loraFonts.length}`);
+assert(srcDiskFonts.length === 51, `Source assets/fonts/ preserves all 51 tracked .woff2 files (0 deletions, got ${srcDiskFonts.length})`);
 
 // Zero-AI-Slop CSS & UI copy checks (no gradients, no backdrop-filter, no decorative emoji clutter)
 const styleCss = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
@@ -715,7 +719,8 @@ const swSandbox = {
 vm.runInNewContext(distSwCode, swSandbox);
 const distCoreAssets = swSandbox.CORE_ASSETS || [];
 assert(swSandbox.HASHED_MODE === true, 'dist/sw.js runs in HASHED_MODE=true');
-assert(distCoreAssets.length >= 230, `dist/sw.js precaches ${distCoreAssets.length} atomic core assets`);
+assert(distCoreAssets.length >= 220, `dist/sw.js precaches ${distCoreAssets.length} atomic core assets`);
+assert(distCoreAssets.some(a => /^assets\/cloud-sync\.[a-f0-9]{8}\.js$/.test(a)), 'dist/sw.js CORE_ASSETS includes hashed assets/cloud-sync.<hash>.js');
 let missingSwAssets = 0;
 for (const asset of distCoreAssets) {
   if (!fs.existsSync(path.join(DIST, asset))) {
@@ -731,7 +736,8 @@ const swDayChunks = distCoreAssets.filter(a => /^data\/days\/\d{3}\.[a-f0-9]{8}\
 assert(swDayChunks.length === 180, `dist/sw.js CORE_ASSETS includes all 180 hashed day JSON chunks (got ${swDayChunks.length})`);
 const diskFonts = fs.readdirSync(path.join(DIST, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
 const distLoraFonts = diskFonts.filter(f => f.startsWith('lora-'));
-assert(diskFonts.length === 51 && distLoraFonts.length === 12, `dist/assets/fonts/ contains all 51 .woff2 files including 12 Lora serif subsets (got ${diskFonts.length}, lora=${distLoraFonts.length})`);
+const distInterFonts = diskFonts.filter(f => f.startsWith('inter-'));
+assert(diskFonts.length === 27 && distInterFonts.length === 15 && distLoraFonts.length === 12, `dist/assets/fonts/ contains exact 27 active .woff2 files (15 Inter + 12 Lora, got ${diskFonts.length}, inter=${distInterFonts.length}, lora=${distLoraFonts.length})`);
 assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts (incl. Lora)`);
 
 /* --------------------------------------------------------------------------
@@ -1466,6 +1472,106 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
       'dist/lesson.html?day=83 preserves <s> strikethrough grammar formatting via sanitizeCurriculumHtml'
     );
   }
+
+  /* --------------------------------------------------------------------------
+   * 8. v5 Upgrade Assertions: SW /api Bypass, 404 Paths, Slash MC, Streak 2-Freeze,
+   *    SRS Hard/Again/Preview, Sync Merge, SVG hideWord 0/206 Leaks, CloudSync
+   * -------------------------------------------------------------------------- */
+  section('8. v5 Upgrade Assertions: SW /api Bypass, 404, Slash MC, SRS/Streak, Sync & hideWord');
+
+  // 8a. dist/sw.js & root sw.js bypass /api/* BEFORE any respondWith & refuse no-store/private caching
+  for (const swPath of [path.join(ROOT, 'sw.js'), path.join(DIST, 'sw.js')]) {
+    const swSrc = fs.readFileSync(swPath, 'utf8');
+    const apiBypassIdx = swSrc.search(/pathname\s*===\s*['"]\/api['"]|pathname\.startsWith\(\s*['"]\/api\//);
+    const firstRespondIdx = swSrc.indexOf('event.respondWith(');
+    assert(apiBypassIdx > -1 && firstRespondIdx > -1 && apiBypassIdx < firstRespondIdx, `${path.relative(ROOT, swPath)} bypasses /api/* before any event.respondWith()`);
+    assert(swSrc.includes('no-store') && swSrc.includes('private') && swSrc.includes('GET_VERSION'), `${path.relative(ROOT, swPath)} refuses caching no-store/private responses & supports GET_VERSION`);
+  }
+
+  // 8b. dist/404.html uses root-absolute paths so nested 404s (/foo/bar) never break
+  const dist404Html = fs.readFileSync(path.join(DIST, '404.html'), 'utf8');
+  assert(!/(?:href|src)="(?:assets\/|manifest\.json|index\.html|lesson\.html)/.test(dist404Html), 'dist/404.html has zero relative asset/page links');
+  assert(/href="\/assets\/style\.[a-f0-9]{8}\.css"/.test(dist404Html) && dist404Html.includes('href="/"') && dist404Html.includes('href="/lesson?day=1"'), 'dist/404.html uses root-absolute hashed CSS and navigation links');
+
+  // 8c. All 20+ multi-blank slash MC questions in curriculum.js resolve to their exact option
+  let slashMcTotal = 0;
+  let slashMcMatched = 0;
+  for (const d of curriculum.days) {
+    for (const q of ((d.exercises && d.exercises.multipleChoice) || [])) {
+      if (typeof q.answer === 'string' && q.answer.includes('/')) {
+        slashMcTotal++;
+        const resolved = EngDB.resolveMcExpectedOption(q);
+        if (Array.isArray(q.options) && q.options.includes(resolved)) {
+          slashMcMatched++;
+        }
+      }
+    }
+  }
+  assert(slashMcTotal >= 20 && slashMcMatched === slashMcTotal, `DB.resolveMcExpectedOption matches 100% of slash MC items (${slashMcMatched}/${slashMcTotal})`);
+
+  // 8d. SRS previewNextIntervals, Hard floor (>1 day), Again persisted due today
+  const prevBox2 = EngDB.previewNextIntervals({ box: 2, intervalDays: 3, ease: 2.3 });
+  assert(
+    prevBox2 && prevBox2[1] && prevBox2[2] && prevBox2[3] && prevBox2[4] &&
+    prevBox2[1].days === 0 && prevBox2[1].label === 'Hôm nay' &&
+    prevBox2[2].days >= 4 && prevBox2[3].days >= prevBox2[2].days && prevBox2[4].days >= prevBox2[3].days,
+    `DB.previewNextIntervals returns monotonic intervals with Hard floor >=4d (got ${JSON.stringify(prevBox2)})`
+  );
+  const prevBox1 = EngDB.previewNextIntervals({ box: 1, intervalDays: 1, ease: 2.1 });
+  assert(prevBox1 && prevBox1[2] && prevBox1[2].days >= 2, `DB.previewNextIntervals Hard on 1d card is >= 2d (got ${prevBox1 && prevBox1[2] && prevBox1[2].days})`);
+
+  // 8e. computeStreakFromLogs: 2 freezes preserve gap === 3; 1 freeze resets gap === 3
+  const logs2Freezes = {
+    '2026-01-01': { minutes: 10 }, '2026-01-02': { minutes: 10 }, '2026-01-03': { minutes: 10 },
+    '2026-01-04': { minutes: 10 }, '2026-01-05': { minutes: 10 }, '2026-01-06': { minutes: 10 },
+    '2026-01-07': { minutes: 10 }, '2026-01-08': { minutes: 10 }, '2026-01-09': { minutes: 10 },
+    '2026-01-10': { minutes: 10 }, '2026-01-11': { minutes: 10 }, '2026-01-12': { minutes: 10 },
+    '2026-01-13': { minutes: 10 }, '2026-01-14': { minutes: 10 },
+    // 2 missed days (Jan 15 & Jan 16 => gap === 3 to Jan 17), covered by 2 earned freezes!
+    '2026-01-17': { minutes: 10 }
+  };
+  const streak2 = EngDB.computeStreakFromLogs(logs2Freezes, '2026-01-17');
+  assert(streak2.current === 15 && streak2.freezes === 0, `computeStreakFromLogs preserves 14->15 streak across gap===3 using 2 freezes (got current=${streak2.current}, freezes=${streak2.freezes})`);
+  const logs1Freeze = {
+    '2026-01-01': { minutes: 10 }, '2026-01-02': { minutes: 10 }, '2026-01-03': { minutes: 10 },
+    '2026-01-04': { minutes: 10 }, '2026-01-05': { minutes: 10 }, '2026-01-06': { minutes: 10 },
+    '2026-01-07': { minutes: 10 },
+    // Only 1 freeze earned, gap === 3 (missed Jan 8 & 9) -> must reset to 1!
+    '2026-01-10': { minutes: 10 }
+  };
+  const streak1 = EngDB.computeStreakFromLogs(logs1Freeze, '2026-01-10');
+  assert(streak1.current === 1, `computeStreakFromLogs resets streak across gap===3 when only 1 freeze earned (got current=${streak1.current})`);
+
+  // 8f. SVG hideWord: true leaks 0 / 206 target words across all manifest diagrams
+  const EngVocabVisualMod = require(path.join(ROOT, 'assets/vocab-concepts.js'));
+  let diagramHideChecked = 0;
+  let diagramHideLeaks = [];
+  for (const [vid, info] of Object.entries(manifestItems)) {
+    if (info.kind !== 'diagram') continue;
+    const vRec = searchVocabByVid.get(vid);
+    if (!vRec) continue;
+    diagramHideChecked++;
+    const svg = EngVocabVisualMod.renderConceptSvg(vRec, info, { hideWord: true });
+    const textContent = svg.replace(/<[^>]+>/g, ' ').toLowerCase();
+    const rawWord = String(vRec.en || '').toLowerCase().replace(/\([^)]*\)/g, '').trim();
+    const tokens = rawWord.split(/[^a-z]+/).filter(t => t.length >= 3);
+    const leaked = tokens.some(tok => new RegExp('\\b' + tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(textContent));
+    if (leaked) diagramHideLeaks.push(vRec.en);
+  }
+  assert(diagramHideChecked === 206 && diagramHideLeaks.length === 0, `renderConceptSvg({ hideWord: true }) leaks 0/206 target words (checked=${diagramHideChecked}, leaks=${diagramHideLeaks.join(', ') || 'none'})`);
+
+  // 8g. EngCloudSync PBKDF2 + gzip roundtrip & 401 invalid_recovery_code error mapping
+  const EngCloudSyncMod = require(path.join(ROOT, 'assets/cloud-sync.js'));
+  const derivedKey = await EngCloudSyncMod.deriveClientKey('User@Example.COM', 'StrongPass99!');
+  assert(typeof derivedKey === 'string' && derivedKey.length === 43 && /^[A-Za-z0-9_-]{43}$/.test(derivedKey), `EngCloudSync.deriveClientKey returns 32B base64url (len=${derivedKey.length})`);
+  const packedSync = await EngCloudSyncMod.compressJsonToBase64({ schema: 3, hello: 'tiếng Việt', count: 42 });
+  const unpackedSync = await EngCloudSyncMod.decompressBase64ToJson(packedSync.payloadBase64);
+  assert(unpackedSync && unpackedSync.schema === 3 && unpackedSync.hello === 'tiếng Việt' && unpackedSync.count === 42, 'EngCloudSync gzip base64 round-trip preserves UTF-8 JSON');
+
+  // Verify dist/index.html & dist/lesson.html reference hashed cloud-sync.js
+  assert(/assets\/cloud-sync\.[a-f0-9]{8}\.js/.test(distIndexHtml), 'dist/index.html loads content-hashed assets/cloud-sync.<hash>.js');
+  const distLessonHtml = fs.readFileSync(path.join(DIST, 'lesson.html'), 'utf8');
+  assert(/assets\/cloud-sync\.[a-f0-9]{8}\.js/.test(distLessonHtml), 'dist/lesson.html loads content-hashed assets/cloud-sync.<hash>.js');
 
   console.log('\n==================================================');
   console.log(`Test Summary: ${passed} passed, ${failed} failed`);

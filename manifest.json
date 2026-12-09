@@ -8,8 +8,8 @@
   "display": "standalone",
   "orientation": "portrait-primary",
   "lang": "vi",
-  "background_color": "#FAF9F6",
-  "theme_color": "#2563EB",
+  "background_color": "#FAFBFC",
+  "theme_color": "#1D4ED8",
   "categories": [
     "education"
   ],

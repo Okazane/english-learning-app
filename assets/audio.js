@@ -14,8 +14,9 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
 
-  var DEFAULT_RATE = 0.9;
+  var DEFAULT_RATE = 1.0;
   var DEFAULT_ACCENT = 'en-US';
+  var KEEPALIVE_INTERVAL_MS = 10000;
   var ACCENT_CATALOG = [
     { code: 'en-US', re: /^en[-_]US$/i, label: 'Anh - Mỹ (US)' },
     { code: 'en-GB', re: /^en[-_]GB$/i, label: 'Anh - Anh (UK)' }
@@ -25,6 +26,7 @@
   var voiceListeners = [];
   var speakTimer = null;
   var seqTimer = null;
+  var keepAliveTimer = null;
   var playToken = 0;
   var playing = false;
   var fallbackRate = DEFAULT_RATE;
@@ -204,6 +206,52 @@
     return false;
   }
 
+  function hasOfflineEnglishVoice(accentOverride) {
+    return hasLocalVoice(accentOverride);
+  }
+
+  function getVoiceDiagnostic() {
+    var supported = isSupported();
+    var offline = isOffline();
+    var vs = supported ? refreshVoices() : [];
+    var enCount = 0;
+    var localEnCount = 0;
+    for (var i = 0; i < vs.length; i++) {
+      var v = vs[i];
+      if (!v) continue;
+      var l = normalizeLang(v.lang);
+      if (/^en(?:-|$)/.test(l)) {
+        enCount++;
+        if (v.localService === true) localEnCount++;
+      }
+    }
+    var accent = getAccent();
+    var picked = supported ? pickVoice(accent) : null;
+    var warning = '';
+    if (!supported) {
+      warning = 'Trình duyệt hiện tại không hỗ trợ đọc phát âm (Web Speech API).';
+    } else if (offline && localEnCount === 0) {
+      warning = 'Đang ngoại tuyến và thiết bị chưa cài giọng tiếng Anh offline (localService). Hãy bật mạng hoặc cài gói giọng tiếng Anh của hệ điều hành.';
+    } else if (vs.length > 0 && enCount === 0) {
+      warning = 'Không tìm thấy giọng đọc tiếng Anh trên thiết bị này.';
+    }
+    return {
+      supported: supported,
+      offline: offline,
+      totalVoices: vs.length,
+      englishVoices: enCount,
+      offlineEnglishVoices: localEnCount,
+      hasOfflineEnglishVoice: localEnCount > 0,
+      currentAccent: accent,
+      currentRate: getRate(),
+      selectedVoice: picked
+        ? { name: String(picked.name || ''), lang: String(picked.lang || ''), localService: !!picked.localService }
+        : null,
+      availableAccents: getAvailableAccents(),
+      warning: warning
+    };
+  }
+
   // Only list US / UK accents that the current device actually has voices for
   function getAvailableAccents() {
     if (!isSupported()) return [];
@@ -232,6 +280,43 @@
     return out;
   }
 
+  function clearKeepAlive() {
+    if (keepAliveTimer !== null) {
+      clearInterval(keepAliveTimer);
+      keepAliveTimer = null;
+    }
+  }
+
+  function startKeepAlive(token) {
+    clearKeepAlive();
+    if (!isSupported()) return;
+    var ua = '';
+    try { ua = String((root && root.navigator && root.navigator.userAgent) || ''); } catch (e) {}
+    var isDesktopChromium = /Chrome|Chromium|Edg\//i.test(ua) && !/Android|iPhone|iPad|Mobile/i.test(ua);
+    keepAliveTimer = setInterval(function () {
+      if (token !== playToken || !playing || !isSupported()) {
+        clearKeepAlive();
+        return;
+      }
+      try {
+        var synth = root.speechSynthesis;
+        if (synth && synth.speaking) {
+          if (isDesktopChromium && typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+            synth.pause();
+            synth.resume();
+          } else if (synth.paused && typeof synth.resume === 'function') {
+            synth.resume();
+          }
+        } else {
+          clearKeepAlive();
+        }
+      } catch (e) {
+        clearKeepAlive();
+      }
+    }, KEEPALIVE_INTERVAL_MS);
+    if (keepAliveTimer && typeof keepAliveTimer.unref === 'function') keepAliveTimer.unref();
+  }
+
   function clearPendingTimers() {
     if (speakTimer !== null) {
       clearTimeout(speakTimer);
@@ -241,6 +326,7 @@
       clearTimeout(seqTimer);
       seqTimer = null;
     }
+    clearKeepAlive();
   }
 
   function stop() {
@@ -289,11 +375,15 @@
             try { u.voice = voice; } catch (e) {}
           }
           u.onstart = function () {
-            if (token === playToken && typeof opts.onStart === 'function') {
-              try { opts.onStart(); } catch (e) {}
+            if (token === playToken) {
+              startKeepAlive(token);
+              if (typeof opts.onStart === 'function') {
+                try { opts.onStart(); } catch (e) {}
+              }
             }
           };
           u.onend = function () {
+            clearKeepAlive();
             if (token === playToken) {
               if (typeof opts.onEnd === 'function') {
                 try { opts.onEnd(); } catch (e) {}
@@ -304,6 +394,7 @@
             }
           };
           u.onerror = function (ev) {
+            clearKeepAlive();
             var code = (ev && ev.error) || 'speech_error';
             var isCancel = code === 'canceled' || code === 'interrupted' || token !== playToken;
             if (!isCancel && typeof opts.onError === 'function') {
@@ -314,6 +405,7 @@
           if (root.speechSynthesis.paused && typeof root.speechSynthesis.resume === 'function') {
             root.speechSynthesis.resume();
           }
+          startKeepAlive(token);
           root.speechSynthesis.speak(u);
         } catch (err) {
           if (typeof opts.onError === 'function') {
@@ -445,10 +537,13 @@
   }
 
   return {
+    DEFAULT_RATE: DEFAULT_RATE,
     isSupported: isSupported,
     isPlaying: isPlaying,
     isOffline: isOffline,
     hasLocalVoice: hasLocalVoice,
+    hasOfflineEnglishVoice: hasOfflineEnglishVoice,
+    getVoiceDiagnostic: getVoiceDiagnostic,
     pickVoice: pickVoice,
     getAvailableAccents: getAvailableAccents,
     onVoicesChanged: onVoicesChanged,

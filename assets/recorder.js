@@ -21,6 +21,7 @@
     'audio/ogg'
   ];
   var DEFAULT_MAX_DURATION_MS = 60000; // 60s safety cap
+  var STOP_WATCHDOG_MS = 3000;         // Failsafe if browser fails to fire onstop
 
   var activeStream = null;
   var activeRecorder = null;
@@ -29,9 +30,13 @@
   var activeObjectUrl = null;
   var startedAt = 0;
   var maxTimer = null;
+  var stopWatchdog = null;
   var stopResolver = null;
+  var stopPromise = null;
   var autoStopCallback = null;
+  var autoStopTriggered = false;
   var cancelled = false;
+  var sessionToken = 0;
 
   function isSupported() {
     try {
@@ -48,7 +53,7 @@
   }
 
   function isRecording() {
-    return !!(activeRecorder && activeRecorder.state === 'recording');
+    return !!(activeRecorder && (activeRecorder.state === 'recording' || activeRecorder.state === 'paused'));
   }
 
   function getSupportedMimeType() {
@@ -100,14 +105,24 @@
     }
   }
 
+  function clearStopWatchdog() {
+    if (stopWatchdog !== null) {
+      clearTimeout(stopWatchdog);
+      stopWatchdog = null;
+    }
+  }
+
   function resetRecorderState() {
     clearMaxTimer();
+    clearStopWatchdog();
     stopMediaTracks(activeStream);
     activeStream = null;
     activeRecorder = null;
     activeChunks = [];
     startedAt = 0;
     autoStopCallback = null;
+    autoStopTriggered = false;
+    stopPromise = null;
   }
 
   function start(opts) {
@@ -124,7 +139,10 @@
       revokeUrl(activeObjectUrl);
     }
 
+    sessionToken++;
+    var myToken = sessionToken;
     cancelled = false;
+    autoStopTriggered = false;
     activeChunks = [];
     autoStopCallback = typeof opts.onAutoStop === 'function' ? opts.onAutoStop : null;
     var maxMs = (typeof opts.maxDurationMs === 'number' && opts.maxDurationMs >= 1000)
@@ -133,6 +151,13 @@
 
     return root.navigator.mediaDevices.getUserMedia({ audio: true })
       .then(function (stream) {
+        if (myToken !== sessionToken || cancelled) {
+          // Caller cancelled/navigated while mic permission dialog was open
+          stopMediaTracks(stream);
+          resetRecorderState();
+          throw makeError('cancelled', 'Đã huỷ ghi âm.');
+        }
+
         activeStream = stream;
         var mimeType = getSupportedMimeType();
         var recOpts = mimeType ? { mimeType: mimeType } : undefined;
@@ -158,6 +183,7 @@
           var chunks = activeChunks.slice();
           var mime = activeMimeType;
           var wasCancelled = cancelled;
+          var wasAuto = autoStopTriggered;
           var onAuto = autoStopCallback;
           var resolveStop = stopResolver;
           stopResolver = null;
@@ -173,42 +199,75 @@
             revokeUrl(activeObjectUrl);
           }
 
-          var blob = new root.Blob(chunks, { type: mime || 'audio/webm' });
-          var blobUrl = root.URL.createObjectURL(blob);
-          activeObjectUrl = blobUrl;
+          var result = null;
+          try {
+            var blob = new root.Blob(chunks, { type: mime || 'audio/webm' });
+            var blobUrl = root.URL.createObjectURL(blob);
+            activeObjectUrl = blobUrl;
 
-          var cleaned = false;
-          var result = {
-            blobUrl: blobUrl,
-            durationMs: durationMs,
-            mimeType: blob.type || mime,
-            size: blob.size || 0,
-            cleanup: function () {
-              if (cleaned) return;
-              cleaned = true;
-              revokeUrl(blobUrl);
-            }
-          };
+            var cleaned = false;
+            result = {
+              blob: blob,
+              blobUrl: blobUrl,
+              url: blobUrl,
+              durationMs: durationMs,
+              mimeType: blob.type || mime,
+              size: blob.size || 0,
+              autoStopped: wasAuto,
+              cleanup: function () {
+                if (cleaned) return;
+                cleaned = true;
+                revokeUrl(blobUrl);
+              }
+            };
+          } catch (e) {
+            result = null;
+          }
 
           if (resolveStop) {
             resolveStop(result);
-          } else if (onAuto) {
+          }
+          if (wasAuto && onAuto) {
+            try { onAuto(result); } catch (e) {}
+          } else if (!resolveStop && onAuto) {
             try { onAuto(result); } catch (e) {}
           }
         };
 
         recorder.onerror = function () {
+          var wasAuto = autoStopTriggered;
+          var onAuto = autoStopCallback;
           var resolveStop = stopResolver;
           stopResolver = null;
           resetRecorderState();
           if (resolveStop) resolveStop(null);
+          if (wasAuto && onAuto) {
+            try { onAuto(null); } catch (e) {}
+          }
         };
 
         recorder.start(250);
 
         maxTimer = setTimeout(function () {
-          if (activeRecorder && activeRecorder.state === 'recording') {
-            try { activeRecorder.stop(); } catch (e) {}
+          maxTimer = null;
+          if (myToken !== sessionToken) return;
+          if (activeRecorder && activeRecorder.state !== 'inactive') {
+            autoStopTriggered = true;
+            try {
+              if (typeof activeRecorder.requestData === 'function') {
+                try { activeRecorder.requestData(); } catch (e) {}
+              }
+              activeRecorder.stop();
+            } catch (e) {
+              var onAuto = autoStopCallback;
+              var resolveStop = stopResolver;
+              stopResolver = null;
+              resetRecorderState();
+              if (resolveStop) resolveStop(null);
+              if (onAuto) {
+                try { onAuto(null); } catch (err) {}
+              }
+            }
           }
         }, maxMs);
 
@@ -230,30 +289,61 @@
 
   function stop() {
     clearMaxTimer();
+    if (stopPromise) return stopPromise;
     if (!activeRecorder || activeRecorder.state === 'inactive') {
+      var dangling = stopResolver;
+      stopResolver = null;
       resetRecorderState();
+      if (dangling) dangling(null);
       return Promise.resolve(null);
     }
-    return new Promise(function (resolve) {
+    var recRef = activeRecorder;
+    stopPromise = new Promise(function (resolve) {
       stopResolver = resolve;
+      clearStopWatchdog();
+      stopWatchdog = setTimeout(function () {
+        stopWatchdog = null;
+        if (stopResolver) {
+          var r = stopResolver;
+          stopResolver = null;
+          resetRecorderState();
+          r(null);
+        }
+      }, STOP_WATCHDOG_MS);
+      if (stopWatchdog && typeof stopWatchdog.unref === 'function') stopWatchdog.unref();
+
       try {
-        activeRecorder.stop();
+        if (typeof recRef.requestData === 'function') {
+          try { recRef.requestData(); } catch (e) {}
+        }
+        recRef.stop();
       } catch (e) {
+        var r = stopResolver;
         stopResolver = null;
         resetRecorderState();
-        resolve(null);
+        if (r) r(null);
       }
     });
+    return stopPromise;
   }
 
   function cancel() {
+    sessionToken++;
     cancelled = true;
     clearMaxTimer();
+    clearStopWatchdog();
+    var pendingResolve = stopResolver;
+    stopResolver = null;
     if (activeRecorder && activeRecorder.state !== 'inactive') {
-      try { activeRecorder.stop(); } catch (e) { resetRecorderState(); }
+      try {
+        activeRecorder.stop();
+      } catch (e) {
+        resetRecorderState();
+      }
     } else {
       resetRecorderState();
     }
+    if (pendingResolve) pendingResolve(null);
   }
 
   function cleanup() {

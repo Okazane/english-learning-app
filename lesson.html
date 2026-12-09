@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bài học | English Learning App</title>
 <meta name="description" content="Bàn học 4 bước tập trung: Từ vựng minh họa và SRS, Ngữ pháp trọng tâm, Hội thoại, Nghe chép chính tả, Ghi âm so sánh và Luyện tập dẫn dắt có lưu nháp Offline.">
-<meta name="theme-color" content="#1D4ED8">
+<meta name="theme-color" content="#1D4ED8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1220" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%231D4ED8%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FAFBFC%27%3EE%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
@@ -163,6 +164,7 @@
           </div>
           <div class="segmented" id="even-review-mode-seg" role="group" aria-label="Chế độ lật thẻ từ vựng">
             <button class="seg is-active" type="button" data-even-review-mode="visual" aria-pressed="true">Ảnh → Từ</button>
+            <button class="seg" type="button" data-even-review-mode="typing" aria-pressed="false">Nghe → Gõ từ</button>
             <button class="seg" type="button" data-even-review-mode="word" aria-pressed="false">Từ → Nghĩa</button>
           </div>
         </div>
@@ -240,7 +242,7 @@
       </div>
 
       <div class="dialogue-toolbar" id="dialogue-toolbar">
-        <div class="panel-tools">
+        <div class="panel-tools" id="dialogue-listen-tools">
           <button class="btn btn-primary btn-sm" type="button" id="dialogue-play-all">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
             <span class="btn-label">Nghe toàn hội thoại</span>
@@ -256,6 +258,20 @@
             <option value="">Nghe đủ các vai</option>
           </select>
         </div>
+        <div class="step3-speed-row">
+          <span class="field-label">Tốc độ đọc:</span>
+          <div class="segmented" id="dialogue-tts-speed-seg" role="group" aria-label="Tốc độ đọc hội thoại">
+            <button class="seg" type="button" data-speed="0.75" aria-pressed="false">0.75×</button>
+            <button class="seg is-active" type="button" data-speed="1" aria-pressed="true">1.0×</button>
+          </div>
+        </div>
+      </div>
+
+      <p class="field-hint" id="step3-tts-notice" role="status" aria-live="polite" hidden></p>
+
+      <div class="roleplay-continue-row" id="roleplay-continue-row" hidden>
+        <p class="field-hint" id="roleplay-turn-hint">Lượt nói của bạn. Đọc to câu đang đánh dấu rồi bấm Tiếp tục.</p>
+        <button class="btn btn-primary btn-sm" type="button" id="roleplay-continue-btn">Tiếp tục</button>
       </div>
 
       <div class="dialogue-lines" id="dialogue-lines"></div>
@@ -279,9 +295,15 @@
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-mic"/></svg>
             <span class="btn-label">Bắt đầu ghi âm</span>
           </button>
-          <button class="text-action" id="recorder-play-sample-btn" type="button">
+        </div>
+        <div class="recorder-ab-row" id="recorder-ab-row">
+          <button class="btn btn-ghost btn-sm" id="recorder-play-sample-btn" type="button">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
-            <span>Nghe mẫu TTS</span>
+            <span>Nghe mẫu</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="recorder-play-take-btn" type="button" disabled>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+            <span>Nghe lại bản ghi</span>
           </button>
         </div>
         <p class="sync-status" id="recorder-status" role="status" aria-live="polite"></p>
@@ -325,6 +347,19 @@
       <div class="warmup-section" id="skip-challenge-banner" hidden>
         <p class="section-heading" id="skip-challenge-title">Thử thách kiểm tra vượt chặng (đạt từ 80% để vượt chặng)</p>
         <p class="field-hint">Chế độ thi được bật tự động và bảng công thức tạm ẩn để đảm bảo đánh giá khách quan.</p>
+      </div>
+
+      <div class="warmup-section" id="exam-timeup-banner" role="alert" hidden>
+        <div class="warmup-head">
+          <div>
+            <p class="section-heading">Đã hết thời gian làm bài (00:00)</p>
+            <p class="field-hint">Bạn có thể nộp bài ngay để chấm điểm hoặc hoàn thiện nốt các câu đang làm dở.</p>
+          </div>
+          <div class="panel-tools">
+            <button class="btn btn-primary btn-sm" type="button" id="exam-timeup-submit-btn">Nộp bài ngay</button>
+            <button class="text-action" type="button" id="exam-timeup-dismiss-btn">Tiếp tục hoàn thiện</button>
+          </div>
+        </div>
       </div>
 
       <nav class="exam-palette" id="exam-palette" aria-label="Bảng điều hướng câu hỏi" hidden>
@@ -401,7 +436,7 @@
     <div class="modal-body">
       <div class="media-dialog-preview" id="media-dialog-preview"></div>
       <div class="media-paste-zone" id="media-paste-zone" tabindex="0">
-        <p class="media-paste-text">Tải ảnh từ thiết bị hoặc nhấn <strong>Ctrl+V</strong> để dán trực tiếp từ bộ nhớ tạm. Ảnh tự động nén gọn 480×320 lưu 100% offline.</p>
+        <p class="media-paste-text">Tải ảnh từ thiết bị, kéo thả vào khung này hoặc nhấn <strong>Ctrl+V</strong> để dán trực tiếp từ bộ nhớ tạm. Ảnh tự động nén gọn 480×320 lưu 100% offline.</p>
         <input type="file" id="media-file-input" accept="image/*" hidden>
         <button class="btn btn-primary btn-sm" id="media-upload-btn" type="button">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-upload"/></svg>
@@ -421,6 +456,7 @@
 <script src="assets/vendor/dexie.min.js"></script>
 <script src="assets/data-loader.js"></script>
 <script src="assets/db.js"></script>
+<script src="assets/cloud-sync.js"></script>
 <script src="assets/audio.js"></script>
 <script src="assets/recorder.js"></script>
 <script src="assets/vocab-concepts.js"></script>

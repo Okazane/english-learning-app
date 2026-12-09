@@ -97,8 +97,14 @@
     spark: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3Z"/>'
   };
 
-  var CUSTOM_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i;
+  var CUSTOM_DATA_URL_RE = /^data:image\/(webp|jpe?g|png|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
   var SVG_FONT = "Inter, 'Segoe UI', system-ui, -apple-system, sans-serif";
+  var MASK_STOP_WORDS = {
+    the: true, and: true, for: true, with: true, from: true, into: true,
+    onto: true, off: true, out: true, are: true, was: true, has: true,
+    had: true, not: true, our: true, you: true, your: true, his: true,
+    her: true, its: true, one: true, two: true
+  };
 
   function escapeXml(str) {
     return String(str == null ? '' : str)
@@ -416,13 +422,170 @@
     return { archetype: 'focus-lens', leftLabel: 'Domain', rightLabel: 'Concept' };
   }
 
-  function inferDiagramSpec(vocab, manifestEntry) {
+  function extractTargetMaskTokens(vocabEn) {
+    var raw = String(vocabEn == null ? '' : vocabEn).trim().toLowerCase();
+    if (!raw) return [];
+    var parts = raw.split(/\s*\/\s*/);
+    var tokens = [];
+    var seen = {};
+    function addTok(tok) {
+      if (!tok || seen[tok]) return;
+      seen[tok] = true;
+      tokens.push(tok);
+    }
+    var rawWords = raw.replace(/[^a-z]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+    var singleWordTerm = rawWords.length === 1;
+
+    for (var p = 0; p < parts.length; p++) {
+      var words = parts[p].replace(/[^a-z]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+      for (var i = 0; i < words.length; i++) {
+        var w = words[i];
+        if (w.length < 3) continue;
+        if (!singleWordTerm && MASK_STOP_WORDS[w]) continue;
+        addTok(w);
+        // Derive root stem for morphological/inflected matches (e.g. readership -> reader, readers -> reader)
+        if (w.length >= 5) {
+          var stem = w
+            .replace(/(?:ship|ment|ation|tion|sion|ness|able|ible|ally|ing|ed|es|er|or|al|ly|s)$/, '');
+          if (stem.length >= 4 && stem !== w) {
+            addTok(stem);
+          }
+          if (w.length >= 6 && w.slice(-1) === 'e') {
+            addTok(w.slice(0, -1));
+          }
+        }
+      }
+    }
+    // Longest tokens first so full words match before shorter stems
+    tokens.sort(function (a, b) { return b.length - a.length; });
+    return tokens;
+  }
+
+  function tokenMatchesWord(wordLower, targetTokens) {
+    if (!wordLower || !targetTokens.length) return false;
+    var wordStem = wordLower.length >= 5
+      ? wordLower.replace(/(?:ship|ment|ation|tion|sion|ness|able|ible|ally|ing|ed|es|er|or|al|ly|s)$/, '')
+      : wordLower;
+    for (var i = 0; i < targetTokens.length; i++) {
+      var tok = targetTokens[i];
+      if (wordLower === tok) return true;
+      if (tok.length >= 4 && wordLower.indexOf(tok) !== -1) return true;
+      if (wordLower.length >= 4 && tok.indexOf(wordLower) !== -1) return true;
+      if (wordStem.length >= 4 && (wordStem === tok || tok.indexOf(wordStem) !== -1 || wordStem.indexOf(tok) !== -1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function maskDiagramLabel(label, vocabEn) {
+    var src = String(label == null ? '' : label);
+    if (!src) return '';
+    var targetTokens = extractTargetMaskTokens(vocabEn);
+    if (!targetTokens.length) return src;
+    var masked = src.replace(/[A-Za-z]+/g, function (word) {
+      return tokenMatchesWord(word.toLowerCase(), targetTokens) ? '•••' : word;
+    });
+    masked = masked.replace(/(?:•••\s*){2,}/g, '•••').trim();
+    return masked || '•••';
+  }
+
+  function splitLabelIntoTwoLines(text, maxCharsPerLine) {
+    var s = String(text || '').trim();
+    if (!s || s.length <= maxCharsPerLine) return [s];
+    // Find split point closest to the middle on whitespace, '/', or '-'
+    var mid = Math.floor(s.length / 2);
+    var bestIdx = -1;
+    var bestDist = Infinity;
+    for (var i = 2; i < s.length - 2; i++) {
+      var ch = s.charAt(i);
+      if (ch === ' ' || ch === '/' || ch === '-') {
+        var dist = Math.abs(i - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx === -1) return [s];
+    var sep = s.charAt(bestIdx);
+    var line1 = (sep === ' ' ? s.slice(0, bestIdx) : s.slice(0, bestIdx + 1)).trim();
+    var line2 = s.slice(bestIdx + 1).trim();
+    if (!line1 || !line2) return [s];
+    return [line1, line2];
+  }
+
+  function renderSvgText(rawText, x, y, opts) {
+    opts = opts || {};
+    var text = String(rawText == null ? '' : rawText).trim();
+    var maxWidth = opts.maxWidth || 132;
+    var baseSize = opts.fontSize || 13.5;
+    var minSize = opts.minSize || 10.5;
+    var maxLines = opts.maxLines !== undefined ? opts.maxLines : 2;
+    var anchor = opts.anchor || 'middle';
+    var weight = opts.fontWeight || '600';
+    var fill = opts.fill || 'var(--ink, #0F172A)';
+    var transformAttr = opts.transform ? (' transform="' + escapeXml(opts.transform) + '"') : '';
+
+    // Conservative width estimate for Inter semi-bold (~0.57 * fontSize per char)
+    function estWidth(str, size) {
+      var wideCount = (str.match(/[MW@#%&]/g) || []).length;
+      var narrowCount = (str.match(/[ilI1.,:;'|/! ]/g) || []).length;
+      var normalCount = Math.max(0, str.length - wideCount - narrowCount);
+      return (wideCount * 0.85 + normalCount * 0.59 + narrowCount * 0.34) * size;
+    }
+
+    var lines = [text];
+    var chosenSize = baseSize;
+
+    if (estWidth(text, baseSize) <= maxWidth) {
+      lines = [text];
+      chosenSize = baseSize;
+    } else if (maxLines >= 2 && /[\s\/-]/.test(text)) {
+      var maxChars = Math.max(8, Math.floor(maxWidth / (Math.min(baseSize, 12.2) * 0.58)));
+      var split = splitLabelIntoTwoLines(text, maxChars);
+      if (split.length === 2) {
+        lines = split;
+        chosenSize = Math.min(baseSize, 12.2);
+        var widest = Math.max(estWidth(lines[0], chosenSize), estWidth(lines[1], chosenSize));
+        if (widest > maxWidth) {
+          chosenSize = Math.max(minSize, Math.floor((chosenSize * (maxWidth / widest)) * 10) / 10);
+        }
+      } else {
+        chosenSize = Math.max(minSize, Math.floor((baseSize * (maxWidth / estWidth(text, baseSize))) * 10) / 10);
+      }
+    } else {
+      chosenSize = Math.max(minSize, Math.floor((baseSize * (maxWidth / estWidth(text, baseSize))) * 10) / 10);
+    }
+
+    if (lines.length === 1) {
+      return (
+        '<text x="' + x + '" y="' + y + '" text-anchor="' + anchor + '"' + transformAttr +
+        ' font-family="' + SVG_FONT + '" font-size="' + chosenSize + '" font-weight="' + weight + '" fill="' + fill + '">' +
+          escapeXml(lines[0]) +
+        '</text>'
+      );
+    }
+
+    var lineHeight = Math.round((chosenSize * 1.24) * 10) / 10;
+    var firstY = Math.round((y - lineHeight * 0.45) * 10) / 10;
+    return (
+      '<text x="' + x + '" y="' + firstY + '" text-anchor="' + anchor + '"' + transformAttr +
+      ' font-family="' + SVG_FONT + '" font-size="' + chosenSize + '" font-weight="' + weight + '" fill="' + fill + '">' +
+        '<tspan x="' + x + '" dy="0">' + escapeXml(lines[0]) + '</tspan>' +
+        '<tspan x="' + x + '" dy="' + lineHeight + '">' + escapeXml(lines[1]) + '</tspan>' +
+      '</text>'
+    );
+  }
+
+  function inferDiagramSpec(vocab, manifestEntry, opts) {
     var explicit = extractExplicitDiagram(vocab, manifestEntry);
     var inferred = inferArchetypeFromVocab(vocab);
     var archetype = (explicit && ARCHETYPE_SET[explicit.archetype])
       ? explicit.archetype
       : inferred.archetype;
     var defaults = ARCHETYPE_DEFAULTS[archetype] || ARCHETYPE_DEFAULTS['focus-lens'];
+    var hideWord = !!((opts && opts.hideWord) || (vocab && vocab.hideWord) || (manifestEntry && manifestEntry.hideWord));
 
     var leftRaw = (explicit && typeof explicit.leftLabel === 'string' && explicit.leftLabel.trim())
       ? explicit.leftLabel
@@ -434,12 +597,23 @@
       ? explicit.visualHint
       : (inferred.visualHint || '');
 
+    var leftClean = clampLabel(leftRaw, 22) || defaults.leftLabel;
+    var rightClean = clampLabel(rightRaw, 22) || defaults.rightLabel;
+    var hintClean = clampLabel(hintRaw, 60);
+
+    if (hideWord && vocab && vocab.en) {
+      leftClean = maskDiagramLabel(leftClean, vocab.en);
+      rightClean = maskDiagramLabel(rightClean, vocab.en);
+      hintClean = maskDiagramLabel(hintClean, vocab.en);
+    }
+
     return {
       archetype: archetype,
-      leftLabel: clampLabel(leftRaw, 20) || defaults.leftLabel,
-      rightLabel: clampLabel(rightRaw, 20) || defaults.rightLabel,
-      visualHint: clampLabel(hintRaw, 60),
-      title: defaults.title
+      leftLabel: leftClean,
+      rightLabel: rightClean,
+      visualHint: hintClean,
+      title: defaults.title,
+      hideWord: hideWord
     };
   }
 
@@ -464,28 +638,27 @@
   }
 
   function renderContrastArrows(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Center vertical architectural split rule
       '<line x1="240" y1="54" x2="240" y2="266" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
-      // Left pillar card
-      '<rect x="40" y="96" width="140" height="128" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="40" y="96" width="140" height="6" rx="3" fill="var(--accent, #1D4ED8)"/>' +
-      '<circle cx="110" cy="144" r="14" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      '<path d="M104 144h12M112 139l5 5-5 5" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<text x="110" y="192" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Right pillar card
-      '<rect x="300" y="96" width="140" height="128" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="300" y="96" width="140" height="6" rx="3" fill="var(--warn, #B45309)"/>' +
-      '<circle cx="370" cy="144" r="14" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
-      '<path d="M376 144h-12M368 139l-5 5 5 5" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<text x="370" y="192" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>' +
+      // Left pillar card (widened to 154px)
+      '<rect x="28" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="28" y="92" width="154" height="6" rx="3" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="105" cy="138" r="14" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<circle cx="105" cy="138" r="14" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
+      '<path d="M99 138h12M107 133l5 5-5 5" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
+      renderSvgText(spec.leftLabel, 105, 190, { maxWidth: 136, fontSize: 13.5, maxLines: 2 }) +
+      // Right pillar card (widened to 154px)
+      '<rect x="298" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="298" y="92" width="154" height="6" rx="3" fill="var(--warn, #B45309)"/>' +
+      '<circle cx="375" cy="138" r="14" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
+      '<path d="M381 138h-12M373 133l-5 5 5 5" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
+      renderSvgText(spec.rightLabel, 375, 190, { maxWidth: 136, fontSize: 13.5, maxLines: 2 }) +
       // Upper rightward arrow & lower opposing leftward arrow
-      '<path d="M188 128h98" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
-      '<path d="M279 121l9 7-9 7" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<path d="M292 192h-98" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round"/>' +
-      '<path d="M201 185l-9 7 9 7" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M190 128h94" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M277 121l9 7-9 7" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M290 192h-94" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M203 185l-9 7 9 7" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Central pivot diamond
       '<polygon points="240,148 252,160 240,172 228,160" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
       '<circle cx="240" cy="160" r="3" fill="var(--ink, #0F172A)"/>'
@@ -493,54 +666,50 @@
   }
 
   function renderTimelineOrder(spec, vocab) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     var text = (String((vocab && vocab.en) || '') + ' ' + spec.visualHint).toLowerCase();
     var highlightPast = /\b(prior|before|used to|past|earlier|ago|previous|yesterday)\b/.test(text);
     var highlightFuture = /\b(tomorrow|future|after|later|subsequent|eventually|upcoming|next)\b/.test(text);
-    var activeX = highlightPast ? 132 : (highlightFuture ? 348 : 240);
-    var spanLeft = highlightPast ? 132 : 240;
-    var spanRight = highlightFuture ? 348 : 240;
+    var activeX = highlightPast ? 128 : (highlightFuture ? 352 : 240);
+    var spanLeft = highlightPast ? 128 : 240;
+    var spanRight = highlightFuture ? 352 : 240;
 
     return (
       // Main architectural axis
-      '<line x1="48" y1="168" x2="424" y2="168" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
-      '<path d="M416 161l10 7-10 7" fill="none" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<line x1="48" y1="176" x2="424" y2="176" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M416 169l10 7-10 7" fill="none" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Calibrated tick marks
       '<g stroke="var(--border, #E2E8F0)" stroke-width="1.5">' +
-        '<line x1="88" y1="160" x2="88" y2="176"/>' +
-        '<line x1="186" y1="160" x2="186" y2="176"/>' +
-        '<line x1="294" y1="160" x2="294" y2="176"/>' +
-        '<line x1="392" y1="160" x2="392" y2="176"/>' +
+        '<line x1="88" y1="168" x2="88" y2="184"/>' +
+        '<line x1="186" y1="168" x2="186" y2="184"/>' +
+        '<line x1="294" y1="168" x2="294" y2="184"/>' +
+        '<line x1="392" y1="168" x2="392" y2="184"/>' +
       '</g>' +
       // Highlighted active span segment
       (spanLeft !== spanRight
-        ? '<line x1="' + spanLeft + '" y1="168" x2="' + spanRight + '" y2="168" stroke="var(--accent, #1D4ED8)" stroke-width="4" stroke-linecap="round"/>'
-        : '<line x1="132" y1="168" x2="348" y2="168" stroke="var(--accent, #1D4ED8)" stroke-width="3.5" stroke-linecap="round"/>') +
-      // Node 1 (Earlier)
-      '<circle cx="132" cy="168" r="10" fill="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
-      '<line x1="132" y1="152" x2="132" y2="120" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="64" y="84" width="136" height="36" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
-      '<text x="132" y="107" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
+        ? '<line x1="' + spanLeft + '" y1="176" x2="' + spanRight + '" y2="176" stroke="var(--accent, #1D4ED8)" stroke-width="4" stroke-linecap="round"/>'
+        : '<line x1="128" y1="176" x2="352" y2="176" stroke="var(--accent, #1D4ED8)" stroke-width="3.5" stroke-linecap="round"/>') +
+      // Node 1 (Earlier) — widened pill box 164x48
+      '<circle cx="128" cy="176" r="10" fill="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
+      '<line x1="128" y1="160" x2="128" y2="124" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="46" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
+      renderSvgText(spec.leftLabel, 128, 105, { maxWidth: 146, fontSize: 13.5, maxLines: 2 }) +
       // Center reference node (Now)
-      '<circle cx="240" cy="168" r="7" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="2"/>' +
-      '<text x="240" y="206" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13" font-weight="500" fill="var(--ink-muted, #475569)">Now</text>' +
-      // Node 3 (Later)
-      '<circle cx="348" cy="168" r="10" fill="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--success, #0F766E)" stroke-width="2.25"/>' +
-      '<line x1="348" y1="152" x2="348" y2="120" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="280" y="84" width="136" height="36" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
-      '<text x="348" y="107" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>' +
+      '<circle cx="240" cy="176" r="7" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="2"/>' +
+      '<text x="240" y="212" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13" font-weight="500" fill="var(--ink-muted, #475569)">Now</text>' +
+      // Node 3 (Later) — widened pill box 164x48
+      '<circle cx="352" cy="176" r="10" fill="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--success, #0F766E)" stroke-width="2.25"/>' +
+      '<line x1="352" y1="160" x2="352" y2="124" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="270" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
+      renderSvgText(spec.rightLabel, 352, 105, { maxWidth: 146, fontSize: 13.5, maxLines: 2 }) +
       // Outer focus ring on active node
-      '<circle cx="' + activeX + '" cy="168" r="18" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
-      // Directional arc above showing order
-      '<path d="M150 236 Q240 258 330 236" fill="none" stroke="var(--ink-muted, #475569)" stroke-width="1.5" stroke-linecap="round"/>' +
-      '<path d="M322 232l9 4-6 8" fill="none" stroke="var(--ink-muted, #475569)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+      '<circle cx="' + activeX + '" cy="176" r="18" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
+      // Directional arc below showing order
+      '<path d="M150 242 Q240 264 330 242" fill="none" stroke="var(--ink-muted, #475569)" stroke-width="1.5" stroke-linecap="round"/>' +
+      '<path d="M322 238l9 4-6 8" fill="none" stroke="var(--ink-muted, #475569)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
     );
   }
 
   function renderQuantityGauge(spec, vocab) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     var text = (String((vocab && vocab.en) || '') + ' ' + spec.leftLabel + ' ' + spec.rightLabel + ' ' + spec.visualHint).toLowerCase();
 
     var filledCount = 5;
@@ -564,7 +733,7 @@
       var x = startX + i * (segW + gap);
       var isOn = i < filledCount;
       segs.push(
-        '<rect x="' + x + '" y="128" width="' + segW + '" height="64" rx="5" fill="' +
+        '<rect x="' + x + '" y="124" width="' + segW + '" height="64" rx="5" fill="' +
         (isOn ? fillColor : 'var(--surface, #F1F4F7)') +
         '" stroke="' + (isOn ? fillColor : 'var(--border, #E2E8F0)') +
         '" stroke-width="1.5"/>'
@@ -575,77 +744,73 @@
 
     return (
       // Outer calibrated meter housing
-      '<rect x="52" y="114" width="376" height="92" rx="12" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="52" y="110" width="376" height="92" rx="12" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
       segs.join('') +
       // Calibrated pointer triangle above filled level
-      '<polygon points="' + pointerX + ',106 ' + (pointerX - 7) + ',94 ' + (pointerX + 7) + ',94" fill="' + fillColor + '"/>' +
-      '<line x1="' + pointerX + '" y1="94" x2="' + pointerX + '" y2="74" stroke="' + fillColor + '" stroke-width="1.5" stroke-dasharray="3 3"/>' +
+      '<polygon points="' + pointerX + ',102 ' + (pointerX - 7) + ',90 ' + (pointerX + 7) + ',90" fill="' + fillColor + '"/>' +
+      '<line x1="' + pointerX + '" y1="90" x2="' + pointerX + '" y2="70" stroke="' + fillColor + '" stroke-width="1.5" stroke-dasharray="3 3"/>' +
       // Scale baseline ticks
-      '<line x1="66" y1="226" x2="411" y2="226" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<line x1="66" y1="220" x2="66" y2="232" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      '<line x1="238" y1="220" x2="238" y2="232" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      '<line x1="411" y1="220" x2="411" y2="232" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      // Labels
-      '<text x="66" y="256" text-anchor="start" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      '<text x="411" y="256" text-anchor="end" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      '<line x1="56" y1="224" x2="424" y2="224" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<line x1="56" y1="218" x2="56" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      '<line x1="240" y1="218" x2="240" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      '<line x1="424" y1="218" x2="424" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      // Labels with safe non-overlapping widths
+      renderSvgText(spec.leftLabel, 56, 256, { anchor: 'start', maxWidth: 168, fontSize: 13.5, maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 424, 256, { anchor: 'end', maxWidth: 168, fontSize: 13.5, maxLines: 2 })
     );
   }
 
   function renderCauseEffect(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
-      // Left Cause card
-      '<rect x="44" y="108" width="144" height="104" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<circle cx="72" cy="134" r="6" fill="var(--accent, #1D4ED8)"/>' +
-      '<line x1="88" y1="134" x2="162" y2="134" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      '<text x="116" y="178" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14.5" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Architectural flow connector
-      '<line x1="188" y1="160" x2="278" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
+      // Left Cause card (widened to 156px)
+      '<rect x="30" y="102" width="156" height="116" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<circle cx="56" cy="128" r="6" fill="var(--accent, #1D4ED8)"/>' +
+      '<line x1="72" y1="128" x2="164" y2="128" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.leftLabel, 108, 176, { maxWidth: 138, fontSize: 14, maxLines: 2 }) +
+      // Architectural flow connector with solid backing under translucent accent-soft node
+      '<line x1="186" y1="160" x2="278" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
       '<polygon points="288,160 272,151 272,169" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="234" cy="160" r="10" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<circle cx="234" cy="160" r="10" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
       '<circle cx="234" cy="160" r="3" fill="var(--accent, #1D4ED8)"/>' +
-      // Right Effect card with emerald outcome bar
-      '<rect x="292" y="108" width="144" height="104" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<rect x="428" y="108" width="8" height="104" rx="4" fill="var(--success, #0F766E)"/>' +
-      '<path d="M312 134l5 5 11-11" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<line x1="336" y1="134" x2="408" y2="134" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      '<text x="360" y="178" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14.5" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      // Right Effect card (widened to 156px) with emerald outcome bar
+      '<rect x="294" y="102" width="156" height="116" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      '<rect x="442" y="102" width="8" height="116" rx="4" fill="var(--success, #0F766E)"/>' +
+      '<path d="M312 128l5 5 11-11" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<line x1="336" y1="128" x2="424" y2="128" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.rightLabel, 368, 176, { maxWidth: 134, fontSize: 14, maxLines: 2 })
     );
   }
 
   function renderConditionalFork(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Input stem
-      '<line x1="48" y1="160" x2="112" y2="160" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
-      '<circle cx="48" cy="160" r="5" fill="var(--ink, #0F172A)"/>' +
-      // Decision diamond
-      '<polygon points="154,116 198,160 154,204 110,160" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<text x="154" y="167" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="20" font-weight="700" fill="var(--accent, #1D4ED8)">?</text>' +
+      '<line x1="34" y1="160" x2="94" y2="160" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
+      '<circle cx="34" cy="160" r="5" fill="var(--ink, #0F172A)"/>' +
+      // Decision diamond with solid elevated backing under translucent accent-soft fill
+      '<polygon points="136,116 180,160 136,204 92,160" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<polygon points="136,116 180,160 136,204 92,160" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<text x="136" y="167" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="20" font-weight="700" fill="var(--accent, #1D4ED8)">?</text>' +
       // Orthogonal upper branch (emerald)
-      '<path d="M198 160 H232 V96 H274" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>' +
-      '<path d="M268 90l8 6-8 6" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M180 160 H212 V96 H254" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="M248 90l8 6-8 6" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Orthogonal lower branch (amber)
-      '<path d="M198 160 H232 V224 H274" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4"/>' +
-      '<path d="M268 218l8 6-8 6" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      // Upper outcome node
-      '<rect x="282" y="68" width="152" height="56" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<circle cx="306" cy="96" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.5"/>' +
-      '<path d="M301 96l3.5 3.5 6.5-7" fill="none" stroke="var(--success, #0F766E)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<text x="372" y="101" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Lower outcome node
-      '<rect x="282" y="196" width="152" height="56" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
-      '<circle cx="306" cy="224" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.5"/>' +
-      '<path d="M302 220l8 8M310 220l-8 8" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round"/>' +
-      '<text x="372" y="229" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      '<path d="M180 160 H212 V224 H254" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4"/>' +
+      '<path d="M248 218l8 6-8 6" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      // Upper outcome node (widened to 192x60 with dedicated icon gutter so text NEVER collides with checkmark)
+      '<rect x="262" y="66" width="192" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      '<circle cx="286" cy="96" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.5"/>' +
+      '<path d="M281 96l3.5 3.5 6.5-7" fill="none" stroke="var(--success, #0F766E)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
+      renderSvgText(spec.leftLabel, 376, 101, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
+      // Lower outcome node (widened to 192x60 with dedicated icon gutter)
+      '<rect x="262" y="194" width="192" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
+      '<circle cx="286" cy="224" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.5"/>' +
+      '<path d="M282 220l8 8M290 220l-8 8" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round"/>' +
+      renderSvgText(spec.rightLabel, 376, 229, { maxWidth: 142, fontSize: 13.5, maxLines: 2 })
     );
   }
 
   function renderRuleStrength(spec, vocab) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     var text = (String((vocab && vocab.en) || '') + ' ' + spec.rightLabel + ' ' + spec.visualHint).toLowerCase();
 
     var level = 3; // 1=optional, 2=advice, 3=required, 4=strict/prohibit
@@ -662,10 +827,10 @@
 
     var activeColor = isProhibit ? 'var(--warn, #B45309)' : (level === 1 ? 'var(--success, #0F766E)' : 'var(--accent, #1D4ED8)');
     var bars = [
-      { idx: 1, x: 98,  h: 44,  y: 196 },
-      { idx: 2, x: 170, h: 80,  y: 160 },
-      { idx: 3, x: 242, h: 116, y: 124 },
-      { idx: 4, x: 314, h: 152, y: 88  }
+      { idx: 1, x: 98,  h: 44,  y: 192 },
+      { idx: 2, x: 170, h: 80,  y: 156 },
+      { idx: 3, x: 242, h: 116, y: 120 },
+      { idx: 4, x: 314, h: 152, y: 84  }
     ];
 
     var barMarkup = bars.map(function (b) {
@@ -673,7 +838,11 @@
       var under = b.idx < level;
       var fill = active ? activeColor : (under ? 'var(--accent-soft, #EFF6FF)' : 'var(--surface-elevated, #FFFFFF)');
       var stroke = active ? activeColor : (under ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)');
+      var backing = under
+        ? '<rect x="' + b.x + '" y="' + b.y + '" width="52" height="' + b.h + '" rx="7" fill="var(--surface-elevated, #FFFFFF)"/>'
+        : '';
       return (
+        backing +
         '<rect x="' + b.x + '" y="' + b.y + '" width="52" height="' + b.h + '" rx="7" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.75"/>' +
         (active
           ? '<circle cx="' + (b.x + 26) + '" cy="' + (b.y - 16) + '" r="6" fill="' + activeColor + '"/>'
@@ -682,16 +851,14 @@
     }).join('');
 
     return (
-      '<line x1="72" y1="240" x2="408" y2="240" stroke="var(--ink, #0F172A)" stroke-width="1.75" stroke-linecap="round"/>' +
+      '<line x1="56" y1="236" x2="424" y2="236" stroke="var(--ink, #0F172A)" stroke-width="1.75" stroke-linecap="round"/>' +
       barMarkup +
-      '<text x="98" y="268" text-anchor="start" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink-muted, #475569)">' + L + '</text>' +
-      '<text x="366" y="268" text-anchor="end" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      renderSvgText(spec.leftLabel, 56, 266, { anchor: 'start', maxWidth: 168, fontSize: 13.5, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 424, 266, { anchor: 'end', maxWidth: 168, fontSize: 13.5, maxLines: 2 })
     );
   }
 
   function renderCycleHabit(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Outer architectural stadium track
       '<rect x="128" y="84" width="224" height="152" rx="76" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-dasharray="5 5"/>' +
@@ -701,180 +868,178 @@
       // Bottom emerald return arc
       '<path d="M312 236 H168 A76 76 0 0 1 136 192" fill="none" stroke="var(--success, #0F766E)" stroke-width="2.5" stroke-linecap="round"/>' +
       '<path d="M145 197l-10-8-4 12" fill="none" stroke="var(--success, #0F766E)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>' +
-      // Left phase card
-      '<rect x="44" y="132" width="142" height="56" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      '<text x="115" y="165" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Right phase card
-      '<rect x="294" y="132" width="142" height="56" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<text x="365" y="165" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>' +
-      // Center repeat emblem (clean concentric ring)
+      // Left phase card (widened to 156x60)
+      '<rect x="30" y="130" width="156" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
+      renderSvgText(spec.leftLabel, 108, 165, { maxWidth: 138, fontSize: 13.5, maxLines: 2 }) +
+      // Right phase card (widened to 156x60)
+      '<rect x="294" y="130" width="156" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      renderSvgText(spec.rightLabel, 372, 165, { maxWidth: 138, fontSize: 13.5, maxLines: 2 }) +
+      // Center repeat emblem with solid elevated backing under translucent accent-soft fill
+      '<circle cx="240" cy="160" r="18" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<circle cx="240" cy="160" r="18" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
       '<circle cx="240" cy="160" r="5" fill="var(--accent, #1D4ED8)"/>'
     );
   }
 
   function renderGrammarBridge(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
-      // Left clause block
-      '<rect x="40" y="148" width="148" height="82" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<line x1="60" y1="176" x2="168" y2="176" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      '<text x="114" y="206" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Right clause block
-      '<rect x="292" y="148" width="148" height="82" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<line x1="312" y1="176" x2="420" y2="176" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      '<text x="366" y="206" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>' +
+      // Left clause block (widened to 160x88)
+      '<rect x="28" y="144" width="160" height="88" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<line x1="48" y1="170" x2="168" y2="170" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.leftLabel, 108, 204, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
+      // Right clause block (widened to 160x88)
+      '<rect x="292" y="144" width="160" height="88" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<line x1="312" y1="170" x2="432" y2="170" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.rightLabel, 372, 204, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
       // Structural arch bridge
-      '<path d="M114 148 V116 Q114 88 142 88 H338 Q366 88 366 116 V148" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
+      '<path d="M108 144 V116 Q108 88 136 88 H344 Q372 88 372 116 V144" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
       // Bridge piers
-      '<circle cx="114" cy="148" r="6" fill="var(--accent, #1D4ED8)"/>' +
-      '<circle cx="366" cy="148" r="6" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="108" cy="144" r="6" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="372" cy="144" r="6" fill="var(--accent, #1D4ED8)"/>' +
       // Keystone clasp at crown
       '<rect x="206" y="70" width="68" height="36" rx="8" fill="var(--accent, #1D4ED8)"/>' +
       '<path d="M226 88h28M240 79v18" stroke="var(--surface-elevated, #FFFFFF)" stroke-width="2.25" stroke-linecap="round"/>' +
       // Baseline connecting dashed line
-      '<line x1="188" y1="189" x2="292" y2="189" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>'
+      '<line x1="188" y1="188" x2="292" y2="188" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>'
     );
   }
 
   function renderScaleBalance(spec, vocab) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     var text = (String((vocab && vocab.en) || '') + ' ' + spec.visualHint).toLowerCase();
     var tilt = 0;
     if (/\b(bias|imbalance|outweigh|unfair|asymmetry|dominant|more)\b/.test(text)) {
       tilt = 10;
     }
 
-    var ly = 132 - tilt;
-    var ry = 132 + tilt;
+    var ly = 130 - tilt;
+    var ry = 130 + tilt;
 
     return (
       // Calibrated arc above fulcrum
-      '<path d="M204 104 A44 44 0 0 1 276 104" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
-      '<line x1="240" y1="88" x2="240" y2="106" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M204 102 A44 44 0 0 1 276 102" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
+      '<line x1="240" y1="86" x2="240" y2="104" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
       // Central stand & triangular fulcrum
-      '<line x1="240" y1="132" x2="240" y2="238" stroke="var(--ink, #0F172A)" stroke-width="2.25"/>' +
-      '<polygon points="240,224 264,254 216,254" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<line x1="192" y1="254" x2="288" y2="254" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
+      '<line x1="240" y1="130" x2="240" y2="240" stroke="var(--ink, #0F172A)" stroke-width="2.25"/>' +
+      '<polygon points="240,226 264,256 216,256" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<line x1="192" y1="256" x2="288" y2="256" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
       // Balance beam
-      '<line x1="112" y1="' + ly + '" x2="368" y2="' + ry + '" stroke="var(--accent, #1D4ED8)" stroke-width="2.75" stroke-linecap="round"/>' +
-      '<circle cx="240" cy="132" r="7" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
-      // Left pan & hanger
-      '<line x1="112" y1="' + ly + '" x2="112" y2="' + (ly + 40) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      '<rect x="46" y="' + (ly + 40) + '" width="132" height="44" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.5"/>' +
-      '<text x="112" y="' + (ly + 67) + '" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      // Right pan & hanger
-      '<line x1="368" y1="' + ry + '" x2="368" y2="' + (ry + 40) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      '<rect x="302" y="' + (ry + 40) + '" width="132" height="44" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (tilt ? 'var(--accent, #1D4ED8)' : 'var(--success, #0F766E)') + '" stroke-width="1.5"/>' +
-      '<text x="368" y="' + (ry + 67) + '" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      '<line x1="104" y1="' + ly + '" x2="376" y2="' + ry + '" stroke="var(--accent, #1D4ED8)" stroke-width="2.75" stroke-linecap="round"/>' +
+      '<circle cx="240" cy="130" r="7" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
+      // Left pan & hanger (widened to 156x52)
+      '<line x1="104" y1="' + ly + '" x2="104" y2="' + (ly + 38) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      '<rect x="26" y="' + (ly + 38) + '" width="156" height="52" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.5"/>' +
+      renderSvgText(spec.leftLabel, 104, ly + 69, { maxWidth: 140, fontSize: 13.5, maxLines: 2 }) +
+      // Right pan & hanger (widened to 156x52)
+      '<line x1="376" y1="' + ry + '" x2="376" y2="' + (ry + 38) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      '<rect x="298" y="' + (ry + 38) + '" width="156" height="52" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (tilt ? 'var(--accent, #1D4ED8)' : 'var(--success, #0F766E)') + '" stroke-width="1.5"/>' +
+      renderSvgText(spec.rightLabel, 376, ry + 69, { maxWidth: 140, fontSize: 13.5, maxLines: 2 })
     );
   }
 
   function renderDataVariable(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Chart plot container
-      '<rect x="92" y="54" width="324" height="196" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.25"/>' +
+      '<rect x="96" y="50" width="324" height="196" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.25"/>' +
       // Subtle horizontal reference gridlines
       '<g stroke="var(--border, #E2E8F0)" stroke-width="1" stroke-dasharray="3 4">' +
-        '<line x1="92" y1="104" x2="416" y2="104"/>' +
-        '<line x1="92" y1="152" x2="416" y2="152"/>' +
-        '<line x1="92" y1="200" x2="416" y2="200"/>' +
+        '<line x1="96" y1="100" x2="420" y2="100"/>' +
+        '<line x1="96" y1="148" x2="420" y2="148"/>' +
+        '<line x1="96" y1="196" x2="420" y2="196"/>' +
       '</g>' +
       // Axes
-      '<line x1="92" y1="250" x2="416" y2="250" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
-      '<line x1="92" y1="250" x2="92" y2="54" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
+      '<line x1="96" y1="246" x2="420" y2="246" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
+      '<line x1="96" y1="246" x2="96" y2="50" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
       // Trend line (cobalt)
-      '<line x1="116" y1="224" x2="388" y2="86" stroke="var(--accent, #1D4ED8)" stroke-width="2.25" stroke-linecap="round"/>' +
+      '<line x1="120" y1="220" x2="392" y2="82" stroke="var(--accent, #1D4ED8)" stroke-width="2.25" stroke-linecap="round"/>' +
       // Control baseline (emerald dashed)
-      '<line x1="116" y1="190" x2="388" y2="190" stroke="var(--success, #0F766E)" stroke-width="1.75" stroke-dasharray="5 4"/>' +
+      '<line x1="120" y1="186" x2="392" y2="186" stroke="var(--success, #0F766E)" stroke-width="1.75" stroke-dasharray="5 4"/>' +
       // Plotted data nodes
-      '<circle cx="136" cy="212" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<circle cx="192" cy="182" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<circle cx="248" cy="158" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<circle cx="304" cy="126" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<circle cx="364" cy="98" r="6.5" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="140" cy="208" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<circle cx="196" cy="178" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<circle cx="252" cy="154" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<circle cx="308" cy="122" r="5" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<circle cx="368" cy="94" r="6.5" fill="var(--accent, #1D4ED8)"/>' +
       // Outlier / focal annotation dot
-      '<circle cx="268" cy="96" r="5.5" fill="var(--warn, #B45309)"/>' +
-      '<circle cx="268" cy="96" r="11" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.25" stroke-dasharray="2 2"/>' +
-      // Axis labels
-      '<text x="254" y="282" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + L + '</text>' +
-      '<text x="72" y="152" text-anchor="middle" transform="rotate(-90 72 152)" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink-muted, #475569)">' + R + '</text>'
+      '<circle cx="272" cy="92" r="5.5" fill="var(--warn, #B45309)"/>' +
+      '<circle cx="272" cy="92" r="11" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.25" stroke-dasharray="2 2"/>' +
+      // Axis labels with adaptive sizing
+      renderSvgText(spec.leftLabel, 258, 280, { maxWidth: 290, fontSize: 13.5, maxLines: 1 }) +
+      renderSvgText(spec.rightLabel, 66, 148, { maxWidth: 186, fontSize: 13, fill: 'var(--ink-muted, #475569)', maxLines: 1, transform: 'rotate(-90 66 148)' })
     );
   }
 
   function renderFocusLens(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Peripheral context nodes
       '<g fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5">' +
-        '<circle cx="148" cy="108" r="9"/>' +
-        '<circle cx="332" cy="108" r="9"/>' +
-        '<circle cx="148" cy="212" r="9"/>' +
-        '<circle cx="332" cy="212" r="9"/>' +
+        '<circle cx="174" cy="96" r="8"/>' +
+        '<circle cx="306" cy="96" r="8"/>' +
+        '<circle cx="174" cy="224" r="8"/>' +
+        '<circle cx="306" cy="224" r="8"/>' +
       '</g>' +
-      // Concentric architectural aperture rings
-      '<circle cx="240" cy="160" r="88" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
-      '<circle cx="240" cy="160" r="56" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      '<circle cx="240" cy="160" r="22" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
-      '<circle cx="240" cy="160" r="7" fill="var(--accent, #1D4ED8)"/>' +
+      // Concentric architectural aperture rings (solid backing under accent-soft circle!)
+      '<circle cx="240" cy="160" r="68" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
+      '<circle cx="240" cy="160" r="44" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<circle cx="240" cy="160" r="44" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
+      '<circle cx="240" cy="160" r="19" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
+      '<circle cx="240" cy="160" r="6.5" fill="var(--accent, #1D4ED8)"/>' +
       // Crosshair hairline ticks
       '<g stroke="var(--accent, #1D4ED8)" stroke-width="1.5" stroke-linecap="round">' +
-        '<line x1="240" y1="88" x2="240" y2="104"/>' +
-        '<line x1="240" y1="216" x2="240" y2="232"/>' +
-        '<line x1="168" y1="160" x2="184" y2="160"/>' +
-        '<line x1="296" y1="160" x2="312" y2="160"/>' +
+        '<line x1="240" y1="100" x2="240" y2="114"/>' +
+        '<line x1="240" y1="206" x2="240" y2="220"/>' +
+        '<line x1="180" y1="160" x2="194" y2="160"/>' +
+        '<line x1="286" y1="160" x2="300" y2="160"/>' +
       '</g>' +
-      // Left callout (Context)
-      '<line x1="154" y1="160" x2="112" y2="160" stroke="var(--ink-muted, #475569)" stroke-width="1.25"/>' +
-      '<rect x="28" y="140" width="116" height="40" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<text x="86" y="165" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink-muted, #475569)">' + L + '</text>' +
-      // Right callout (Core focus)
-      '<line x1="296" y1="160" x2="336" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
-      '<rect x="336" y="140" width="116" height="40" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      '<text x="394" y="165" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13.5" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      // Left callout (widened to 142x50, x=16..158)
+      '<line x1="172" y1="160" x2="158" y2="160" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
+      '<rect x="16" y="135" width="142" height="50" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      renderSvgText(spec.leftLabel, 87, 165, { maxWidth: 126, fontSize: 13, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      // Right callout (widened to 142x50, x=322..464)
+      '<line x1="308" y1="160" x2="322" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
+      '<rect x="322" y="135" width="142" height="50" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
+      renderSvgText(spec.rightLabel, 393, 165, { maxWidth: 126, fontSize: 13, maxLines: 2 })
     );
   }
 
   function renderProcessSteps(spec) {
-    var L = escapeXml(spec.leftLabel);
-    var R = escapeXml(spec.rightLabel);
     return (
       // Connecting arrows between steps
-      '<line x1="152" y1="146" x2="196" y2="146" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round"/>' +
-      '<path d="M190 140l8 6-8 6" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<line x1="278" y1="146" x2="322" y2="146" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
-      '<path d="M316 140l8 6-8 6" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<line x1="152" y1="142" x2="196" y2="142" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M190 136l8 6-8 6" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<line x1="278" y1="142" x2="322" y2="142" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M316 136l8 6-8 6" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Step 1 (Completed emerald)
-      '<rect x="64" y="106" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<circle cx="108" cy="146" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<text x="108" y="151" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--success, #0F766E)">1</text>' +
-      // Step 2 (Active cobalt with double border cue)
-      '<rect x="196" y="98" width="88" height="96" rx="10" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
-      '<circle cx="240" cy="146" r="18" fill="var(--accent, #1D4ED8)"/>' +
-      '<text x="240" y="151" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--surface-elevated, #FFFFFF)">2</text>' +
+      '<rect x="64" y="102" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      '<circle cx="108" cy="142" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      '<text x="108" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--success, #0F766E)">1</text>' +
+      // Step 2 (Active cobalt with solid backing under translucent accent-soft fill!)
+      '<rect x="196" y="94" width="88" height="96" rx="10" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<rect x="196" y="94" width="88" height="96" rx="10" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
+      '<circle cx="240" cy="142" r="18" fill="var(--accent, #1D4ED8)"/>' +
+      '<text x="240" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--surface-elevated, #FFFFFF)">2</text>' +
       // Step 3 (Outcome)
-      '<rect x="328" y="106" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<circle cx="372" cy="146" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<text x="372" y="151" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--ink, #0F172A)">3</text>' +
-      // Bottom anchor labels
-      '<text x="108" y="226" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink-muted, #475569)">' + L + '</text>' +
-      '<text x="372" y="226" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="600" fill="var(--ink, #0F172A)">' + R + '</text>'
+      '<rect x="328" y="102" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<circle cx="372" cy="142" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<text x="372" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--ink, #0F172A)">3</text>' +
+      // Bottom anchor labels with clean width & 2-line wrap
+      renderSvgText(spec.leftLabel, 108, 224, { maxWidth: 168, fontSize: 13.5, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 372, 224, { maxWidth: 168, fontSize: 13.5, maxLines: 2 })
     );
   }
 
   /**
    * Renders a crisp, CSP-safe Brilliant.org / Notion geometric SVG visual diagram (480x320).
-   * Backward-compatible when called with 1 argument (`renderConceptSvg(vocab)`)
-   * or 2 arguments (`renderConceptSvg(vocab, manifestEntry)`).
+   * Backward-compatible with 1, 2, or 3 arguments:
+   *   renderConceptSvg(vocab)
+   *   renderConceptSvg(vocab, manifestEntry)
+   *   renderConceptSvg(vocab, manifestEntry, opts)  // e.g. { hideWord: true, standalone: false }
+   * By default omits role="img" (using aria-hidden="true" focusable="false") so wrapping
+   * inside <figure role="img" aria-label="..."> never creates nested role="img" conflicts.
    */
-  function renderConceptSvg(vocab, manifestEntry) {
+  function renderConceptSvg(vocab, manifestEntry, opts) {
     var v = vocab || {};
-    var spec = inferDiagramSpec(v, manifestEntry);
+    var o = opts || {};
+    var spec = inferDiagramSpec(v, manifestEntry, o);
     var body = '';
 
     switch (spec.archetype) {
@@ -893,11 +1058,22 @@
       default:                 body = renderFocusLens(spec); break;
     }
 
-    var ariaText = spec.title + ': ' + spec.leftLabel + ' / ' + spec.rightLabel;
+    var isStandalone = !!(o.standalone === true && !o.insideFigure);
+    var ariaAttrs;
+    if (isStandalone) {
+      var ariaText = spec.hideWord
+        ? (spec.title + ': ' + spec.leftLabel + ' / ' + spec.rightLabel)
+        : (spec.title + ': ' + spec.leftLabel + ' / ' + spec.rightLabel);
+      ariaAttrs = ' role="img" aria-label="' + escapeXml(ariaText) + '"';
+    } else {
+      ariaAttrs = ' aria-hidden="true" focusable="false"';
+    }
+
     return (
-      '<svg class="vocab-diagram-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" width="480" height="320" role="img" aria-label="' +
-      escapeXml(ariaText) +
-      '" data-archetype="' + escapeXml(spec.archetype) + '">' +
+      '<svg class="vocab-diagram-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" width="480" height="320"' +
+      ariaAttrs +
+      ' data-archetype="' + escapeXml(spec.archetype) + '"' +
+      (spec.hideWord ? ' data-masked="1"' : '') + '>' +
         renderCanvasChrome() +
         body +
       '</svg>'
@@ -1015,8 +1191,11 @@
       if (compact) diagClasses.push('vocab-media--compact');
       if (hideWord) diagClasses.push('vocab-media--clue');
       if (extraClass) diagClasses.push(extraClass);
-      return '<figure class="' + diagClasses.join(' ') + '">' +
-        renderConceptSvg(v, o.manifestEntry || v) +
+      var diagAria = hideWord
+        ? 'Sơ đồ khái niệm gợi ý từ vựng'
+        : ('Sơ đồ khái niệm: ' + String(v.en || 'từ vựng'));
+      return '<figure class="' + diagClasses.join(' ') + '" role="img" aria-label="' + escapeHtml(diagAria) + '">' +
+        renderConceptSvg(v, o.manifestEntry || v, { hideWord: hideWord, insideFigure: true }) +
       '</figure>';
     }
 
@@ -1154,6 +1333,7 @@
     DIAGRAM_ARCHETYPES: DIAGRAM_ARCHETYPES,
     classifyConcept: classifyConcept,
     inferDiagramSpec: inferDiagramSpec,
+    maskDiagramLabel: maskDiagramLabel,
     isSafeImageUrl: isSafeImageUrl,
     isSafeDataImageUrl: isSafeDataImageUrl,
     renderConceptSvg: renderConceptSvg,

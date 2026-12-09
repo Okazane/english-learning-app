@@ -106,7 +106,9 @@ function cleanExplanationHtml(html) {
     .replace(/\s+style="[^"]*"/gi, '')
     .replace(/[📌🔗💡🔊🔥]/gu, '')
     .replace(/Mẹo thi Lớp 8\s*:/gi, 'Mẹo ghi nhớ nhanh:')
-    .replace(/\b(Lớp 8|Grade 8)\b/gi, 'nền tảng')
+    .replace(/\bin Grade 7\b/gi, 'last year')
+    .replace(/\bwe were in Grade 3\b/gi, 'we were children')
+    .replace(/\b(Lớp 8|Grade 8|Grade 7|Grade 3)\b/gi, 'nền tảng')
     .replace(/➔/g, '→')
     .replace(/->/g, '→')
     .trim();
@@ -117,7 +119,9 @@ function cleanText(str) {
   return String(str)
     .replace(/[📌🔗💡🔊🔥]/gu, '')
     .replace(/Mẹo thi Lớp 8\s*:/gi, 'Mẹo ghi nhớ nhanh:')
-    .replace(/\b(Lớp 8|Grade 8)\b/gi, 'nền tảng')
+    .replace(/\bin Grade 7\b/gi, 'last year')
+    .replace(/\bwe were in Grade 3\b/gi, 'we were children')
+    .replace(/\b(Lớp 8|Grade 8|Grade 7|Grade 3)\b/gi, 'nền tảng')
     .replace(/➔/g, '→')
     .replace(/->/g, '→')
     .trim();
@@ -164,6 +168,17 @@ const PART_SPECS = [
 const outDir = path.join(__dirname, '..', 'data');
 const outFile = path.join(outDir, 'curriculum.js');
 const legacyMapFile = path.join(outDir, 'legacy-id-map.json');
+const qidFreezeFile = path.join(outDir, 'qid-freeze-map.json');
+
+let qidFreezeMap = {};
+if (fs.existsSync(qidFreezeFile)) {
+  try {
+    qidFreezeMap = JSON.parse(fs.readFileSync(qidFreezeFile, 'utf8')) || {};
+  } catch (err) {
+    console.warn('Warning: could not read data/qid-freeze-map.json:', err.message);
+    qidFreezeMap = {};
+  }
+}
 
 function captureLegacyV3Snapshot() {
   if (!fs.existsSync(outFile)) return null;
@@ -609,22 +624,30 @@ baseDays.forEach((baseDay, idx) => {
   prevBaseDaysPool.push(oddDayObj);
 });
 
-// 3. Assign deterministic unique `qid` across ALL exercises on ALL 180 days
+// 3. Assign deterministic unique `qid` across ALL exercises on ALL 180 days (honoring data/qid-freeze-map.json)
 const usedQids = new Set();
+const reservedFrozenQids = new Set(Object.values(qidFreezeMap));
 const v4LookupBySignature = new Map();
 const allV4Qids = new Set();
 
 days.forEach(d => {
   for (const [field, part, getP, getA] of PART_SPECS) {
     const list = d.exercises[field];
-    list.forEach(q => {
+    list.forEach((q, idx) => {
       const prompt = getP(q);
       const answer = getA(q);
-      const baseQid = computeBaseQid(d.day, part, prompt, answer);
-      let qid = baseQid;
-      let suffix = 2;
-      while (usedQids.has(qid)) {
-        qid = `${baseQid}_${suffix++}`;
+      const freezeKey = `${d.day}:${part}:${idx}`;
+      const frozenQid = typeof qidFreezeMap[freezeKey] === 'string' ? qidFreezeMap[freezeKey] : '';
+      let qid;
+      if (frozenQid && !usedQids.has(frozenQid)) {
+        qid = frozenQid;
+      } else {
+        const baseQid = computeBaseQid(d.day, part, prompt, answer);
+        qid = baseQid;
+        let suffix = 2;
+        while (usedQids.has(qid) || reservedFrozenQids.has(qid)) {
+          qid = `${baseQid}_${suffix++}`;
+        }
       }
       usedQids.add(qid);
       allV4Qids.add(qid);

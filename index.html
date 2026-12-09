@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>English Learning App | Lộ trình 180 ngày từ A1 đến B2</title>
 <meta name="description" content="Hệ thống tự học tiếng Anh Offline-First 180 ngày từ A1 đến B2: 1.142 từ vựng lõi có ảnh thực tế và sơ đồ khái niệm, 72 chủ điểm ngữ pháp, hội thoại thực tế, bài tập dẫn dắt và ôn tập SRS thông minh.">
-<meta name="theme-color" content="#1D4ED8">
+<meta name="theme-color" content="#1D4ED8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1220" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%231D4ED8%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FAFBFC%27%3EE%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
@@ -110,6 +111,7 @@
         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flame"/></svg>
         <span class="tabular-num" id="topbar-streak-count">0</span>
       </a>
+      <button class="topbar-account-btn" id="topbar-account-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">Đăng nhập</button>
       <button class="btn btn-icon" id="theme-toggle" type="button" aria-label="Chuyển chế độ giao diện sáng hoặc tối" aria-pressed="false">
         <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
         <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
@@ -238,8 +240,9 @@
           <p class="field-hint" id="srs-queue-meta">Đang kiểm tra hàng đợi ôn tập...</p>
         </div>
         <div class="panel-tools">
-          <div class="segmented" id="srs-review-mode-seg" role="group" aria-label="Chế độ lật thẻ từ vựng">
+          <div class="segmented" id="srs-review-mode-seg" role="group" aria-label="Chế độ ôn thẻ từ vựng">
             <button class="seg is-active" type="button" data-review-mode="visual" aria-pressed="true">Ảnh → Từ</button>
+            <button class="seg" type="button" data-review-mode="typing" aria-pressed="false">Nghe → Gõ từ</button>
             <button class="seg" type="button" data-review-mode="word" aria-pressed="false">Từ → Nghĩa</button>
           </div>
           <button class="text-action" id="srs-refresh-btn" type="button">Làm mới</button>
@@ -361,6 +364,45 @@
     </div>
 
     <div class="profile-grid">
+      <section class="profile-section profile-span-2" id="profile-cloud-section" aria-labelledby="cloud-sync-heading">
+        <div class="subpanel-head">
+          <h2 class="section-heading" id="cloud-sync-heading">Tài khoản đồng bộ đám mây</h2>
+        </div>
+
+        <div class="account-cloud-row" id="cloud-guest-panel">
+          <div>
+            <p class="cloud-sync-meta" id="cloud-guest-meta">Chưa đăng nhập. Dữ liệu đang lưu cục bộ trên thiết bị này.</p>
+            <p class="field-hint">Đăng nhập để đồng bộ tiến độ học tập hai chiều giữa điện thoại và máy tính.</p>
+          </div>
+          <div class="db-actions">
+            <button class="btn btn-primary btn-sm" id="cloud-open-auth-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">Đăng nhập</button>
+          </div>
+        </div>
+
+        <div id="cloud-signed-in-panel" hidden>
+          <div class="account-cloud-row">
+            <div>
+              <p class="sub-heading" id="cloud-account-email"></p>
+              <p class="cloud-sync-meta" id="cloud-sync-status-text" role="status" aria-live="polite">Đã kết nối tài khoản đồng bộ</p>
+            </div>
+            <div class="db-actions">
+              <button class="btn btn-primary btn-sm" id="cloud-sync-now-btn" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-sync"/></svg>
+                <span>Đồng bộ ngay</span>
+              </button>
+              <button class="btn btn-primary btn-sm" id="cloud-reauth-btn" type="button" hidden>Đăng nhập lại</button>
+            </div>
+          </div>
+          <div class="db-actions">
+            <button class="text-action" id="cloud-change-pw-btn" type="button">Đổi mật khẩu</button>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <button class="text-action" id="cloud-logout-btn" type="button">Đăng xuất</button>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <button class="text-action text-action-danger" id="cloud-delete-account-btn" type="button">Xóa tài khoản</button>
+          </div>
+        </div>
+      </section>
+
       <section class="profile-section profile-span-2" aria-labelledby="prefs-heading">
         <div class="subpanel-head">
           <h2 class="section-heading" id="prefs-heading">Tùy chọn học tập</h2>
@@ -445,7 +487,8 @@
         <div class="heatmap-block">
           <h3 class="sub-heading">Biểu đồ chuyên cần 12 tuần gần nhất</h3>
           <div class="heatmap-wrap">
-            <div class="hm-grid" id="activity-heatmap" role="img" aria-label="Biểu đồ hoạt động học tập 12 tuần"></div>
+            <div class="hm-months" id="activity-heatmap-months" aria-hidden="true"></div>
+            <div class="hm-grid" id="activity-heatmap" role="group" aria-label="Biểu đồ hoạt động học tập 12 tuần"></div>
             <div class="hm-legend">
               <span>Ít</span>
               <span class="hm-cell"></span>
@@ -489,6 +532,19 @@
           <span class="meta-text" id="db-storage-mode">IndexedDB</span>
         </div>
         <p class="field-hint">Hỗ trợ nhập cả bản sao lưu v1 và v2. Nên xuất bản sao lưu định kỳ mỗi 7 ngày.</p>
+        <div class="prefs-toggles">
+          <label class="toggle-check">
+            <input type="checkbox" id="export-include-media-check">
+            <span>Bao gồm ảnh cá nhân khi xuất sao lưu</span>
+          </label>
+        </div>
+        <div class="field">
+          <span class="field-label">Chế độ khi nhập tệp sao lưu</span>
+          <div class="segmented" id="backup-import-mode-seg" role="group" aria-label="Chế độ khi nhập sao lưu">
+            <button class="seg is-active" type="button" data-import-mode="merge" aria-pressed="true">Gộp</button>
+            <button class="seg" type="button" data-import-mode="replace" aria-pressed="false">Thay thế mọi thiết bị</button>
+          </div>
+        </div>
         <div class="db-actions">
           <button class="btn btn-primary btn-sm" id="export-backup-btn" type="button">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-download"/></svg>
@@ -499,10 +555,14 @@
             <span>Nhập sao lưu</span>
           </button>
           <input type="file" id="import-backup-input" accept=".json,application/json" hidden>
+        </div>
+        <div class="db-actions">
           <button class="text-action text-action-danger" id="clear-data-btn" type="button">
             <svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"/></svg>
-            <span>Xoá dữ liệu</span>
+            <span>Xóa trên máy này</span>
           </button>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <button class="text-action text-action-danger" id="reset-everywhere-btn" type="button">Đặt lại tiến độ trên mọi thiết bị</button>
         </div>
         <p class="sync-status" id="backup-status" role="status" aria-live="polite"></p>
 
@@ -620,7 +680,7 @@
     <div class="modal-body">
       <div class="media-dialog-preview" id="media-dialog-preview"></div>
       <div class="media-paste-zone" id="media-paste-zone" tabindex="0">
-        <p class="media-paste-text">Tải ảnh từ thiết bị hoặc nhấn <strong>Ctrl+V</strong> để dán trực tiếp từ bộ nhớ tạm. Ảnh tự động nén gọn 480×320 lưu 100% offline.</p>
+        <p class="media-paste-text">Kéo thả ảnh vào đây, tải từ thiết bị hoặc nhấn <strong>Ctrl+V</strong> để dán trực tiếp từ bộ nhớ tạm. Ảnh tự động nén gọn 480×320 lưu 100% offline.</p>
         <input type="file" id="media-file-input" accept="image/*" hidden>
         <button class="btn btn-primary btn-sm" id="media-upload-btn" type="button">
           <svg class="icon icon-sm" aria-hidden="true"><use href="#i-upload"/></svg>
@@ -637,9 +697,206 @@
   </div>
 </dialog>
 
+<!-- Native Dialog: Cloud Account & 2-Way Sync Auth -->
+<dialog class="auth-dialog" id="auth-dialog" aria-labelledby="auth-dialog-title">
+  <div class="auth-dialog-inner">
+    <header class="modal-head">
+      <h2 class="modal-title" id="auth-dialog-title">Tài khoản đồng bộ</h2>
+      <button class="btn btn-icon btn-sm" id="auth-dialog-close" type="button" aria-label="Đóng hộp thoại tài khoản">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+    </header>
+    <div class="modal-body">
+      <!-- Auth Forms View: Login / Register / Recover -->
+      <div id="auth-forms-view">
+        <div class="segmented auth-tabs" id="auth-mode-tabs" role="tablist" aria-label="Chế độ tài khoản">
+          <button class="seg is-active" type="button" role="tab" data-auth-mode="login" aria-selected="true" aria-controls="auth-login-form">Đăng nhập</button>
+          <button class="seg" type="button" role="tab" data-auth-mode="register" aria-selected="false" aria-controls="auth-register-form">Tạo tài khoản</button>
+          <button class="seg" type="button" role="tab" data-auth-mode="recover" aria-selected="false" aria-controls="auth-recover-form">Khôi phục</button>
+        </div>
+
+        <form class="auth-form" id="auth-login-form" method="post">
+          <div class="field">
+            <label class="field-label" for="auth-login-email">Email (dùng làm tên đăng nhập)</label>
+            <input class="input" id="auth-login-email" name="email" type="email" required autocomplete="username" maxlength="200" placeholder="ten@example.com">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-login-password">Mật khẩu</label>
+            <input class="input" id="auth-login-password" name="password" type="password" required autocomplete="current-password" minlength="8" maxlength="256">
+          </div>
+          <button class="btn btn-primary" id="auth-login-submit" type="submit">Đăng nhập</button>
+          <p class="field-hint">Đồng bộ tiến độ học tập giữa các thiết bị. Mật khẩu được bảo vệ cục bộ trên trình duyệt trước khi gửi.</p>
+        </form>
+
+        <form class="auth-form" id="auth-register-form" method="post" hidden>
+          <div class="field">
+            <label class="field-label" for="auth-reg-email">Email (dùng làm tên đăng nhập)</label>
+            <input class="input" id="auth-reg-email" name="email" type="email" required autocomplete="username" maxlength="200" placeholder="ten@example.com">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-reg-name">Tên hiển thị (tùy chọn)</label>
+            <input class="input" id="auth-reg-name" name="displayName" type="text" autocomplete="name" maxlength="120" placeholder="Ví dụ: Danh">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-reg-password">Mật khẩu (tối thiểu 8 ký tự)</label>
+            <input class="input" id="auth-reg-password" name="password" type="password" required autocomplete="new-password" minlength="8" maxlength="256">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-reg-confirm">Nhập lại mật khẩu</label>
+            <input class="input" id="auth-reg-confirm" name="passwordConfirm" type="password" required autocomplete="new-password" minlength="8" maxlength="256">
+          </div>
+          <button class="btn btn-primary" id="auth-reg-submit" type="submit">Tạo tài khoản</button>
+          <p class="field-hint">Hệ thống không gửi email khôi phục. Sau khi đăng ký, bạn sẽ nhận một mã khôi phục hiển thị duy nhất một lần.</p>
+        </form>
+
+        <form class="auth-form" id="auth-recover-form" method="post" hidden>
+          <p class="field-hint">Không có email khôi phục. Nếu mất cả mật khẩu và mã khôi phục, bạn có thể tạo tài khoản mới; tiến độ trên máy này vẫn còn và sẽ được gộp vào tài khoản mới.</p>
+          <div class="field">
+            <label class="field-label" for="auth-rec-email">Email (dùng làm tên đăng nhập)</label>
+            <input class="input" id="auth-rec-email" name="email" type="email" required autocomplete="username" maxlength="200" placeholder="ten@example.com">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-rec-code">Mã khôi phục (20 ký tự)</label>
+            <input class="input" id="auth-rec-code" name="recoveryCode" type="text" required autocomplete="off" spellcheck="false" maxlength="32" placeholder="XXXXX-XXXXX-XXXXX-XXXXX">
+          </div>
+          <div class="field">
+            <label class="field-label" for="auth-rec-password">Mật khẩu mới (tối thiểu 8 ký tự)</label>
+            <input class="input" id="auth-rec-password" name="newPassword" type="password" required autocomplete="new-password" minlength="8" maxlength="256">
+          </div>
+          <button class="btn btn-primary" id="auth-rec-submit" type="submit">Đặt lại mật khẩu</button>
+        </form>
+      </div>
+
+      <!-- One-Time Recovery Code View (Registration / Recovery Success) -->
+      <div class="auth-form" id="auth-recovery-view" hidden>
+        <p class="sub-heading">Lưu mã khôi phục của bạn ngay bây giờ</p>
+        <p class="field-hint">Mã này chỉ hiển thị một lần duy nhất vì hệ thống không có email khôi phục. Nếu mất cả mật khẩu và mã này, bạn vẫn giữ nguyên dữ liệu học cục bộ trên thiết bị và có thể tạo tài khoản mới để gộp tiến độ.</p>
+        <div class="recovery-code-box">
+          <code id="auth-recovery-code-text" class="recovery-code-value tabular-num"></code>
+          <div class="recovery-code-actions">
+            <button class="btn btn-ghost btn-sm" id="auth-recovery-copy-btn" type="button">Sao chép mã</button>
+            <button class="btn btn-ghost btn-sm" id="auth-recovery-download-btn" type="button">Tải tệp .txt</button>
+          </div>
+        </div>
+        <label class="toggle-check">
+          <input type="checkbox" id="auth-recovery-saved-check">
+          <span>Tôi đã lưu mã khôi phục</span>
+        </label>
+        <button class="btn btn-primary" id="auth-recovery-done-btn" type="button" disabled>Hoàn tất</button>
+      </div>
+
+      <!-- Shared-PC Ownership Conflict Prompt -->
+      <div class="auth-form" id="auth-conflict-view" hidden>
+        <p class="sub-heading" id="auth-conflict-heading">Xác nhận dữ liệu trên thiết bị</p>
+        <p class="field-hint" id="auth-conflict-desc"></p>
+        <div class="auth-form" id="auth-conflict-guest-actions" hidden>
+          <button class="btn btn-primary" id="auth-conflict-merge-btn" type="button">Gộp tiến độ trên máy này vào tài khoản (khuyên dùng)</button>
+          <button class="btn btn-ghost" id="auth-conflict-cloud-only-btn" type="button">Chỉ dùng dữ liệu tài khoản</button>
+          <button class="text-action" id="auth-conflict-guest-cancel-btn" type="button">Hủy đăng nhập</button>
+        </div>
+        <div class="auth-form" id="auth-conflict-foreign-actions" hidden>
+          <button class="btn btn-ghost" id="auth-conflict-export-prev-btn" type="button">Xuất bản sao lưu của tài khoản trước (.json)</button>
+          <button class="btn btn-primary" id="auth-conflict-wipe-adopt-btn" type="button">Xóa dữ liệu máy này và tải tài khoản mới</button>
+          <button class="text-action" id="auth-conflict-foreign-cancel-btn" type="button">Hủy</button>
+        </div>
+      </div>
+
+      <!-- Signed-in Quick Account Summary View -->
+      <div class="auth-form" id="auth-account-view" hidden>
+        <div>
+          <p class="sub-heading" id="auth-account-email"></p>
+          <p class="cloud-sync-meta" id="auth-account-sync-meta"></p>
+        </div>
+        <div class="db-actions">
+          <button class="btn btn-primary btn-sm" id="auth-quick-sync-btn" type="button">Đồng bộ ngay</button>
+          <a class="btn btn-ghost btn-sm" id="auth-goto-profile-link" href="#/profile">Mở mục Hồ sơ</a>
+        </div>
+        <div class="db-actions">
+          <button class="text-action" id="auth-quick-pw-btn" type="button">Đổi mật khẩu</button>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <button class="text-action" id="auth-quick-logout-btn" type="button">Đăng xuất</button>
+        </div>
+      </div>
+
+      <!-- Change Password View -->
+      <form class="auth-form" id="auth-password-form" method="post" hidden>
+        <div class="field">
+          <label class="field-label" for="auth-pw-email">Email (dùng làm tên đăng nhập)</label>
+          <input class="input" id="auth-pw-email" name="email" type="email" autocomplete="username" readonly>
+        </div>
+        <div class="field">
+          <label class="field-label" for="auth-pw-current">Mật khẩu hiện tại</label>
+          <input class="input" id="auth-pw-current" name="currentPassword" type="password" required autocomplete="current-password" minlength="8" maxlength="256">
+        </div>
+        <div class="field">
+          <label class="field-label" for="auth-pw-new">Mật khẩu mới (tối thiểu 8 ký tự)</label>
+          <input class="input" id="auth-pw-new" name="newPassword" type="password" required autocomplete="new-password" minlength="8" maxlength="256">
+        </div>
+        <div class="field">
+          <label class="field-label" for="auth-pw-confirm">Nhập lại mật khẩu mới</label>
+          <input class="input" id="auth-pw-confirm" name="newPasswordConfirm" type="password" required autocomplete="new-password" minlength="8" maxlength="256">
+        </div>
+        <div class="db-actions">
+          <button class="btn btn-primary" id="auth-pw-submit" type="submit">Cập nhật mật khẩu</button>
+          <button class="text-action" id="auth-pw-cancel-btn" type="button">Hủy</button>
+        </div>
+      </form>
+
+      <!-- Logout Confirmation View -->
+      <div class="auth-form" id="auth-logout-view" hidden>
+        <p class="field-hint">Ứng dụng sẽ cố gắng đẩy các thay đổi mới nhất lên đám mây trước khi đăng xuất.</p>
+        <div class="field" role="radiogroup" aria-label="Xử lý dữ liệu cục bộ khi đăng xuất">
+          <label class="toggle-check">
+            <input type="radio" name="auth-logout-local" id="auth-logout-clear-radio" value="clear" checked>
+            <span>Xóa dữ liệu khỏi máy này (khuyên dùng trên máy dùng chung)</span>
+          </label>
+          <label class="toggle-check">
+            <input type="radio" name="auth-logout-local" id="auth-logout-keep-radio" value="keep">
+            <span>Giữ lại trên máy này (dữ liệu vẫn gắn với tài khoản hiện tại)</span>
+          </label>
+        </div>
+        <div class="db-actions">
+          <button class="btn btn-primary" id="auth-logout-confirm-btn" type="button">Xác nhận đăng xuất</button>
+          <button class="text-action" id="auth-logout-cancel-btn" type="button">Hủy</button>
+        </div>
+        <div class="db-actions" id="auth-logout-unsynced-actions" hidden>
+          <button class="btn btn-ghost btn-sm" id="auth-logout-export-btn" type="button">Xuất sao lưu (.json)</button>
+          <button class="text-action text-action-danger" id="auth-logout-force-btn" type="button">Vẫn đăng xuất</button>
+        </div>
+      </div>
+
+      <!-- Delete Account Confirmation View -->
+      <form class="auth-form" id="auth-delete-form" method="post" hidden>
+        <p class="field-hint">Hành động này xóa vĩnh viễn tài khoản, phiên đăng nhập và bản sao lưu trên đám mây. Không thể hoàn tác.</p>
+        <div class="field">
+          <label class="field-label" for="auth-del-email">Email (dùng làm tên đăng nhập)</label>
+          <input class="input" id="auth-del-email" name="email" type="email" autocomplete="username" readonly>
+        </div>
+        <div class="field">
+          <label class="field-label" for="auth-del-password">Nhập mật khẩu để xác nhận</label>
+          <input class="input" id="auth-del-password" name="password" type="password" required autocomplete="current-password" minlength="8" maxlength="256">
+        </div>
+        <label class="toggle-check">
+          <input type="checkbox" id="auth-del-clear-local" checked>
+          <span>Xóa luôn dữ liệu học tập trên thiết bị này</span>
+        </label>
+        <div class="db-actions">
+          <button class="btn btn-primary" id="auth-del-submit" type="submit">Xóa vĩnh viễn tài khoản</button>
+          <button class="text-action" id="auth-del-cancel-btn" type="button">Hủy</button>
+        </div>
+      </form>
+
+      <p class="sync-status" id="auth-dialog-status" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
 <script src="assets/vendor/dexie.min.js"></script>
 <script src="assets/data-loader.js"></script>
 <script src="assets/db.js"></script>
+<script src="assets/cloud-sync.js"></script>
 <script src="assets/audio.js"></script>
 <script src="assets/vocab-concepts.js"></script>
 <script src="assets/app.js"></script>

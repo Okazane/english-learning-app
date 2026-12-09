@@ -49,10 +49,10 @@ if (c.meta.syncUrl !== '') {
   err(`syncUrl not empty: ${JSON.stringify(c.meta.syncUrl)}`);
 }
 
-// 2. Global hygiene lint: 0 "Lớp 8" / "Grade 8", 0 ASCII "->", 0 inline style=
+// 2. Global hygiene lint: 0 "Lớp 8" / "Grade 8" / "Grade 7" / "Grade 3", 0 ASCII "->", 0 inline style=
 const fullJson = JSON.stringify(c);
-if (/lớp 8|lop 8|grade 8/i.test(fullJson)) {
-  err('Found forbidden legacy string "Lớp 8" or "Grade 8" in curriculum data');
+if (/lớp 8|lop 8|grade 8|grade 7|grade 3/i.test(fullJson)) {
+  err('Found forbidden legacy string "Lớp 8", "Grade 8", "Grade 7", or "Grade 3" in curriculum data');
 }
 if (fullJson.includes('->')) {
   err('Found forbidden ASCII "->" in curriculum data (must use Unicode "→")');
@@ -311,16 +311,46 @@ if (!fs.existsSync(legacyMapPath)) {
   }
 }
 
+// 5. QID-superset regression check against data/qid-freeze-map.json
+const qidFreezePath = path.join(__dirname, '..', 'data', 'qid-freeze-map.json');
+let frozenQidCount = 0;
+if (!fs.existsSync(qidFreezePath)) {
+  err('Missing data/qid-freeze-map.json');
+} else {
+  const freezeMap = JSON.parse(fs.readFileSync(qidFreezePath, 'utf8'));
+  const freezeEntries = Object.entries(freezeMap || {});
+  frozenQidCount = freezeEntries.length;
+  if (frozenQidCount < 5038) {
+    err(`Expected >= 5038 frozen QIDs in data/qid-freeze-map.json, got ${frozenQidCount}`);
+  }
+  const seenFrozenQids = new Set();
+  for (const [slotKey, frozenQid] of freezeEntries) {
+    if (!/^\d+:(mc|fill|build|trans|review):\d+$/.test(slotKey)) {
+      err(`Invalid slot key in qid-freeze-map.json: ${slotKey}`);
+    }
+    if (!/^q_[0-9a-f]{8}(_\d+)?$/.test(String(frozenQid))) {
+      err(`Invalid frozen qid in qid-freeze-map.json for ${slotKey}: ${frozenQid}`);
+    }
+    if (seenFrozenQids.has(frozenQid)) {
+      err(`Duplicate frozen qid in qid-freeze-map.json: ${frozenQid}`);
+    }
+    seenFrozenQids.add(frozenQid);
+    if (!allQids.has(frozenQid)) {
+      err(`QID regression: frozen qid ${frozenQid} (${slotKey}) is missing from data/curriculum.js`);
+    }
+  }
+}
+
 console.log(
   `days=${c.days.length} (lessons=${c.days.length - nPractice - nExam}, exams=${nExam}, practice=${nPractice}) ` +
   `stages=${c.stages.length} coreVocab=${nv} uniqueVids=${seenVids.size} ` +
-  `exercises=${nq} uniqueQids=${allQids.size} evenDayRange=${minEvenQ}-${maxEvenQ} ` +
+  `exercises=${nq} uniqueQids=${allQids.size} frozenQids=${frozenQidCount} evenDayRange=${minEvenQ}-${maxEvenQ} ` +
   `mcExpl=${nMcWithExpl}/${nMcTotal} buildExpl=${nBuildWithExpl}/${nBuildTotal} ` +
   `legacyMap=${legacyMapCount} contentVersion=${c.meta.contentVersion}`
 );
 console.log(
   errors
     ? `FAILED: ${errors} errors`
-    : 'OK: 180 days, 6 stages, 1142 unique core vocab (vid), 0 synthetic vocab, 0 duplicate Odd/Even exercises, 100% unique qid, 100% MC/build explanations, 0 "Lớp 8", 0 "->", 0 leaked hints'
+    : 'OK: 180 days, 6 stages, 1142 unique core vocab (vid), 0 synthetic vocab, 0 duplicate Odd/Even exercises, 100% unique & frozen qid superset, 100% MC/build explanations, 0 "Lớp 8"/"Grade 7"/"Grade 3", 0 "->", 0 leaked hints'
 );
 process.exit(errors ? 1 : 0);

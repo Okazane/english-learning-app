@@ -1,7 +1,7 @@
-/* English Learning App — Local IndexedDB Layer (Dexie.js v4 -> Schema v3),
- * Unified Anti-Avalanche SRS Engine (Vocab + Mistakes), Draft Autosave, Study Logs,
- * Settings, Annotations, Custom Vocab Media, Word-Level Contraction-Aware Diff,
- * .json Backup v1/v2 Validator & Hardened Sync Engine.
+/* English Learning App — Local IndexedDB Layer (Dexie.js v4 -> Schema v4),
+ * Unified Anti-Avalanche SRS Engine (Vocab + Mistakes), Draft Autosave, Study Logs G-Counter,
+ * Pure Streak Engine, Settings, Annotations + Tombstones, Custom Vocab Media,
+ * Word-Level Contraction-Aware Diff, .json Backup v1/v2 Validator & HLC Compact v3 Sync Engine.
  * Works both in the browser (window.EngDB & window.VocabDB) and in Node.js test suites (module.exports).
  */
 (function (root, factory) {
@@ -15,12 +15,15 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
 
-  var MAX_BACKUP_BYTES = 5 * 1024 * 1024; // 5 MB strict limit
-  var MAX_CUSTOM_IMAGE_BYTES = 250 * 1024; // 250 KB strict limit per custom vocab image
-  var CUSTOM_IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i;
+  var MAX_BACKUP_BYTES = 15 * 1024 * 1024; // 15 MB limit for local .json import with media
+  var MAX_CUSTOM_MEDIA_BYTES = 80 * 1024; // 80 KB unified limit per custom vocab image
+  var MAX_CUSTOM_IMAGE_BYTES = MAX_CUSTOM_MEDIA_BYTES;
+  var CUSTOM_IMAGE_DATA_URL_RE = /^data:image\/(webp|jpe?g|png|gif|avif);base64,[A-Za-z0-9+/=]+$/i;
+  var TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // 90-day tombstone GC window
   var TOTAL_DAYS_MAX = 180;
   var VALID_CEFR = ['A1', 'A2', 'A2+', 'B1', 'B1+', 'B2'];
   var VALID_PARTS = ['mc', 'fill', 'build', 'trans', 'review'];
+  var VALID_MEDIA_PREFS = { photo: true, diagram: true, custom: true, concept: true };
   var SYNC_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 
   var KEYS = {
@@ -39,7 +42,8 @@
     mastered: 'eng:mastered-vocab',
     vocabSrs: 'eng:vocab-srs',
     mistakes: 'eng:mistakes',
-    syncUrl: 'eng:sync-url'
+    syncUrl: 'eng:sync-url',
+    legacyMediaPrefs: 'ela_media_prefs'
   };
 
   var STAGE_RANGES = {
@@ -59,11 +63,12 @@
   var DEFAULT_SETTINGS = {
     fontSize: 'md',
     dailyGoalMinutes: 25,
-    ttsRate: 0.9,
+    ttsRate: 1.0,
     ttsAccent: 'en-US',
     showVocabImages: true,
     flashcardVisualClue: true,
-    lastBackupPromptDate: ''
+    lastBackupPromptDate: '',
+    mediaPrefs: {}
   };
   var ALLOWED_SETTINGS_KEYS = {
     fontSize: true,
@@ -72,7 +77,21 @@
     ttsAccent: true,
     showVocabImages: true,
     flashcardVisualClue: true,
-    lastBackupPromptDate: true
+    lastBackupPromptDate: true,
+    mediaPrefs: true
+  };
+  var ALLOWED_SYNC_META_KEYS = {
+    ownerUserId: true,
+    email: true,
+    displayName: true,
+    lastRev: true,
+    lastSyncedAt: true,
+    changeSeq: true,
+    syncedSeq: true,
+    deviceId: true,
+    clockOffset: true,
+    lastHlc: true,
+    resetEpoch: true
   };
 
   var buildMeta = {
@@ -343,7 +362,40 @@
       return av.some(function (x) { return uv.indexOf(x) !== -1; });
     });
   }
+  function resolveMcExpectedOption(qObj) {
+    if (!qObj || typeof qObj !== 'object') return '';
+    var rawAns = String(qObj.answer == null ? '' : qObj.answer).replace(/\*\*/g, '').trim();
+    var opts = Array.isArray(qObj.options) ? qObj.options : [];
+    if (!opts.length) return rawAns;
+    var i;
+    for (i = 0; i < opts.length; i++) {
+      if (String(opts[i]).trim() === rawAns) return String(opts[i]).trim();
+    }
+    var normRaw = normalizeAnswer(rawAns);
+    for (i = 0; i < opts.length; i++) {
+      if (normalizeAnswer(opts[i]) === normRaw) return String(opts[i]).trim();
+    }
+    if (rawAns.indexOf(' | ') !== -1) {
+      var slashRestored = rawAns.replace(/\s+\|\s+/g, ' / ');
+      var normSlash = normalizeAnswer(slashRestored);
+      for (i = 0; i < opts.length; i++) {
+        if (String(opts[i]).trim() === slashRestored || normalizeAnswer(opts[i]) === normSlash) {
+          return String(opts[i]).trim();
+        }
+      }
+    }
+    if (typeof qObj.answerIndex === 'number' && Number.isInteger(qObj.answerIndex) && opts[qObj.answerIndex] != null) {
+      return String(opts[qObj.answerIndex]).trim();
+    }
+    var split = splitAlternatives(rawAns);
+    return split.length ? split[0].replace(/\*\*/g, '') : rawAns;
+  }
+
   function displayAnswer(q) {
+    if (q && Array.isArray(q.options) && q.options.length) {
+      var resolved = resolveMcExpectedOption(q);
+      if (resolved) return resolved;
+    }
     var l = splitAlternatives(q && q.answer);
     return l.length ? l[0].replace(/\*\*/g, '') : '';
   }
@@ -519,6 +571,19 @@
     return Math.round((utcA - utcB) / 86400000);
   }
 
+  function dateKeyToEpochDay(dk) {
+    var parts = dateKey(dk).split('-');
+    var utc = Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    return Math.floor(utc / 86400000);
+  }
+
+  function epochDayToDateKey(epochDay) {
+    var n = parseInt(epochDay, 10);
+    if (!Number.isFinite(n)) return dateKey();
+    var dt = new Date(n * 86400000);
+    return dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1) + '-' + pad2(dt.getUTCDate());
+  }
+
   function addDaysIso(days, baseDateStr) {
     if (baseDateStr) {
       var target = addLocalDays(baseDateStr, days);
@@ -649,6 +714,20 @@
     if (key === 'lastBackupPromptDate') {
       return (val === '' || (typeof val === 'string' && DATE_KEY_RE.test(val)))
         ? { ok: true, value: val } : { ok: false };
+    }
+    if (key === 'mediaPrefs') {
+      if (!isPlainSafeObject(val)) return { ok: false };
+      var mKeys = Object.keys(val);
+      if (mKeys.length > 2000) return { ok: false };
+      var cleanPrefs = {};
+      for (var mi = 0; mi < mKeys.length; mi++) {
+        var mk = mKeys[mi];
+        var mv = val[mk];
+        if (!isSafeString(mk, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(mk)) return { ok: false };
+        if (typeof mv !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_MEDIA_PREFS, mv)) return { ok: false };
+        cleanPrefs[mk] = mv;
+      }
+      return { ok: true, value: cleanPrefs };
     }
     return { ok: false };
   }
@@ -798,7 +877,8 @@
     for (var i = 0; i < rawObj.dayScores.length; i++) {
       var ds = rawObj.dayScores[i];
       if (!isPlainSafeObject(ds) || !onlyAllowedKeys(ds, {
-        day: true, score: true, total: true, pct: true, completed: true, updatedAt: true
+        day: true, score: true, total: true, pct: true, completed: true, updatedAt: true,
+        firstAttemptAt: true, firstAttemptScore: true, firstAttemptTotal: true, hlc: true
       })) {
         return { ok: false, error: 'Bản ghi dayScores[' + i + '] không đúng cấu trúc.' };
       }
@@ -821,14 +901,40 @@
       if (!isValidIsoOrEmpty(ds.updatedAt)) {
         return { ok: false, error: 'Thời gian updatedAt trong dayScores[' + i + '] không hợp lệ.' };
       }
-      cleanScores.push({
+      var cleanDs = {
         day: ds.day,
         score: ds.score,
         total: ds.total,
         pct: Math.round(ds.pct),
         completed: ds.completed,
         updatedAt: ds.updatedAt || new Date().toISOString()
-      });
+      };
+      if (ds.firstAttemptAt !== undefined) {
+        if (!isValidIsoOrEmpty(ds.firstAttemptAt)) {
+          return { ok: false, error: 'firstAttemptAt trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        cleanDs.firstAttemptAt = ds.firstAttemptAt;
+      }
+      if (ds.firstAttemptTotal !== undefined) {
+        if (!isIntInRange(ds.firstAttemptTotal, 1, 500)) {
+          return { ok: false, error: 'firstAttemptTotal trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        cleanDs.firstAttemptTotal = ds.firstAttemptTotal;
+      }
+      if (ds.firstAttemptScore !== undefined) {
+        var faMax = cleanDs.firstAttemptTotal || ds.total;
+        if (!isIntInRange(ds.firstAttemptScore, 0, faMax)) {
+          return { ok: false, error: 'firstAttemptScore trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        cleanDs.firstAttemptScore = ds.firstAttemptScore;
+      }
+      if (ds.hlc !== undefined) {
+        if (!isFiniteNumInRange(ds.hlc, 0, 1e16)) {
+          return { ok: false, error: 'hlc trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        cleanDs.hlc = Math.floor(ds.hlc);
+      }
+      cleanScores.push(cleanDs);
     }
 
     // Validate vocabSrs
@@ -840,7 +946,7 @@
       : {
           word: true, vid: true, day: true, cefr: true, mastered: true, box: true,
           dueDate: true, nextReviewAt: true, intervalDays: true, lapses: true,
-          lowPriority: true, isCore: true, updatedAt: true
+          lowPriority: true, isCore: true, reviewCount: true, hlc: true, deviceId: true, updatedAt: true
         };
     var seenWords = {};
     var cleanVocab = [];
@@ -882,6 +988,9 @@
       var vLapses = 0;
       var vLowPriority = false;
       var vIsCore = true;
+      var vReviewCount = 0;
+      var vHlc = 0;
+      var vDeviceId = '';
 
       if (ver === 2) {
         if (vs.vid !== undefined) {
@@ -914,6 +1023,18 @@
           if (typeof vs.isCore !== 'boolean') return { ok: false, error: 'isCore tại vocabSrs[' + j + '] phải là boolean.' };
           vIsCore = vs.isCore;
         }
+        if (vs.reviewCount !== undefined) {
+          if (!isIntInRange(vs.reviewCount, 0, 1000000)) return { ok: false, error: 'reviewCount tại vocabSrs[' + j + '] không hợp lệ.' };
+          vReviewCount = vs.reviewCount;
+        }
+        if (vs.hlc !== undefined) {
+          if (!isFiniteNumInRange(vs.hlc, 0, 1e16)) return { ok: false, error: 'hlc tại vocabSrs[' + j + '] không hợp lệ.' };
+          vHlc = Math.floor(vs.hlc);
+        }
+        if (vs.deviceId !== undefined) {
+          if (!isSafeString(vs.deviceId, 0, 64)) return { ok: false, error: 'deviceId tại vocabSrs[' + j + '] không hợp lệ.' };
+          vDeviceId = vs.deviceId;
+        }
       }
 
       if (!vDueDate) {
@@ -942,6 +1063,9 @@
         lapses: vLapses,
         lowPriority: vLowPriority,
         isCore: vIsCore,
+        reviewCount: vReviewCount,
+        hlc: vHlc,
+        deviceId: vDeviceId,
         updatedAt: vs.updatedAt || new Date().toISOString()
       });
     }
@@ -960,7 +1084,7 @@
           id: true, qid: true, legacyId: true, day: true, cefr: true, part: true, prompt: true,
           userAnswer: true, answer: true, hint: true, options: true,
           wrongCount: true, box: true, dueDate: true, nextReviewAt: true,
-          intervalDays: true, lapses: true, resolved: true, updatedAt: true
+          intervalDays: true, lapses: true, resolved: true, hlc: true, deviceId: true, updatedAt: true
         };
     var seenMistakes = {};
     var cleanMistakes = [];
@@ -1038,6 +1162,12 @@
           if (!isIntInRange(mk.lapses, 0, 10000)) return { ok: false, error: 'lapses tại mistakes[' + mIdx + '] không hợp lệ.' };
           mLapses = mk.lapses;
         }
+        if (mk.hlc !== undefined && !isFiniteNumInRange(mk.hlc, 0, 1e16)) {
+          return { ok: false, error: 'hlc tại mistakes[' + mIdx + '] không hợp lệ.' };
+        }
+        if (mk.deviceId !== undefined && !isSafeString(mk.deviceId, 0, 64)) {
+          return { ok: false, error: 'deviceId tại mistakes[' + mIdx + '] không hợp lệ.' };
+        }
       }
       if (!mDueDate) {
         mDueDate = isoToLocalDateKey(mk.nextReviewAt, todayStr);
@@ -1073,6 +1203,8 @@
         intervalDays: mInterval,
         lapses: mLapses,
         resolved: mk.resolved,
+        hlc: (ver === 2 && typeof mk.hlc === 'number') ? Math.floor(mk.hlc) : 0,
+        deviceId: (ver === 2 && typeof mk.deviceId === 'string') ? mk.deviceId : '',
         updatedAt: mk.updatedAt || new Date().toISOString()
       };
       if (mLegacyId) rec.legacyId = mLegacyId;
@@ -1173,7 +1305,8 @@
         for (var li = 0; li < rawObj.studyLogs.length; li++) {
           var lg = rawObj.studyLogs[li];
           if (!isPlainSafeObject(lg) || !onlyAllowedKeys(lg, {
-            date: true, minutes: true, sessions: true, reviewedCards: true,
+            date: true, minutes: true, sessions: true, reviewedCards: true, cardsReviewed: true,
+            minutesByDevice: true, cardsByDevice: true, sessionsByDevice: true,
             firstAttemptRight: true, firstAttemptTotal: true, byPart: true
           })) {
             return { ok: false, error: 'Bản ghi studyLogs[' + li + '] không đúng cấu trúc.' };
@@ -1182,9 +1315,10 @@
             return { ok: false, error: 'Ngày trong studyLogs[' + li + '] không hợp lệ hoặc trùng lặp.' };
           }
           seenLogDates[lg.date] = true;
+          var cardsVal = lg.reviewedCards !== undefined ? lg.reviewedCards : (lg.cardsReviewed !== undefined ? lg.cardsReviewed : 0);
           if (!isFiniteNumInRange(lg.minutes, 0, 1440) ||
               !isIntInRange(lg.sessions, 0, 500) ||
-              !isIntInRange(lg.reviewedCards, 0, 5000) ||
+              !isIntInRange(cardsVal, 0, 5000) ||
               !isIntInRange(lg.firstAttemptTotal, 0, 5000) ||
               !isIntInRange(lg.firstAttemptRight, 0, lg.firstAttemptTotal)) {
             return { ok: false, error: 'Số liệu thống kê trong studyLogs[' + li + '] không hợp lệ.' };
@@ -1205,15 +1339,25 @@
               }
             }
           }
-          cleanStudyLogs.push({
+          var cleanMinByDev = validateDeviceCounterMap(lg.minutesByDevice, 1440, false);
+          var cleanCardsByDev = validateDeviceCounterMap(lg.cardsByDevice, 5000, true);
+          var cleanSessByDev = validateDeviceCounterMap(lg.sessionsByDevice, 500, true);
+          if (!cleanMinByDev.ok || !cleanCardsByDev.ok || !cleanSessByDev.ok) {
+            return { ok: false, error: 'Bộ đếm theo thiết bị trong studyLogs[' + li + '] không hợp lệ.' };
+          }
+          cleanStudyLogs.push(normalizeStudyLog({
             date: lg.date,
             minutes: Math.round(lg.minutes * 10) / 10,
             sessions: lg.sessions,
-            reviewedCards: lg.reviewedCards,
+            reviewedCards: cardsVal,
+            cardsReviewed: cardsVal,
+            minutesByDevice: cleanMinByDev.map,
+            cardsByDevice: cleanCardsByDev.map,
+            sessionsByDevice: cleanSessByDev.map,
             firstAttemptRight: lg.firstAttemptRight,
             firstAttemptTotal: lg.firstAttemptTotal,
             byPart: cleanByPart
-          });
+          }));
         }
       }
 
@@ -1269,7 +1413,7 @@
         for (var ai = 0; ai < rawObj.annotations.length; ai++) {
           var an = rawObj.annotations[ai];
           if (!isPlainSafeObject(an) || !onlyAllowedKeys(an, {
-            id: true, kind: true, refId: true, bookmarked: true, note: true, updatedAt: true
+            id: true, kind: true, refId: true, bookmarked: true, note: true, hlc: true, deviceId: true, updatedAt: true
           })) {
             return { ok: false, error: 'Bản ghi annotations[' + ai + '] không đúng cấu trúc.' };
           }
@@ -1298,6 +1442,8 @@
             refId: an.refId,
             bookmarked: an.bookmarked,
             note: an.note || '',
+            hlc: (typeof an.hlc === 'number' && Number.isFinite(an.hlc) && an.hlc >= 0) ? Math.floor(an.hlc) : 0,
+            deviceId: (typeof an.deviceId === 'string' && an.deviceId.length <= 64) ? an.deviceId : '',
             updatedAt: an.updatedAt || new Date().toISOString()
           });
         }
@@ -1335,8 +1481,8 @@
             return { ok: false, error: 'Mã vid tại customMedia[' + cmi + '] không hợp lệ hoặc trùng lặp.' };
           }
           seenMediaVids[cm.vid] = true;
-          if (typeof cm.dataUrl !== 'string' || !CUSTOM_IMAGE_DATA_URL_RE.test(cm.dataUrl) || utf8ByteLength(cm.dataUrl) > MAX_CUSTOM_IMAGE_BYTES) {
-            return { ok: false, error: 'Dữ liệu ảnh dataUrl tại customMedia[' + cmi + '] không hợp lệ hoặc vượt quá 250KB.' };
+          if (typeof cm.dataUrl !== 'string' || !CUSTOM_IMAGE_DATA_URL_RE.test(cm.dataUrl) || utf8ByteLength(cm.dataUrl) > MAX_CUSTOM_MEDIA_BYTES) {
+            return { ok: false, error: 'Dữ liệu ảnh dataUrl tại customMedia[' + cmi + '] không hợp lệ hoặc vượt quá 80KB.' };
           }
           var cmLabel = cm.label == null ? 'Ảnh cá nhân' : cm.label;
           if (!isSafeString(cmLabel, 0, 120)) {
@@ -1401,7 +1547,7 @@
       return { ok: false, error: 'Tệp sao lưu trống.' };
     }
     if (bytes > MAX_BACKUP_BYTES) {
-      return { ok: false, error: 'Tệp sao lưu vượt quá giới hạn an toàn 5 MB.' };
+      return { ok: false, error: 'Tệp sao lưu vượt quá giới hạn an toàn 15 MB.' };
     }
     var cleanText = rawText.charCodeAt(0) === 0xFEFF ? rawText.slice(1) : rawText;
     if (!cleanText.trim()) {
@@ -1576,18 +1722,160 @@
   }
 
   /* ==========================================================================
-   * 7. State Mirror + Dexie v2 IndexedDB Engine (EnglishWorkbookDB)
+   * 7. State Mirror + Dexie v4 IndexedDB Engine (EnglishWorkbookDB)
    * ========================================================================== */
-  function makeEmptyStudyLog(dateStr) {
+  function generateDeviceId() {
+    try {
+      if (root && root.crypto && typeof root.crypto.getRandomValues === 'function') {
+        var bytes = new Uint8Array(9);
+        root.crypto.getRandomValues(bytes);
+        var hex = '';
+        for (var i = 0; i < bytes.length; i++) {
+          hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+        }
+        return 'd_' + hex;
+      }
+    } catch (e) {}
+    return 'd_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function makeDefaultSyncMeta() {
     return {
-      date: dateKey(dateStr),
-      minutes: 0,
-      sessions: 0,
-      reviewedCards: 0,
-      firstAttemptRight: 0,
-      firstAttemptTotal: 0,
-      byPart: { mc: [0, 0], fill: [0, 0], build: [0, 0], trans: [0, 0], review: [0, 0] }
+      ownerUserId: null,
+      email: '',
+      displayName: '',
+      lastRev: 0,
+      lastSyncedAt: null,
+      changeSeq: 0,
+      syncedSeq: 0,
+      deviceId: generateDeviceId(),
+      clockOffset: 0,
+      lastHlc: 0,
+      resetEpoch: 0
     };
+  }
+
+  function validateDeviceCounterMap(rawMap, maxVal, mustBeInt) {
+    if (rawMap === undefined) return { ok: true, map: null };
+    if (!isPlainSafeObject(rawMap)) return { ok: false, map: null };
+    var keys = Object.keys(rawMap);
+    if (keys.length > 64) return { ok: false, map: null };
+    var out = {};
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var v = rawMap[k];
+      if (!isSafeString(k, 1, 64) || !/^[A-Za-z0-9:_-]+$/.test(k)) return { ok: false, map: null };
+      if (mustBeInt) {
+        if (!isIntInRange(v, 0, maxVal)) return { ok: false, map: null };
+        out[k] = v;
+      } else {
+        if (!isFiniteNumInRange(v, 0, maxVal)) return { ok: false, map: null };
+        out[k] = Math.round(v * 10) / 10;
+      }
+    }
+    return { ok: true, map: out };
+  }
+
+  function sumCounterMap(map) {
+    if (!map || typeof map !== 'object') return 0;
+    var keys = Object.keys(map);
+    var sum = 0;
+    for (var i = 0; i < keys.length; i++) {
+      var n = Number(map[keys[i]]);
+      if (Number.isFinite(n) && n > 0) sum += n;
+    }
+    return sum;
+  }
+
+  function recomputeStudyLogTotals(log) {
+    if (!log || typeof log !== 'object') return log;
+    if (!log.minutesByDevice || typeof log.minutesByDevice !== 'object') log.minutesByDevice = {};
+    if (!log.cardsByDevice || typeof log.cardsByDevice !== 'object') log.cardsByDevice = {};
+    if (!log.sessionsByDevice || typeof log.sessionsByDevice !== 'object') log.sessionsByDevice = {};
+    var totalMin = Math.min(1440, Math.round(sumCounterMap(log.minutesByDevice) * 10) / 10);
+    var totalCards = Math.min(5000, Math.round(sumCounterMap(log.cardsByDevice)));
+    var totalSess = Math.min(500, Math.round(sumCounterMap(log.sessionsByDevice)));
+    log.minutes = totalMin;
+    log.cardsReviewed = totalCards;
+    log.reviewedCards = totalCards;
+    log.sessions = totalSess;
+    return log;
+  }
+
+  function normalizeStudyLog(raw, fallbackDate) {
+    var src = (raw && typeof raw === 'object') ? raw : {};
+    var dk = (typeof src.date === 'string' && DATE_KEY_RE.test(src.date)) ? src.date : dateKey(fallbackDate);
+
+    var minMap = {};
+    if (isPlainSafeObject(src.minutesByDevice)) {
+      Object.keys(src.minutesByDevice).forEach(function (k) {
+        var n = Number(src.minutesByDevice[k]);
+        if (!isForbiddenKey(k) && Number.isFinite(n) && n > 0) minMap[k] = Math.min(1440, Math.round(n * 10) / 10);
+      });
+    } else if (typeof src.minutes === 'number' && Number.isFinite(src.minutes) && src.minutes > 0) {
+      minMap.legacy = Math.min(1440, Math.round(src.minutes * 10) / 10);
+    }
+
+    var cardsMap = {};
+    var rawCards = src.cardsReviewed !== undefined ? src.cardsReviewed : src.reviewedCards;
+    if (isPlainSafeObject(src.cardsByDevice)) {
+      Object.keys(src.cardsByDevice).forEach(function (k) {
+        var n = Math.floor(Number(src.cardsByDevice[k]) || 0);
+        if (!isForbiddenKey(k) && n > 0) cardsMap[k] = Math.min(5000, n);
+      });
+    } else if (typeof rawCards === 'number' && Number.isFinite(rawCards) && rawCards > 0) {
+      cardsMap.legacy = Math.min(5000, Math.floor(rawCards));
+    }
+
+    var sessMap = {};
+    if (isPlainSafeObject(src.sessionsByDevice)) {
+      Object.keys(src.sessionsByDevice).forEach(function (k) {
+        var n = Math.floor(Number(src.sessionsByDevice[k]) || 0);
+        if (!isForbiddenKey(k) && n > 0) sessMap[k] = Math.min(500, n);
+      });
+    } else if (typeof src.sessions === 'number' && Number.isFinite(src.sessions) && src.sessions > 0) {
+      sessMap.legacy = Math.min(500, Math.floor(src.sessions));
+    }
+
+    var cleanByPart = { mc: [0, 0], fill: [0, 0], build: [0, 0], trans: [0, 0], review: [0, 0] };
+    if (src.byPart && typeof src.byPart === 'object') {
+      for (var pi = 0; pi < VALID_PARTS.length; pi++) {
+        var pk = VALID_PARTS[pi];
+        var pair = src.byPart[pk];
+        if (Array.isArray(pair) && pair.length === 2) {
+          var t = Math.min(5000, Math.max(0, Math.floor(Number(pair[1]) || 0)));
+          var r = Math.min(t, Math.max(0, Math.floor(Number(pair[0]) || 0)));
+          cleanByPart[pk] = [r, t];
+        }
+      }
+    }
+
+    var faTotal = Math.min(5000, Math.max(0, Math.floor(Number(src.firstAttemptTotal) || 0)));
+    var faRight = Math.min(faTotal, Math.max(0, Math.floor(Number(src.firstAttemptRight) || 0)));
+
+    return recomputeStudyLogTotals({
+      date: dk,
+      minutesByDevice: minMap,
+      cardsByDevice: cardsMap,
+      sessionsByDevice: sessMap,
+      minutes: 0,
+      cardsReviewed: 0,
+      reviewedCards: 0,
+      sessions: 0,
+      firstAttemptRight: faRight,
+      firstAttemptTotal: faTotal,
+      byPart: cleanByPart
+    });
+  }
+
+  function makeEmptyStudyLog(dateStr) {
+    return normalizeStudyLog({ date: dateKey(dateStr) }, dateStr);
+  }
+
+  function isStudyLogActive(rawLog) {
+    if (!rawLog || typeof rawLog !== 'object') return false;
+    var norm = (rawLog.minutesByDevice || rawLog.sessionsByDevice) ? recomputeStudyLogTotals(Object.assign({}, rawLog)) : normalizeStudyLog(rawLog);
+    return norm.minutes >= 10 || norm.sessions >= 1;
   }
 
   var state = {
@@ -1595,21 +1883,26 @@
       id: 'main',
       name: '',
       theme: 'light',
-      streak: { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
+      streak: { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
       lastDay: 0,
       syncUrl: '',
       skippedStages: {},
+      nameHlc: 0,
+      themeHlc: 0,
       migratedAt: null,
       updatedAt: new Date().toISOString()
     },
-    dayScores: {},   // day -> { day, score, total, pct, completed, updatedAt }
-    vocabSrs: {},    // word -> { word, vid, day, cefr, mastered, box, dueDate, nextReviewAt, intervalDays, lapses, lowPriority, isCore, updatedAt }
+    dayScores: {},   // day -> { day, score, total, pct, completed, firstAttemptAt?, firstAttemptScore?, firstAttemptTotal?, hlc?, updatedAt }
+    vocabSrs: {},    // word -> { word, vid, day, cefr, mastered, box, dueDate, nextReviewAt, intervalDays, lapses, reviewCount, hlc, deviceId, lowPriority, isCore, updatedAt }
     mistakes: {},    // id -> mistake record
     drafts: {},      // day -> draft record
-    studyLogs: {},   // 'YYYY-MM-DD' -> studyLog record
-    settings: Object.assign({}, DEFAULT_SETTINGS),
+    studyLogs: {},   // 'YYYY-MM-DD' -> studyLog record (with per-device G-counters)
+    settings: Object.assign({}, DEFAULT_SETTINGS, { mediaPrefs: {} }),
+    settingsHlc: {}, // key -> hlc number
     annotations: {}, // id -> annotation record
     customMedia: {}, // vid -> { vid, dataUrl, label, updatedAt }
+    tombstones: {},  // id ('table:recordKey') -> { id, table, recordKey, hlc, createdAt }
+    syncMeta: makeDefaultSyncMeta(),
     storageMode: canWriteLS ? 'localStorage' : 'In-Memory'
   };
 
@@ -1621,13 +1914,24 @@
     message: ''
   };
 
-  var dirtyBeforeReady = {
-    replacedAll: false,
-    profileFields: {},
-    dayScores: {},
-    vocabSrs: {},
-    mistakes: {}
-  };
+  function makeEmptyDirtyBeforeReady() {
+    return {
+      replacedAll: false,
+      profileFields: {},
+      dayScores: {},
+      vocabSrs: {},
+      mistakes: {},
+      drafts: {},
+      studyLogs: {},
+      settings: {},
+      annotations: {},
+      customMedia: {},
+      tombstones: {},
+      syncMeta: {}
+    };
+  }
+
+  var dirtyBeforeReady = makeEmptyDirtyBeforeReady();
 
   var listeners = [];
   function notify() {
@@ -1642,6 +1946,23 @@
     return function unsubscribe() {
       var idx = listeners.indexOf(fn);
       if (idx !== -1) listeners.splice(idx, 1);
+    };
+  }
+
+  var localChangeListeners = [];
+  function emitLocalChange() {
+    var seq = state.syncMeta.changeSeq;
+    for (var i = 0; i < localChangeListeners.length; i++) {
+      try { localChangeListeners[i](seq); } catch (e) {}
+    }
+  }
+  function onLocalChange(cb) {
+    if (typeof cb === 'function' && localChangeListeners.indexOf(cb) === -1) {
+      localChangeListeners.push(cb);
+    }
+    return function unsubscribe() {
+      var idx = localChangeListeners.indexOf(cb);
+      if (idx !== -1) localChangeListeners.splice(idx, 1);
     };
   }
 
@@ -1664,6 +1985,162 @@
   }
   function getStorageStatus() {
     return Object.assign({}, dbStatus, { storageMode: state.storageMode });
+  }
+
+  function getDeviceId() {
+    if (!state.syncMeta.deviceId) {
+      state.syncMeta.deviceId = generateDeviceId();
+    }
+    return state.syncMeta.deviceId;
+  }
+
+  function persistSyncMetaKeys(keys) {
+    if (writeLocked || !Array.isArray(keys) || !keys.length) return;
+    var rows = [];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!Object.prototype.hasOwnProperty.call(ALLOWED_SYNC_META_KEYS, k)) continue;
+      var row = { key: k, value: state.syncMeta[k] };
+      rows.push(row);
+      if (!isReady) dirtyBeforeReady.syncMeta[k] = row;
+    }
+    if (!rows.length) return;
+    if (db && db.syncMeta) {
+      db.syncMeta.bulkPut(rows).catch(handleWriteError);
+    }
+  }
+
+  function getSyncMeta() {
+    return Object.assign({}, state.syncMeta);
+  }
+
+  function setSyncMeta(patch) {
+    if (writeLocked || !patch || typeof patch !== 'object') return getSyncMeta();
+    var changedKeys = [];
+    var keys = Object.keys(patch);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!Object.prototype.hasOwnProperty.call(ALLOWED_SYNC_META_KEYS, k)) continue;
+      var v = patch[k];
+      if (k === 'ownerUserId') {
+        state.syncMeta.ownerUserId = (v === null || v === '') ? null : String(v).slice(0, 120);
+      } else if (k === 'email') {
+        state.syncMeta.email = String(v == null ? '' : v).replace(CONTROL_CHARS_RE, '').trim().slice(0, 200);
+      } else if (k === 'displayName') {
+        state.syncMeta.displayName = String(v == null ? '' : v).replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
+      } else if (k === 'lastRev' || k === 'changeSeq' || k === 'syncedSeq' || k === 'resetEpoch') {
+        var intVal = Math.max(0, Math.floor(Number(v) || 0));
+        state.syncMeta[k] = intVal;
+      } else if (k === 'lastHlc') {
+        var hlcVal = Math.max(0, Math.floor(Number(v) || 0));
+        state.syncMeta.lastHlc = hlcVal;
+      } else if (k === 'clockOffset') {
+        var off = Number(v);
+        state.syncMeta.clockOffset = Number.isFinite(off) ? Math.round(off) : 0;
+      } else if (k === 'lastSyncedAt') {
+        state.syncMeta.lastSyncedAt = (v === null || v === '') ? null : String(v).slice(0, 64);
+      } else if (k === 'deviceId') {
+        var cleanDev = String(v || '').replace(/[^A-Za-z0-9:_-]/g, '').slice(0, 64);
+        if (cleanDev) state.syncMeta.deviceId = cleanDev;
+      }
+      changedKeys.push(k);
+    }
+    if (changedKeys.length) {
+      persistSyncMetaKeys(changedKeys);
+    }
+    return getSyncMeta();
+  }
+
+  function nextHlc() {
+    var offset = Number(state.syncMeta.clockOffset) || 0;
+    var nowAdjusted = Date.now() + offset;
+    var prev = Number(state.syncMeta.lastHlc) || 0;
+    var next = Math.max(nowAdjusted, prev + 1);
+    state.syncMeta.lastHlc = next;
+    persistSyncMetaKeys(['lastHlc']);
+    return next;
+  }
+
+  function advanceHlc(remoteHlc) {
+    var r = Math.floor(Number(remoteHlc) || 0);
+    if (!Number.isFinite(r) || r <= 0) return state.syncMeta.lastHlc;
+    var ceiling = Date.now() + (Number(state.syncMeta.clockOffset) || 0) + 600000;
+    var safeRemote = Math.min(r, ceiling);
+    if (safeRemote > (Number(state.syncMeta.lastHlc) || 0)) {
+      state.syncMeta.lastHlc = safeRemote;
+      persistSyncMetaKeys(['lastHlc']);
+    }
+    return state.syncMeta.lastHlc;
+  }
+
+  function markLocalChange() {
+    if (writeLocked) return state.syncMeta.changeSeq;
+    state.syncMeta.changeSeq = (Number(state.syncMeta.changeSeq) || 0) + 1;
+    persistSyncMetaKeys(['changeSeq']);
+    emitLocalChange();
+    return state.syncMeta.changeSeq;
+  }
+
+  function tombstoneId(table, recordKey) {
+    return String(table) + ':' + String(recordKey);
+  }
+
+  function recordTombstone(table, recordKey, hlc) {
+    if (writeLocked) return null;
+    var id = tombstoneId(table, recordKey);
+    var stamp = (typeof hlc === 'number' && hlc > 0) ? Math.floor(hlc) : nextHlc();
+    var rec = {
+      id: id,
+      table: String(table),
+      recordKey: String(recordKey),
+      hlc: stamp,
+      createdAt: Date.now()
+    };
+    state.tombstones[id] = rec;
+    if (!isReady) dirtyBeforeReady.tombstones[id] = rec;
+    if (db && db.tombstones) {
+      db.tombstones.put(rec).catch(handleWriteError);
+    }
+    return rec;
+  }
+
+  function clearTombstone(table, recordKey) {
+    var id = tombstoneId(table, recordKey);
+    if (!state.tombstones[id]) return;
+    delete state.tombstones[id];
+    if (!isReady) dirtyBeforeReady.tombstones[id] = null;
+    if (db && db.tombstones) {
+      db.tombstones.delete(id).catch(handleWriteError);
+    }
+  }
+
+  function pruneOldTombstones(nowMs) {
+    var now = (typeof nowMs === 'number' && Number.isFinite(nowMs)) ? nowMs : Date.now();
+    var cutoff = now - TOMBSTONE_MAX_AGE_MS;
+    var toDelete = [];
+    var keys = Object.keys(state.tombstones);
+    for (var i = 0; i < keys.length; i++) {
+      var id = keys[i];
+      var ts = state.tombstones[id];
+      if (!ts) {
+        delete state.tombstones[id];
+        continue;
+      }
+      var created = typeof ts.createdAt === 'number' ? ts.createdAt : (Date.parse(ts.createdAt || '') || ts.hlc || 0);
+      if (created > 0 && created < cutoff) {
+        delete state.tombstones[id];
+        toDelete.push(id);
+        if (!isReady) dirtyBeforeReady.tombstones[id] = null;
+      }
+    }
+    if (toDelete.length && db && db.tombstones && !writeLocked) {
+      if (typeof db.tombstones.bulkDelete === 'function') {
+        db.tombstones.bulkDelete(toDelete).catch(handleWriteError);
+      } else {
+        toDelete.forEach(function (id) { db.tombstones.delete(id).catch(handleWriteError); });
+      }
+    }
+    return toDelete.length;
   }
 
   var channel = null;
@@ -1703,6 +2180,28 @@
     } catch (e) {}
   }
 
+  function migrateLegacyMediaPrefsFromLs() {
+    var raw = lsGetJson(KEYS.legacyMediaPrefs, null);
+    if (!isPlainSafeObject(raw)) return false;
+    var keys = Object.keys(raw);
+    if (!keys.length) return false;
+    if (!isPlainSafeObject(state.settings.mediaPrefs)) {
+      state.settings.mediaPrefs = {};
+    }
+    var added = false;
+    for (var i = 0; i < keys.length && Object.keys(state.settings.mediaPrefs).length < 2000; i++) {
+      var k = keys[i];
+      var v = raw[k];
+      if (!isSafeString(k, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(k)) continue;
+      if (typeof v !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_MEDIA_PREFS, v)) continue;
+      if (state.settings.mediaPrefs[k] === undefined) {
+        state.settings.mediaPrefs[k] = v;
+        added = true;
+      }
+    }
+    return added;
+  }
+
   // Read lightweight paint keys + legacy v1 localStorage keys (for one-time migration only)
   function hydrateFromLocalStorage() {
     var rawName = lsGetStr(KEYS.name, '').replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
@@ -1714,6 +2213,7 @@
     if (rawFontSize === 'sm' || rawFontSize === 'md' || rawFontSize === 'lg') {
       state.settings.fontSize = rawFontSize;
     }
+    migrateLegacyMediaPrefsFromLs();
 
     var rawStreak = lsGetJson(KEYS.streak, null);
     if (typeof rawStreak === 'number') rawStreak = { count: rawStreak, last: null };
@@ -1941,6 +2441,21 @@
         customMedia: 'vid'
       });
 
+      // Upgrade cleanly to v4 preserving ALL v1/v2/v3 tables identically and adding tombstones & syncMeta
+      inst.version(4).stores({
+        profile: 'id',
+        dayScores: 'day, completed, updatedAt',
+        vocabSrs: 'word, vid, day, cefr, mastered, box, dueDate, nextReviewAt, intervalDays, lapses, updatedAt',
+        mistakes: 'id, qid, day, cefr, part, resolved, box, dueDate, nextReviewAt, updatedAt',
+        drafts: 'day, contentVersion, updatedAt',
+        studyLogs: 'date',
+        settings: 'key',
+        annotations: 'id, kind, refId, bookmarked, updatedAt',
+        customMedia: 'vid',
+        tombstones: 'id, hlc, createdAt',
+        syncMeta: 'key'
+      });
+
       // Multi-tab schema upgrade protection
       if (typeof inst.on === 'function') {
         inst.on('versionchange', function () {
@@ -1977,7 +2492,7 @@
     } catch (e) {}
   }
 
-  function hydrateStateFromTables(prof, scoresArr, vocabArr, mistakesArr, draftsArr, logsArr, settingsArr, annotationsArr, customMediaArr) {
+  function hydrateStateFromTables(prof, scoresArr, vocabArr, mistakesArr, draftsArr, logsArr, settingsArr, annotationsArr, customMediaArr, tombstonesArr, syncMetaArr) {
     var todayStr = dateKey();
     if (prof) {
       var sv = validateSyncUrl(prof.syncUrl || '');
@@ -1988,6 +2503,7 @@
         theme: prof.theme === 'dark' ? 'dark' : 'light',
         streak: {
           count: Math.min(10000, Math.max(0, parseInt(rawStreak.count, 10) || 0)),
+          best: Math.min(10000, Math.max(0, parseInt(rawStreak.best, 10) || parseInt(rawStreak.count, 10) || 0)),
           last: (typeof rawStreak.last === 'string' && DATE_KEY_RE.test(rawStreak.last)) ? rawStreak.last : null,
           freezes: Math.min(2, Math.max(0, parseInt(rawStreak.freezes, 10) || 0)),
           lastFreezeMilestone: Math.max(0, parseInt(rawStreak.lastFreezeMilestone, 10) || 0),
@@ -1996,6 +2512,8 @@
         lastDay: (prof.lastDay >= 1 && prof.lastDay <= TOTAL_DAYS_MAX) ? prof.lastDay : 0,
         syncUrl: sv.ok ? sv.url : '',
         skippedStages: (prof.skippedStages && typeof prof.skippedStages === 'object') ? Object.assign({}, prof.skippedStages) : {},
+        nameHlc: (typeof prof.nameHlc === 'number' && Number.isFinite(prof.nameHlc)) ? Math.floor(prof.nameHlc) : 0,
+        themeHlc: (typeof prof.themeHlc === 'number' && Number.isFinite(prof.themeHlc)) ? Math.floor(prof.themeHlc) : 0,
         migratedAt: prof.migratedAt || new Date().toISOString(),
         updatedAt: prof.updatedAt || new Date().toISOString()
       };
@@ -2013,8 +2531,11 @@
         state.vocabSrs[wk] = Object.assign({
           vid: '',
           dueDate: isoToLocalDateKey(v.nextReviewAt, todayStr),
-          intervalDays: Math.max(1, SRS_GOOD_INTERVALS[Math.min(4, Math.max(0, (v.box || 1) - 1))] || 1),
+          intervalDays: typeof v.intervalDays === 'number' ? v.intervalDays : Math.max(1, SRS_GOOD_INTERVALS[Math.min(4, Math.max(0, (v.box || 1) - 1))] || 1),
           lapses: 0,
+          reviewCount: typeof v.reviewCount === 'number' ? v.reviewCount : 0,
+          hlc: typeof v.hlc === 'number' ? v.hlc : 0,
+          deviceId: typeof v.deviceId === 'string' ? v.deviceId : '',
           lowPriority: false,
           isCore: (v.day % 2 === 1)
         }, v, { word: wk });
@@ -2029,7 +2550,9 @@
           box: 1,
           dueDate: m.resolved ? isoToLocalDateKey(m.nextReviewAt, todayStr) : todayStr,
           intervalDays: 1,
-          lapses: 0
+          lapses: 0,
+          hlc: 0,
+          deviceId: ''
         }, m);
       }
     });
@@ -2045,17 +2568,23 @@
       state.studyLogs = {};
       (logsArr || []).forEach(function (lg) {
         if (lg && typeof lg.date === 'string' && DATE_KEY_RE.test(lg.date)) {
-          state.studyLogs[lg.date] = lg;
+          state.studyLogs[lg.date] = normalizeStudyLog(lg, lg.date);
         }
       });
     }
 
     if (settingsArr !== undefined) {
-      var mergedSettings = Object.assign({}, DEFAULT_SETTINGS);
+      var mergedSettings = Object.assign({}, DEFAULT_SETTINGS, { mediaPrefs: {} });
+      state.settingsHlc = {};
       (settingsArr || []).forEach(function (row) {
         if (row && row.key) {
           var check = validateSettingEntry(row.key, row.value);
-          if (check.ok) mergedSettings[row.key] = check.value;
+          if (check.ok) {
+            mergedSettings[row.key] = check.value;
+            if (typeof row.hlc === 'number' && Number.isFinite(row.hlc)) {
+              state.settingsHlc[row.key] = Math.floor(row.hlc);
+            }
+          }
         }
       });
       state.settings = mergedSettings;
@@ -2065,7 +2594,9 @@
     if (annotationsArr !== undefined) {
       state.annotations = {};
       (annotationsArr || []).forEach(function (an) {
-        if (an && an.id) state.annotations[an.id] = an;
+        if (an && an.id) {
+          state.annotations[an.id] = Object.assign({ hlc: 0, deviceId: '' }, an);
+        }
       });
     }
 
@@ -2082,6 +2613,38 @@
         }
       });
     }
+
+    if (tombstonesArr !== undefined) {
+      state.tombstones = {};
+      (tombstonesArr || []).forEach(function (ts) {
+        if (ts && typeof ts.id === 'string' && ts.id) {
+          state.tombstones[ts.id] = {
+            id: ts.id,
+            table: ts.table || ts.id.split(':')[0] || '',
+            recordKey: ts.recordKey || ts.id.slice(ts.id.indexOf(':') + 1),
+            hlc: Math.max(0, Math.floor(Number(ts.hlc) || 0)),
+            createdAt: typeof ts.createdAt === 'number' ? ts.createdAt : (Date.parse(ts.createdAt || '') || ts.hlc || Date.now())
+          };
+        }
+      });
+    }
+
+    if (syncMetaArr !== undefined) {
+      var prevDevId = state.syncMeta.deviceId || generateDeviceId();
+      var nextMeta = makeDefaultSyncMeta();
+      nextMeta.deviceId = prevDevId;
+      (syncMetaArr || []).forEach(function (row) {
+        if (row && Object.prototype.hasOwnProperty.call(ALLOWED_SYNC_META_KEYS, row.key)) {
+          nextMeta[row.key] = row.value;
+        }
+      });
+      if (!nextMeta.deviceId) nextMeta.deviceId = prevDevId;
+      state.syncMeta = nextMeta;
+    }
+
+    if (Object.keys(state.studyLogs).length > 0) {
+      syncProfileStreakCacheFromLogs(todayStr);
+    }
   }
 
   function readAllTablesFromInstance(inst) {
@@ -2094,7 +2657,9 @@
       inst.studyLogs ? inst.studyLogs.toArray() : Promise.resolve([]),
       inst.settings ? inst.settings.toArray() : Promise.resolve([]),
       inst.annotations ? inst.annotations.toArray() : Promise.resolve([]),
-      inst.customMedia ? inst.customMedia.toArray() : Promise.resolve([])
+      inst.customMedia ? inst.customMedia.toArray() : Promise.resolve([]),
+      inst.tombstones ? inst.tombstones.toArray() : Promise.resolve([]),
+      inst.syncMeta ? inst.syncMeta.toArray() : Promise.resolve([])
     ]);
   }
 
@@ -2105,6 +2670,8 @@
     if (inst.settings) list.push(inst.settings);
     if (inst.annotations) list.push(inst.annotations);
     if (inst.customMedia) list.push(inst.customMedia);
+    if (inst.tombstones) list.push(inst.tombstones);
+    if (inst.syncMeta) list.push(inst.syncMeta);
     return list;
   }
 
@@ -2131,7 +2698,7 @@
       return Promise.resolve(state);
     }
     return readAllTablesFromInstance(db).then(function (res) {
-      hydrateStateFromTables(res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8]);
+      hydrateStateFromTables(res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8], res[9], res[10]);
       writeLightweightPaintKeys();
       notify();
       return state;
@@ -2157,7 +2724,7 @@
     return inst.open()
       .then(function () {
         db = inst;
-        state.storageMode = 'IndexedDB (Dexie v3)';
+        state.storageMode = 'IndexedDB (Dexie v4)';
         return readAllTablesFromInstance(db);
       })
       .then(function (res) {
@@ -2170,11 +2737,13 @@
         var existingSettings = res[6] || [];
         var existingAnnotations = res[7] || [];
         var existingCustomMedia = res[8] || [];
+        var existingTombstones = res[9] || [];
+        var existingSyncMeta = res[10] || [];
 
         var hasIdbData = !!(existingProfile && existingProfile.migratedAt) ||
           existingScores.length > 0 || existingVocab.length > 0 || existingMistakes.length > 0 ||
           existingLogs.length > 0 || existingDrafts.length > 0 || existingAnnotations.length > 0 ||
-          existingCustomMedia.length > 0;
+          existingCustomMedia.length > 0 || existingTombstones.length > 0 || existingSyncMeta.length > 0;
 
         if (!hasIdbData || dirtyBeforeReady.replacedAll) {
           var nowIso = new Date().toISOString();
@@ -2187,8 +2756,12 @@
           var logRows = Object.keys(state.studyLogs).map(function (k) { return state.studyLogs[k]; });
           var annRows = Object.keys(state.annotations).map(function (k) { return state.annotations[k]; });
           var customMediaRows = Object.keys(state.customMedia).map(function (k) { return state.customMedia[k]; });
+          var tombRows = Object.keys(state.tombstones).map(function (k) { return state.tombstones[k]; });
           var setRows = Object.keys(state.settings).map(function (k) {
-            return { key: k, value: state.settings[k], updatedAt: nowIso };
+            return { key: k, value: state.settings[k], hlc: state.settingsHlc[k] || 0, updatedAt: nowIso };
+          });
+          var metaRows = Object.keys(ALLOWED_SYNC_META_KEYS).map(function (k) {
+            return { key: k, value: state.syncMeta[k] };
           });
 
           return runTx(db, function () {
@@ -2202,6 +2775,8 @@
               if (db.settings) db.settings.clear();
               if (db.annotations) db.annotations.clear();
               if (db.customMedia) db.customMedia.clear();
+              if (db.tombstones) db.tombstones.clear();
+              if (db.syncMeta) db.syncMeta.clear();
             }
             db.profile.put(state.profile);
             if (scoreRows.length) db.dayScores.bulkPut(scoreRows);
@@ -2212,8 +2787,11 @@
             if (db.settings && setRows.length) db.settings.bulkPut(setRows);
             if (db.annotations && annRows.length) db.annotations.bulkPut(annRows);
             if (db.customMedia && customMediaRows.length) db.customMedia.bulkPut(customMediaRows);
+            if (db.tombstones && tombRows.length) db.tombstones.bulkPut(tombRows);
+            if (db.syncMeta && metaRows.length) db.syncMeta.bulkPut(metaRows);
           }).then(function () {
             isReady = true;
+            dirtyBeforeReady = makeEmptyDirtyBeforeReady();
             lsSetStr(KEYS.migrated, state.profile.migratedAt);
             lsSetStr(KEYS.idbActive, '1');
             cleanupLegacyLargeLsKeys();
@@ -2224,56 +2802,152 @@
           });
         }
 
-        // Snapshot pre-ready synchronous mutations
+        // Snapshot ALL pre-ready synchronous mutations across all tables
         var preReadyProfile = Object.assign({}, state.profile, {
-          streak: state.profile.streak ? Object.assign({}, state.profile.streak) : { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null }
+          streak: state.profile.streak ? Object.assign({}, state.profile.streak) : { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null }
         });
-        var pFields = Object.keys(dirtyBeforeReady.profileFields);
-        var dScoreKeys = Object.keys(dirtyBeforeReady.dayScores);
-        var dVocabKeys = Object.keys(dirtyBeforeReady.vocabSrs);
-        var dMistakeKeys = Object.keys(dirtyBeforeReady.mistakes);
+        var pendingDirty = dirtyBeforeReady;
+        dirtyBeforeReady = makeEmptyDirtyBeforeReady();
 
         hydrateStateFromTables(
           existingProfile, existingScores, existingVocab, existingMistakes,
-          existingDrafts, existingLogs, existingSettings, existingAnnotations, existingCustomMedia
+          existingDrafts, existingLogs, existingSettings, existingAnnotations, existingCustomMedia,
+          existingTombstones, existingSyncMeta
         );
 
-        // Overlay pre-ready mutations so early UI actions are preserved
+        // One-time migration of legacy localStorage['ela_media_prefs'] into settings.mediaPrefs
+        var migratedMediaPrefs = migrateLegacyMediaPrefsFromLs();
+
+        // Overlay pre-ready mutations across ALL tables so early UI actions are preserved
+        var pFields = Object.keys(pendingDirty.profileFields);
         if (pFields.length) {
           pFields.forEach(function (f) { state.profile[f] = preReadyProfile[f]; });
           state.profile.updatedAt = preReadyProfile.updatedAt;
         }
         var mergedScores = [];
-        dScoreKeys.forEach(function (k) {
-          var ds = dirtyBeforeReady.dayScores[k];
+        Object.keys(pendingDirty.dayScores).forEach(function (k) {
+          var ds = pendingDirty.dayScores[k];
           var prev = state.dayScores[ds.day];
           if (prev) {
             var prevRatio = prev.total ? prev.score / prev.total : -1;
             var dsRatio = ds.total ? ds.score / ds.total : -1;
             var bestScore = dsRatio > prevRatio ? ds.score : prev.score;
             var bestTotal = dsRatio > prevRatio ? ds.total : prev.total;
-            ds = {
+            ds = Object.assign({}, prev, ds, {
               day: ds.day,
               score: bestScore,
               total: bestTotal,
               pct: Math.round(bestScore / bestTotal * 100),
               completed: !!(ds.completed || prev.completed),
               updatedAt: ds.updatedAt
-            };
+            });
           }
           state.dayScores[ds.day] = ds;
           mergedScores.push(ds);
         });
         var mergedVocab = [];
-        dVocabKeys.forEach(function (w) {
-          state.vocabSrs[w] = dirtyBeforeReady.vocabSrs[w];
-          mergedVocab.push(dirtyBeforeReady.vocabSrs[w]);
+        Object.keys(pendingDirty.vocabSrs).forEach(function (w) {
+          state.vocabSrs[w] = pendingDirty.vocabSrs[w];
+          mergedVocab.push(pendingDirty.vocabSrs[w]);
         });
         var mergedMistakes = [];
-        dMistakeKeys.forEach(function (id) {
-          state.mistakes[id] = dirtyBeforeReady.mistakes[id];
-          mergedMistakes.push(dirtyBeforeReady.mistakes[id]);
+        Object.keys(pendingDirty.mistakes).forEach(function (id) {
+          state.mistakes[id] = pendingDirty.mistakes[id];
+          mergedMistakes.push(pendingDirty.mistakes[id]);
         });
+        var mergedDraftsPut = [];
+        var mergedDraftsDel = [];
+        Object.keys(pendingDirty.drafts).forEach(function (dKey) {
+          var dNum = parseInt(dKey, 10);
+          var dr = pendingDirty.drafts[dKey];
+          if (dr === null) {
+            delete state.drafts[dNum];
+            mergedDraftsDel.push(dNum);
+          } else {
+            state.drafts[dNum] = dr;
+            mergedDraftsPut.push(dr);
+          }
+        });
+        var mergedLogs = [];
+        Object.keys(pendingDirty.studyLogs).forEach(function (dk) {
+          var earlyLog = normalizeStudyLog(pendingDirty.studyLogs[dk], dk);
+          if (state.studyLogs[dk]) {
+            state.studyLogs[dk] = mergeSingleStudyLog(state.studyLogs[dk], earlyLog);
+          } else {
+            state.studyLogs[dk] = earlyLog;
+          }
+          mergedLogs.push(state.studyLogs[dk]);
+        });
+        var mergedSettings = [];
+        Object.keys(pendingDirty.settings).forEach(function (sk) {
+          var row = pendingDirty.settings[sk];
+          if (row && Object.prototype.hasOwnProperty.call(ALLOWED_SETTINGS_KEYS, sk)) {
+            state.settings[sk] = row.value;
+            if (typeof row.hlc === 'number') state.settingsHlc[sk] = row.hlc;
+            mergedSettings.push(row);
+            if (sk === 'fontSize') applyDomFontSize(row.value);
+          }
+        });
+        if (migratedMediaPrefs && !pendingDirty.settings.mediaPrefs) {
+          mergedSettings.push({
+            key: 'mediaPrefs',
+            value: state.settings.mediaPrefs,
+            hlc: state.settingsHlc.mediaPrefs || 0,
+            updatedAt: new Date().toISOString()
+          });
+        }
+        var mergedAnnPut = [];
+        var mergedAnnDel = [];
+        Object.keys(pendingDirty.annotations).forEach(function (aid) {
+          var an = pendingDirty.annotations[aid];
+          if (an === null) {
+            delete state.annotations[aid];
+            mergedAnnDel.push(aid);
+          } else {
+            state.annotations[aid] = an;
+            mergedAnnPut.push(an);
+          }
+        });
+        var mergedMediaPut = [];
+        var mergedMediaDel = [];
+        Object.keys(pendingDirty.customMedia).forEach(function (vid) {
+          var cm = pendingDirty.customMedia[vid];
+          if (cm === null) {
+            delete state.customMedia[vid];
+            mergedMediaDel.push(vid);
+          } else {
+            state.customMedia[vid] = cm;
+            mergedMediaPut.push(cm);
+          }
+        });
+        var mergedTombPut = [];
+        var mergedTombDel = [];
+        Object.keys(pendingDirty.tombstones).forEach(function (tid) {
+          var ts = pendingDirty.tombstones[tid];
+          if (ts === null) {
+            delete state.tombstones[tid];
+            mergedTombDel.push(tid);
+          } else {
+            state.tombstones[tid] = ts;
+            mergedTombPut.push(ts);
+          }
+        });
+        var mergedMeta = [];
+        Object.keys(pendingDirty.syncMeta).forEach(function (mk) {
+          var mrow = pendingDirty.syncMeta[mk];
+          if (mrow && Object.prototype.hasOwnProperty.call(ALLOWED_SYNC_META_KEYS, mk)) {
+            state.syncMeta[mk] = mrow.value;
+            mergedMeta.push(mrow);
+          }
+        });
+        if (!existingSyncMeta.length && db && db.syncMeta) {
+          mergedMeta = Object.keys(ALLOWED_SYNC_META_KEYS).map(function (k) {
+            return { key: k, value: state.syncMeta[k] };
+          });
+        }
+        if (mergedLogs.length) {
+          syncProfileStreakCacheFromLogs(dateKey());
+        }
 
         isReady = true;
         lsSetStr(KEYS.migrated, state.profile.migratedAt || new Date().toISOString());
@@ -2281,13 +2955,37 @@
         cleanupLegacyLargeLsKeys();
         writeLightweightPaintKeys();
 
+        var hasAnyFlush = pFields.length || mergedScores.length || mergedVocab.length || mergedMistakes.length ||
+          mergedDraftsPut.length || mergedDraftsDel.length || mergedLogs.length || mergedSettings.length ||
+          mergedAnnPut.length || mergedAnnDel.length || mergedMediaPut.length || mergedMediaDel.length ||
+          mergedTombPut.length || mergedTombDel.length || mergedMeta.length;
+
         var flushPromise = Promise.resolve();
-        if (pFields.length || mergedScores.length || mergedVocab.length || mergedMistakes.length) {
-          flushPromise = db.transaction('rw', db.profile, db.dayScores, db.vocabSrs, db.mistakes, function () {
-            if (pFields.length) db.profile.put(state.profile);
+        if (hasAnyFlush) {
+          flushPromise = runTx(db, function () {
+            if (pFields.length || mergedLogs.length) db.profile.put(state.profile);
             if (mergedScores.length) db.dayScores.bulkPut(mergedScores);
             if (mergedVocab.length) db.vocabSrs.bulkPut(mergedVocab);
             if (mergedMistakes.length) db.mistakes.bulkPut(mergedMistakes);
+            if (db.drafts) {
+              if (mergedDraftsPut.length) db.drafts.bulkPut(mergedDraftsPut);
+              mergedDraftsDel.forEach(function (d) { db.drafts.delete(d); });
+            }
+            if (db.studyLogs && mergedLogs.length) db.studyLogs.bulkPut(mergedLogs);
+            if (db.settings && mergedSettings.length) db.settings.bulkPut(mergedSettings);
+            if (db.annotations) {
+              if (mergedAnnPut.length) db.annotations.bulkPut(mergedAnnPut);
+              mergedAnnDel.forEach(function (id) { db.annotations.delete(id); });
+            }
+            if (db.customMedia) {
+              if (mergedMediaPut.length) db.customMedia.bulkPut(mergedMediaPut);
+              mergedMediaDel.forEach(function (v) { db.customMedia.delete(v); });
+            }
+            if (db.tombstones) {
+              if (mergedTombPut.length) db.tombstones.bulkPut(mergedTombPut);
+              mergedTombDel.forEach(function (id) { db.tombstones.delete(id); });
+            }
+            if (db.syncMeta && mergedMeta.length) db.syncMeta.bulkPut(mergedMeta);
           }).catch(function () {});
         }
         return flushPromise.then(function () {
@@ -2353,19 +3051,144 @@
   }
 
   /* ==========================================================================
-   * 8. Profile, Theme, Humane Streak + Freeze, Day Scores & Stage Skip
+   * 8. Profile, Theme, Pure Streak + 2-Freeze Engine, Day Scores & Stage Skip
    * ========================================================================== */
+  function computeStreakFromLogs(studyLogs, todayStr) {
+    var today = todayStr ? dateKey(todayStr) : dateKey();
+    var dateSet = {};
+    if (Array.isArray(studyLogs)) {
+      for (var i = 0; i < studyLogs.length; i++) {
+        var lg = studyLogs[i];
+        if (lg && typeof lg.date === 'string' && DATE_KEY_RE.test(lg.date) && lg.date <= today && isStudyLogActive(lg)) {
+          dateSet[lg.date] = true;
+        }
+      }
+    } else if (studyLogs && typeof studyLogs === 'object') {
+      var keys = Object.keys(studyLogs);
+      for (var k = 0; k < keys.length; k++) {
+        var dk = keys[k];
+        var row = studyLogs[dk];
+        var dKey = (row && typeof row.date === 'string' && DATE_KEY_RE.test(row.date)) ? row.date : dk;
+        if (DATE_KEY_RE.test(dKey) && dKey <= today && isStudyLogActive(row)) {
+          dateSet[dKey] = true;
+        }
+      }
+    }
+    var dates = Object.keys(dateSet).sort();
+    if (!dates.length) {
+      return {
+        current: 0,
+        count: 0,
+        best: 0,
+        freezes: 0,
+        lastActiveDate: null,
+        last: null,
+        lastFreezeMilestone: 0,
+        lastFreezeUsedDate: null,
+        protectedByFreeze: false
+      };
+    }
+
+    var run = 0;
+    var best = 0;
+    var freezes = 0;
+    var milestone = 0;
+    var lastFreezeUsedDate = null;
+    var prevDate = null;
+
+    for (var idx = 0; idx < dates.length; idx++) {
+      var d = dates[idx];
+      if (!prevDate) {
+        run = 1;
+        milestone = 0;
+        freezes = 0;
+      } else {
+        var gap = diffLocalDays(d, prevDate);
+        var missedDays = gap - 1;
+        if (gap === 1) {
+          run = Math.min(10000, run + 1);
+        } else if (missedDays >= 1 && missedDays <= 2 && freezes >= missedDays) {
+          // Auto-consume 1 freeze for 1 missed day (gap === 2) OR 2 freezes for 2 consecutive missed days (gap === 3)
+          freezes -= missedDays;
+          lastFreezeUsedDate = addLocalDays(prevDate, missedDays);
+          run = Math.min(10000, run + 1);
+        } else {
+          run = 1;
+          milestone = 0;
+        }
+      }
+
+      var curMilestone = Math.floor(run / 7);
+      if (curMilestone > milestone) {
+        freezes = Math.min(2, freezes + (curMilestone - milestone));
+        milestone = curMilestone;
+      }
+      if (run > best) best = run;
+      prevDate = d;
+    }
+
+    var lastActive = dates[dates.length - 1];
+    var trailingGap = diffLocalDays(today, lastActive);
+    var trailingMissed = trailingGap - 1;
+    var current = 0;
+    var protectedByFreeze = false;
+    if (trailingGap <= 1) {
+      current = run;
+    } else if (trailingMissed >= 1 && trailingMissed <= 2 && freezes >= trailingMissed) {
+      current = run;
+      protectedByFreeze = true;
+    } else {
+      current = 0;
+    }
+
+    return {
+      current: current,
+      count: current,
+      best: best,
+      freezes: freezes,
+      lastActiveDate: lastActive,
+      last: lastActive,
+      lastFreezeMilestone: milestone,
+      lastFreezeUsedDate: lastFreezeUsedDate,
+      protectedByFreeze: protectedByFreeze
+    };
+  }
+
+  function hasActiveStudyLogs(todayStr) {
+    var today = todayStr ? dateKey(todayStr) : dateKey();
+    var keys = Object.keys(state.studyLogs);
+    for (var i = 0; i < keys.length; i++) {
+      var dk = keys[i];
+      if (dk <= today && isStudyLogActive(state.studyLogs[dk])) return true;
+    }
+    return false;
+  }
+
+  function syncProfileStreakCacheFromLogs(todayStr) {
+    var computed = computeStreakFromLogs(state.studyLogs, todayStr);
+    state.profile.streak = {
+      count: computed.current,
+      best: Math.max(computed.best, (state.profile.streak && state.profile.streak.best) || 0),
+      last: computed.lastActiveDate,
+      freezes: computed.freezes,
+      lastFreezeMilestone: computed.lastFreezeMilestone,
+      lastFreezeUsedDate: computed.lastFreezeUsedDate
+    };
+    return computed;
+  }
+
   function getProfile() {
-    var st = state.profile.streak || { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null };
+    var info = getStreakInfo();
     return {
       name: state.profile.name,
       theme: state.profile.theme,
       streak: {
-        count: st.count || 0,
-        last: st.last || null,
-        freezes: st.freezes || 0,
-        lastFreezeMilestone: st.lastFreezeMilestone || 0,
-        lastFreezeUsedDate: st.lastFreezeUsedDate || null
+        count: info.count || 0,
+        best: info.best || 0,
+        last: info.last || null,
+        freezes: info.freezes || 0,
+        lastFreezeMilestone: (state.profile.streak && state.profile.streak.lastFreezeMilestone) || 0,
+        lastFreezeUsedDate: info.lastFreezeUsedDate || null
       },
       lastDay: state.profile.lastDay,
       syncUrl: state.profile.syncUrl,
@@ -2376,27 +3199,46 @@
   function updateProfile(patch) {
     if (writeLocked) return { ok: false, locked: true, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' };
     if (!patch || typeof patch !== 'object') return { ok: true, profile: getProfile() };
+    var changed = false;
     if (patch.syncUrl !== undefined) {
       var check = validateSyncUrl(patch.syncUrl);
       if (!check.ok) return { ok: false, error: check.message };
+      if (state.profile.syncUrl !== check.url) changed = true;
       state.profile.syncUrl = check.url;
       if (!isReady) dirtyBeforeReady.profileFields.syncUrl = true;
     }
     if (patch.name !== undefined) {
-      state.profile.name = String(patch.name || '').replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
-      if (!isReady) dirtyBeforeReady.profileFields.name = true;
+      var cleanName = String(patch.name || '').replace(CONTROL_CHARS_RE, '').trim().slice(0, 120);
+      if (state.profile.name !== cleanName) {
+        state.profile.name = cleanName;
+        state.profile.nameHlc = nextHlc();
+        changed = true;
+      }
+      if (!isReady) {
+        dirtyBeforeReady.profileFields.name = true;
+        dirtyBeforeReady.profileFields.nameHlc = true;
+      }
     }
     if (patch.theme === 'dark' || patch.theme === 'light') {
-      state.profile.theme = patch.theme;
-      if (!isReady) dirtyBeforeReady.profileFields.theme = true;
+      if (state.profile.theme !== patch.theme) {
+        state.profile.theme = patch.theme;
+        state.profile.themeHlc = nextHlc();
+        changed = true;
+      }
+      if (!isReady) {
+        dirtyBeforeReady.profileFields.theme = true;
+        dirtyBeforeReady.profileFields.themeHlc = true;
+      }
     }
     if (patch.lastDay !== undefined) {
       var ld = parseInt(patch.lastDay, 10);
       if (ld >= 0 && ld <= TOTAL_DAYS_MAX) {
+        if (state.profile.lastDay !== ld) changed = true;
         state.profile.lastDay = ld;
         if (!isReady) dirtyBeforeReady.profileFields.lastDay = true;
       }
     }
+    if (changed) markLocalChange();
     persistProfile();
     return { ok: true, profile: getProfile() };
   }
@@ -2404,8 +3246,14 @@
   function getTheme() { return state.profile.theme || 'light'; }
   function setTheme(theme) {
     if (writeLocked || (theme !== 'dark' && theme !== 'light')) return;
+    if (state.profile.theme === theme) return;
     state.profile.theme = theme;
-    if (!isReady) dirtyBeforeReady.profileFields.theme = true;
+    state.profile.themeHlc = nextHlc();
+    if (!isReady) {
+      dirtyBeforeReady.profileFields.theme = true;
+      dirtyBeforeReady.profileFields.themeHlc = true;
+    }
+    markLocalChange();
     persistProfile();
   }
 
@@ -2417,6 +3265,7 @@
     if (!isReady) dirtyBeforeReady.profileFields.lastDay = true;
     if (state.profile.lastDay === n) return;
     state.profile.lastDay = n;
+    markLocalChange();
     persistProfile();
   }
 
@@ -2427,11 +3276,33 @@
 
   function getStreakInfo(todayStr) {
     var today = dateKey(todayStr);
-    var s = state.profile.streak || { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null };
+    if (hasActiveStudyLogs(today)) {
+      var c = computeStreakFromLogs(state.studyLogs, today);
+      var gapC = c.lastActiveDate ? diffLocalDays(today, c.lastActiveDate) : -1;
+      return {
+        current: c.current,
+        count: c.current,
+        best: c.best,
+        lastActiveDate: c.lastActiveDate,
+        last: c.lastActiveDate,
+        freezes: c.freezes,
+        maxFreezes: 2,
+        activeToday: gapC === 0,
+        protectedByFreeze: c.protectedByFreeze,
+        lastFreezeUsedDate: c.lastFreezeUsedDate,
+        nextFreezeIn: c.current > 0 ? (7 - (c.current % 7)) : 7
+      };
+    }
+
+    // Legacy fallback for imported v1 profiles that had no studyLogs yet
+    var s = state.profile.streak || { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null };
     var freezes = Math.min(2, Math.max(0, s.freezes || 0));
     if (!s.last) {
       return {
+        current: s.count || 0,
         count: s.count || 0,
+        best: Math.max(s.best || 0, s.count || 0),
+        lastActiveDate: null,
         last: null,
         freezes: freezes,
         maxFreezes: 2,
@@ -2442,16 +3313,20 @@
       };
     }
     var gap = diffLocalDays(today, s.last);
+    var missed = gap - 1;
     var effectiveCount = 0;
     var protectedByFreeze = false;
     if (gap <= 1) {
       effectiveCount = s.count || 0;
-    } else if (gap === 2 && freezes >= 1) {
+    } else if (missed >= 1 && missed <= 2 && freezes >= missed) {
       effectiveCount = s.count || 0;
       protectedByFreeze = true;
     }
     return {
+      current: effectiveCount,
       count: effectiveCount,
+      best: Math.max(s.best || 0, effectiveCount),
+      lastActiveDate: s.last,
       last: s.last,
       freezes: freezes,
       maxFreezes: 2,
@@ -2468,51 +3343,19 @@
 
   function bumpStreak(reason, todayStr) {
     if (writeLocked) return getStreak(todayStr);
-    var s = state.profile.streak || { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null };
     var today = dateKey(todayStr);
-    if (s.last === today) return s.count || 0;
-
-    var freezes = Math.min(2, Math.max(0, s.freezes || 0));
-    var milestone = Math.max(0, s.lastFreezeMilestone || 0);
-    var lastFreezeUsedDate = s.lastFreezeUsedDate || null;
-    var nextCount = 1;
-
-    if (s.last) {
-      var gap = diffLocalDays(today, s.last);
-      if (gap === 1) {
-        nextCount = Math.min(10000, (s.count || 0) + 1);
-      } else if (gap === 2 && freezes >= 1) {
-        // Missed exactly 1 day -> auto-consume 1 Streak Freeze shield!
-        freezes -= 1;
-        lastFreezeUsedDate = addLocalDays(s.last, 1);
-        nextCount = Math.min(10000, (s.count || 0) + 1);
-      } else {
-        nextCount = 1;
-        milestone = 0;
-      }
-    } else {
-      nextCount = 1;
-      milestone = 0;
+    var log = getOrCreateStudyLog(today);
+    if (!isStudyLogActive(log)) {
+      var devId = getDeviceId();
+      log.sessionsByDevice[devId] = Math.min(500, (log.sessionsByDevice[devId] || 0) + 1);
+      recomputeStudyLogTotals(log);
+      persistStudyLog(log);
+      markLocalChange();
     }
-
-    // Earn 1 Streak Freeze (max 2 stored) every 7 consecutive streak days
-    var currentMilestone = Math.floor(nextCount / 7);
-    if (currentMilestone > milestone) {
-      var earned = currentMilestone - milestone;
-      freezes = Math.min(2, freezes + earned);
-      milestone = currentMilestone;
-    }
-
-    state.profile.streak = {
-      count: nextCount,
-      last: today,
-      freezes: freezes,
-      lastFreezeMilestone: milestone,
-      lastFreezeUsedDate: lastFreezeUsedDate
-    };
+    var computed = syncProfileStreakCacheFromLogs(today);
     if (!isReady) dirtyBeforeReady.profileFields.streak = true;
     persistProfile();
-    return nextCount;
+    return computed.current;
   }
 
   function getCompletedDays() {
@@ -2536,6 +3379,9 @@
           total: r.total,
           pct: r.pct,
           completed: r.completed,
+          firstAttemptAt: r.firstAttemptAt || '',
+          firstAttemptScore: r.firstAttemptScore,
+          firstAttemptTotal: r.firstAttemptTotal,
           at: r.updatedAt
         };
       }
@@ -2551,6 +3397,7 @@
     var prevRatio = prev && prev.total ? prev.score / prev.total : -1;
     var newRatio = correct / total;
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
 
     var bestScore = newRatio > prevRatio ? correct : (prev ? prev.score : correct);
     var bestTotal = newRatio > prevRatio ? total : (prev ? prev.total : total);
@@ -2562,6 +3409,10 @@
       total: bestTotal,
       pct: Math.round(bestScore / bestTotal * 100),
       completed: completed,
+      firstAttemptAt: (prev && prev.firstAttemptAt) ? prev.firstAttemptAt : nowIso,
+      firstAttemptScore: (prev && prev.firstAttemptScore !== undefined) ? prev.firstAttemptScore : correct,
+      firstAttemptTotal: (prev && prev.firstAttemptTotal !== undefined) ? prev.firstAttemptTotal : total,
+      hlc: hlc,
       updatedAt: nowIso
     };
     state.dayScores[dayNo] = rec;
@@ -2571,16 +3422,17 @@
       db.dayScores.put(rec).catch(handleWriteError);
     }
 
-    // Humane streak: completing any daily session bumps streak (not just >= 70% exam score!)
     var todayOpt = opts && opts.today ? opts.today : undefined;
-    bumpStreak(passed ? 'session_pass' : 'session', todayOpt);
-
-    // Increment today's completed session count in studyLogs
+    // Increment today's completed session count via per-device G-counter BEFORE recomputing streak
     if (!(opts && opts.skipLog)) {
       var log = getOrCreateStudyLog(todayOpt);
-      log.sessions = Math.min(500, (log.sessions || 0) + 1);
+      var devId = getDeviceId();
+      log.sessionsByDevice[devId] = Math.min(500, (log.sessionsByDevice[devId] || 0) + 1);
+      recomputeStudyLogTotals(log);
       persistStudyLog(log);
     }
+    bumpStreak(passed ? 'session_pass' : 'session', todayOpt);
+    markLocalChange();
 
     broadcastUpdate();
     notify();
@@ -2618,6 +3470,8 @@
 
     var nowIso = new Date().toISOString();
     var todayStr = dateKey(opts && opts.today);
+    var hlc = nextHlc();
+    var devId = getDeviceId();
     if (!state.profile.skippedStages || typeof state.profile.skippedStages !== 'object') {
       state.profile.skippedStages = {};
     }
@@ -2655,17 +3509,21 @@
       if (!wk || state.vocabSrs[wk]) continue; // Never overwrite actively studied cards
       var offset = 14 + (seededRows.length % 32); // Spread across 14..45 days
       var due = addLocalDays(todayStr, offset);
+      var coreInfo = getVocabMeta(wk);
       var rec = {
         word: wk,
-        vid: (item && item.vid) || '',
-        day: (item && item.day) || STAGE_RANGES[st][0],
-        cefr: (item && VALID_CEFR.indexOf(item.cefr) !== -1) ? item.cefr : VALID_CEFR[st - 1],
+        vid: (item && item.vid) || coreInfo.vid || '',
+        day: (coreInfo.vid ? coreInfo.day : ((item && item.day) || STAGE_RANGES[st][0])),
+        cefr: (item && VALID_CEFR.indexOf(item.cefr) !== -1) ? item.cefr : (coreInfo.vid ? coreInfo.cefr : VALID_CEFR[st - 1]),
         mastered: true,
         box: 4,
         dueDate: due,
         nextReviewAt: addDaysIso(offset, todayStr),
         intervalDays: offset,
         lapses: 0,
+        reviewCount: 0,
+        hlc: hlc,
+        deviceId: devId,
         lowPriority: true,
         isCore: true,
         updatedAt: nowIso
@@ -2678,6 +3536,7 @@
     if (db && seededRows.length) {
       db.vocabSrs.bulkPut(seededRows).catch(handleWriteError);
     }
+    markLocalChange();
     persistProfile();
     return {
       ok: true,
@@ -2701,7 +3560,7 @@
     });
     Object.keys(state.mistakes).forEach(function (id) {
       var m = state.mistakes[id];
-      if (m && m.dueDate === targetDateStr) c++;
+      if (m && !m.resolved && m.dueDate === targetDateStr) c++;
     });
     return c;
   }
@@ -2743,25 +3602,42 @@
     return 3;
   }
 
+  function formatIntervalLabel(days) {
+    var d = Math.max(0, Math.round(Number(days) || 0));
+    if (d <= 0) return 'Hôm nay';
+    return d + ' ngày';
+  }
+
   function computeNextSchedule(prevBox, prevInterval, prevLapses, rating, cardKey, todayStr) {
     var r = normalizeRating(rating);
     var pBox = Math.max(0, Math.min(5, parseInt(prevBox, 10) || 0));
-    var pInt = Math.max(1, parseInt(prevInterval, 10) || 1);
+    var parsedPrevInt = parseInt(prevInterval, 10);
+    var pInt = (pBox === 0 && (!Number.isFinite(parsedPrevInt) || parsedPrevInt <= 0))
+      ? 0
+      : Math.max(1, Number.isFinite(parsedPrevInt) ? parsedPrevInt : 1);
     var lapses = Math.max(0, parseInt(prevLapses, 10) || 0);
     var nextBox;
     var rawInterval;
     var requeueInSession = false;
 
     if (r === 1) {
-      // Again: reset to box 1, increment lapses, re-queue at end of current session
+      // Again: reset to box 1, increment lapses, persist dueDate = today so lapsed cards remain due today
       nextBox = 1;
       lapses += 1;
-      rawInterval = 1;
       requeueInSession = true;
+      return {
+        rating: r,
+        box: nextBox,
+        intervalDays: 0,
+        lapses: lapses,
+        dueDate: dateKey(todayStr),
+        nextReviewAt: addDaysIso(0, todayStr),
+        requeueInSession: true
+      };
     } else if (r === 2) {
-      // Hard: keep box (min 1), interval = max(1, round(prev * 1.2))
+      // Hard: keep box (min 1), floor max(prevInterval + 1, round(prevInterval * 1.2)) fixes 1-day forever trap
       nextBox = Math.max(1, pBox);
-      rawInterval = Math.max(1, Math.round(pInt * 1.2));
+      rawInterval = Math.min(60, Math.max(pInt + 1, Math.round(pInt * 1.2)));
     } else if (r === 3) {
       // Good: box + 1, intervals [1, 3, 7, 14, 30] (mature box 5 grows smoothly up to 60d)
       if (pBox >= 5) {
@@ -2795,6 +3671,34 @@
     };
   }
 
+  function previewNextIntervals(card, opts) {
+    var todayStr = dateKey(opts && opts.today);
+    var rec = null;
+    var key = 'preview';
+    if (typeof card === 'string') {
+      key = vocabKey(card) || 'preview';
+      rec = state.vocabSrs[key] || null;
+    } else if (card && typeof card === 'object') {
+      key = vocabKey(card.word || card.en || card.id) || 'preview';
+      rec = card;
+    }
+    var prevBox = rec && typeof rec.box === 'number' ? rec.box : 0;
+    var prevInterval = rec && typeof rec.intervalDays === 'number' ? rec.intervalDays : (prevBox > 0 ? 1 : 0);
+    var prevLapses = rec && typeof rec.lapses === 'number' ? rec.lapses : 0;
+
+    var out = {};
+    for (var rating = 1; rating <= 4; rating++) {
+      var sched = computeNextSchedule(prevBox, prevInterval, prevLapses, rating, key, todayStr);
+      out[rating] = {
+        days: sched.intervalDays,
+        dueDate: sched.dueDate,
+        box: sched.box,
+        label: formatIntervalLabel(sched.intervalDays)
+      };
+    }
+    return out;
+  }
+
   function getMasteredVocab() {
     var out = [];
     Object.keys(state.vocabSrs).forEach(function (w) {
@@ -2813,30 +3717,50 @@
     return (wk && state.vocabSrs[wk]) ? Object.assign({}, state.vocabSrs[wk]) : null;
   }
 
+  function resolveCanonicalVocabDay(wk, candidateDay, prev) {
+    ensureCoreVocabFromCurriculum();
+    if (coreVocabByWord && coreVocabByWord[wk] && coreVocabByWord[wk].day) {
+      return coreVocabByWord[wk].day;
+    }
+    var cDay = parseInt(candidateDay, 10) || 0;
+    if (prev && prev.day && (prev.day % 2 === 1) && cDay && (cDay % 2 === 0)) {
+      return prev.day;
+    }
+    return cDay || (prev && prev.day) || 1;
+  }
+
   function toggleVocabMastered(word, meta) {
     if (writeLocked) return false;
     var wk = vocabKey(word);
     if (!wk) return false;
     var prev = state.vocabSrs[wk];
-    var info = meta && meta.day ? meta : getVocabMeta(wk);
+    var coreInfo = getVocabMeta(wk);
+    var info = meta && meta.day ? meta : coreInfo;
     var nextMastered = !(prev && prev.mastered);
     var nextBox = nextMastered ? Math.min(5, Math.max(3, ((prev && prev.box) || 2) + 1)) : 1;
     var todayStr = dateKey();
     var interval = nextMastered ? applyFuzzAndBalance(SRS_GOOD_INTERVALS[nextBox - 1] || 7, wk, todayStr, nextBox) : 1;
     var dueDate = addLocalDays(todayStr, interval);
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+    var devId = getDeviceId();
 
     var rec = {
       word: wk,
-      vid: (meta && meta.vid) || (prev && prev.vid) || info.vid || '',
-      day: info.day || (prev && prev.day) || 1,
-      cefr: VALID_CEFR.indexOf(info.cefr) !== -1 ? info.cefr : ((prev && prev.cefr) || 'A1'),
+      vid: coreInfo.vid || (meta && meta.vid) || (prev && prev.vid) || '',
+      day: resolveCanonicalVocabDay(wk, info.day, prev),
+      cefr: (coreInfo.vid && VALID_CEFR.indexOf(coreInfo.cefr) !== -1)
+        ? coreInfo.cefr
+        : (VALID_CEFR.indexOf(info.cefr) !== -1 ? info.cefr : ((prev && prev.cefr) || 'A1')),
       mastered: nextMastered,
       box: nextBox,
       dueDate: dueDate,
       nextReviewAt: addDaysIso(interval, todayStr),
       intervalDays: interval,
       lapses: (prev && prev.lapses) || 0,
+      reviewCount: ((prev && prev.reviewCount) || 0) + 1,
+      hlc: hlc,
+      deviceId: devId,
       lowPriority: false,
       isCore: (meta && meta.isCore !== undefined) ? !!meta.isCore : ((prev && prev.isCore !== undefined) ? !!prev.isCore : true),
       updatedAt: nowIso
@@ -2846,6 +3770,7 @@
     if (db) {
       db.vocabSrs.put(rec).catch(handleWriteError);
     }
+    markLocalChange();
     broadcastUpdate();
     notify();
     return nextMastered;
@@ -2856,25 +3781,33 @@
     var todayStr = dateKey(opts && opts.today);
     var nowIso = new Date().toISOString();
     var lowPriority = !!(opts && opts.lowPriority);
+    var hlc = nextHlc();
+    var devId = getDeviceId();
     var added = [];
 
     for (var i = 0; i < vocabList.length; i++) {
       var v = vocabList[i];
       var wk = vocabKey(typeof v === 'string' ? v : (v && (v.en || v.word)));
       if (!wk || state.vocabSrs[wk]) continue;
+      var coreInfo = getVocabMeta(wk);
       var offset = lowPriority ? (14 + (added.length % 32)) : 1;
       var dueDate = addLocalDays(todayStr, offset);
       var rec = {
         word: wk,
-        vid: (v && v.vid) || '',
-        day: (v && v.day) || parseInt(day, 10) || 1,
-        cefr: (v && VALID_CEFR.indexOf(v.cefr) !== -1) ? v.cefr : (VALID_CEFR.indexOf(cefr) !== -1 ? cefr : 'A1'),
+        vid: (v && v.vid) || coreInfo.vid || '',
+        day: resolveCanonicalVocabDay(wk, (v && v.day) || parseInt(day, 10) || 1, null),
+        cefr: (coreInfo.vid && VALID_CEFR.indexOf(coreInfo.cefr) !== -1)
+          ? coreInfo.cefr
+          : ((v && VALID_CEFR.indexOf(v.cefr) !== -1) ? v.cefr : (VALID_CEFR.indexOf(cefr) !== -1 ? cefr : 'A1')),
         mastered: lowPriority,
         box: lowPriority ? 4 : 1,
         dueDate: dueDate,
         nextReviewAt: addDaysIso(offset, todayStr),
         intervalDays: offset,
         lapses: 0,
+        reviewCount: 0,
+        hlc: hlc,
+        deviceId: devId,
         lowPriority: lowPriority,
         isCore: true,
         updatedAt: nowIso
@@ -2886,6 +3819,7 @@
 
     if (added.length) {
       if (db) db.vocabSrs.bulkPut(added).catch(handleWriteError);
+      markLocalChange();
       broadcastUpdate();
       notify();
     }
@@ -2903,25 +3837,32 @@
     var prev = state.vocabSrs[wk];
     var fallbackMeta = getVocabMeta(wk);
     var prevBox = prev ? prev.box : 0;
-    var prevInterval = prev ? prev.intervalDays : 1;
+    var prevInterval = prev ? prev.intervalDays : 0;
     var prevLapses = prev ? prev.lapses : 0;
 
     var sched = computeNextSchedule(prevBox, prevInterval, prevLapses, rating, wk, todayStr);
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+    var devId = getDeviceId();
 
     var rec = {
       word: wk,
-      vid: (isObj && vocabMeta.vid) || (prev && prev.vid) || fallbackMeta.vid || '',
-      day: (isObj && vocabMeta.day) || (prev && prev.day) || fallbackMeta.day || 1,
-      cefr: (isObj && VALID_CEFR.indexOf(vocabMeta.cefr) !== -1)
-        ? vocabMeta.cefr
-        : ((prev && prev.cefr) || fallbackMeta.cefr || 'A1'),
+      vid: fallbackMeta.vid || (isObj && vocabMeta.vid) || (prev && prev.vid) || '',
+      day: resolveCanonicalVocabDay(wk, (isObj && vocabMeta.day) || fallbackMeta.day || 1, prev),
+      cefr: (fallbackMeta.vid && VALID_CEFR.indexOf(fallbackMeta.cefr) !== -1)
+        ? fallbackMeta.cefr
+        : ((isObj && VALID_CEFR.indexOf(vocabMeta.cefr) !== -1)
+            ? vocabMeta.cefr
+            : ((prev && prev.cefr) || fallbackMeta.cefr || 'A1')),
       mastered: sched.rating !== 1 && sched.box >= 3,
       box: sched.box,
       dueDate: sched.dueDate,
       nextReviewAt: sched.nextReviewAt,
       intervalDays: sched.intervalDays,
       lapses: sched.lapses,
+      reviewCount: ((prev && prev.reviewCount) || 0) + 1,
+      hlc: hlc,
+      deviceId: devId,
       lowPriority: false,
       isCore: (isObj && vocabMeta.isCore !== undefined)
         ? !!vocabMeta.isCore
@@ -2936,6 +3877,7 @@
     if (!(opts && opts.skipLog)) {
       logReviewedCards(1, todayStr);
     }
+    markLocalChange();
 
     broadcastUpdate();
     notify();
@@ -2963,6 +3905,8 @@
     var prev = state.mistakes[id];
     var todayStr = dateKey(opts && opts.today);
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+    var devId = getDeviceId();
     var cleanPrompt = String(entry.prompt || '').replace(CONTROL_CHARS_RE, '').slice(0, 1000).trim() || 'Question';
     var cleanAns = String(entry.answer || '').replace(CONTROL_CHARS_RE, '').slice(0, 500).trim() || '-';
     var rec = {
@@ -2982,6 +3926,8 @@
       intervalDays: 1,
       lapses: Math.min(10000, ((prev && prev.lapses) || 0) + (prev ? 1 : 0)),
       resolved: false,
+      hlc: hlc,
+      deviceId: devId,
       updatedAt: nowIso
     };
     if (prev && prev.legacyId) rec.legacyId = prev.legacyId;
@@ -2993,6 +3939,7 @@
     state.mistakes[rec.id] = rec;
     if (!isReady) dirtyBeforeReady.mistakes[rec.id] = rec;
     if (db) db.mistakes.put(rec).catch(handleWriteError);
+    markLocalChange();
     broadcastUpdate();
     notify();
     return rec;
@@ -3019,6 +3966,7 @@
     log.byPart[safePart][1] = Math.min(5000, log.byPart[safePart][1] + 1);
     if (ok) log.byPart[safePart][0] = Math.min(log.byPart[safePart][1], log.byPart[safePart][0] + 1);
     persistStudyLog(log);
+    markLocalChange();
 
     // 2. On correct first attempt: gently promote if previously in Mistake Bank
     var cleanId = qid ? String(qid).replace(/[^A-Za-z0-9:_-]/g, '-').slice(0, 80) : '';
@@ -3075,36 +4023,17 @@
       nextReviewAt: addDaysIso(interval, todayStr),
       intervalDays: interval,
       resolved: isResolved,
+      hlc: nextHlc(),
+      deviceId: getDeviceId(),
       updatedAt: nowIso
     });
     state.mistakes[id] = rec;
     if (!isReady) dirtyBeforeReady.mistakes[id] = rec;
     if (db) db.mistakes.put(rec).catch(handleWriteError);
+    markLocalChange();
     broadcastUpdate();
     notify();
     return rec;
-  }
-
-  function resolveMcExpectedOption(prev) {
-    var rawAns = String(prev.answer == null ? '' : prev.answer).replace(/\*\*/g, '').trim();
-    var opts = Array.isArray(prev.options) ? prev.options : [];
-    if (!opts.length) return rawAns;
-    for (var i = 0; i < opts.length; i++) {
-      if (String(opts[i]).trim() === rawAns) return String(opts[i]).trim();
-    }
-    var normRaw = normalizeAnswer(rawAns);
-    for (var j = 0; j < opts.length; j++) {
-      if (normalizeAnswer(opts[j]) === normRaw) return String(opts[j]).trim();
-    }
-    if (rawAns.indexOf(' | ') !== -1) {
-      var slashRestored = rawAns.replace(/\s+\|\s+/g, ' / ');
-      for (var k = 0; k < opts.length; k++) {
-        if (String(opts[k]).trim() === slashRestored || normalizeAnswer(opts[k]) === normalizeAnswer(slashRestored)) {
-          return String(opts[k]).trim();
-        }
-      }
-    }
-    return displayAnswer({ answer: rawAns });
   }
 
   function submitMistakeReview(id, rawUserInput, opts) {
@@ -3113,7 +4042,7 @@
     if (!prev) return { ok: false, notFound: true };
     var todayStr = dateKey(opts && opts.today);
     var given = String(rawUserInput == null ? '' : rawUserInput).replace(CONTROL_CHARS_RE, '').trim();
-    var qObj = { sentence: prev.prompt, answer: prev.answer };
+    var qObj = { sentence: prev.prompt, answer: prev.answer, options: prev.options };
     var isCorrect = false;
     var expectedDisplay = '';
     if (prev.part === 'mc' && Array.isArray(prev.options) && prev.options.length) {
@@ -3125,6 +4054,8 @@
     }
 
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+    var devId = getDeviceId();
     var rec;
     var sched;
     if (isCorrect) {
@@ -3135,6 +4066,8 @@
         nextReviewAt: sched.nextReviewAt,
         intervalDays: sched.intervalDays,
         resolved: true,
+        hlc: hlc,
+        deviceId: devId,
         updatedAt: nowIso
       });
       if (prev.part === 'mc' && expectedDisplay) rec.answer = expectedDisplay;
@@ -3146,9 +4079,11 @@
         box: 1,
         dueDate: sched.dueDate,
         nextReviewAt: nowIso,
-        intervalDays: 1,
+        intervalDays: sched.intervalDays,
         lapses: sched.lapses,
         resolved: false,
+        hlc: hlc,
+        deviceId: devId,
         updatedAt: nowIso
       });
     }
@@ -3158,6 +4093,7 @@
     if (!(opts && opts.skipLog)) {
       logReviewedCards(1, todayStr);
     }
+    markLocalChange();
     broadcastUpdate();
     notify();
     return {
@@ -3198,6 +4134,8 @@
       lapses: sched.lapses,
       wrongCount: sched.rating === 1 ? Math.min(10000, (prev.wrongCount || 1) + 1) : (prev.wrongCount || 1),
       resolved: isResolved,
+      hlc: nextHlc(),
+      deviceId: getDeviceId(),
       updatedAt: nowIso
     });
     state.mistakes[id] = rec;
@@ -3206,6 +4144,7 @@
     if (!(opts && opts.skipLog)) {
       logReviewedCards(1, todayStr);
     }
+    markLocalChange();
     broadcastUpdate();
     notify();
     return {
@@ -3267,16 +4206,16 @@
     if (includeMistakes) {
       Object.keys(state.mistakes).forEach(function (id) {
         var m = state.mistakes[id];
-        if (!m) return;
+        if (!m || m.resolved) return;
         var due = m.dueDate || isoToLocalDateKey(m.nextReviewAt, today);
-        if (!m.resolved || due <= today) {
+        if (due <= today) {
           var daysOverdue = Math.max(0, diffLocalDays(today, due));
           var interval = Math.max(1, m.intervalDays || 1);
           var overdueRatio = (daysOverdue + 1) / interval;
           var difficulty = 1.2 + (m.lapses || 0) * 0.4 + Math.min(5, m.wrongCount || 1) * 0.3 + (6 - Math.max(1, Math.min(5, m.box || 1))) * 0.25;
           var ageDays = Math.max(1, diffLocalDays(today, isoToLocalDateKey(m.updatedAt, today)));
           var ageFactor = 1 + Math.log(1 + ageDays) * 0.25;
-          var priority = overdueRatio * difficulty * ageFactor * (m.resolved ? 0.85 : 1.15);
+          var priority = overdueRatio * difficulty * ageFactor * 1.15;
           dueMistakes.push({
             kind: 'mistake',
             key: m.id,
@@ -3380,14 +4319,30 @@
     return n;
   }
 
+  function getDueMistakes(todayStr) {
+    var today = dateKey(todayStr);
+    var out = [];
+    Object.keys(state.mistakes).forEach(function (k) {
+      var m = state.mistakes[k];
+      if (!m || m.resolved) return;
+      var due = m.dueDate || isoToLocalDateKey(m.nextReviewAt, today);
+      if (due <= today) out.push(Object.assign({}, m));
+    });
+    out.sort(function (a, b) {
+      if (a.day !== b.day) return a.day - b.day;
+      return String(a.id).localeCompare(String(b.id));
+    });
+    return out;
+  }
+
   function getDueMistakeCount(todayStr) {
     var today = dateKey(todayStr);
     var n = 0;
     Object.keys(state.mistakes).forEach(function (k) {
       var m = state.mistakes[k];
-      if (!m) return;
+      if (!m || m.resolved) return;
       var due = m.dueDate || isoToLocalDateKey(m.nextReviewAt, today);
-      if (!m.resolved || due <= today) n++;
+      if (due <= today) n++;
     });
     return n;
   }
@@ -3402,6 +4357,19 @@
       if (due <= today) n++;
     });
     return n;
+  }
+
+  function getDueSummary(todayStr) {
+    var today = dateKey(todayStr);
+    var dueVocab = getDueVocabCount(today);
+    var dueMistakes = getDueMistakeCount(today);
+    return {
+      dueVocab: dueVocab,
+      dueMistakes: dueMistakes,
+      totalDue: dueVocab + dueMistakes,
+      unresolvedMistakes: getUnresolvedMistakeCount(),
+      today: today
+    };
   }
 
   function migrateLegacyMistakes(legacyIdMap) {
@@ -3469,6 +4437,7 @@
 
     return p.then(function () {
       if (toPut.length || toDelete.length) {
+        markLocalChange();
         broadcastUpdate();
         notify();
       }
@@ -3541,6 +4510,7 @@
       updatedAt: new Date().toISOString()
     };
     state.drafts[d] = rec;
+    if (!isReady) dirtyBeforeReady.drafts[d] = rec;
 
     // New v2 tables persist to IDB only after readyPromise resolves
     return readyPromise.then(function () {
@@ -3556,6 +4526,7 @@
     var d = parseInt(day, 10);
     if (!isIntInRange(d, 1, TOTAL_DAYS_MAX)) return Promise.resolve(false);
     delete state.drafts[d];
+    if (!isReady) dirtyBeforeReady.drafts[d] = null;
     return readyPromise.then(function () {
       if (db && db.drafts && !writeLocked) {
         return db.drafts.delete(d).catch(handleWriteError).then(function () { return true; });
@@ -3575,12 +4546,16 @@
     var dk = dateKey(dateStr);
     if (!state.studyLogs[dk]) {
       state.studyLogs[dk] = makeEmptyStudyLog(dk);
+    } else if (!state.studyLogs[dk].minutesByDevice) {
+      state.studyLogs[dk] = normalizeStudyLog(state.studyLogs[dk], dk);
     }
     return state.studyLogs[dk];
   }
 
   function persistStudyLog(log) {
     if (writeLocked || !log) return;
+    recomputeStudyLogTotals(log);
+    if (!isReady) dirtyBeforeReady.studyLogs[log.date] = JSON.parse(JSON.stringify(log));
     readyPromise.then(function () {
       if (db && db.studyLogs && !writeLocked) {
         db.studyLogs.put(log).catch(handleWriteError);
@@ -3592,12 +4567,12 @@
     var dk = dateKey(dateStr);
     var lg = state.studyLogs[dk];
     if (!lg) return null;
-    return JSON.parse(JSON.stringify(lg));
+    return JSON.parse(JSON.stringify(normalizeStudyLog(lg, dk)));
   }
 
   function getTodayStudyLog(todayStr) {
     var dk = dateKey(todayStr);
-    return state.studyLogs[dk] ? JSON.parse(JSON.stringify(state.studyLogs[dk])) : makeEmptyStudyLog(dk);
+    return state.studyLogs[dk] ? JSON.parse(JSON.stringify(normalizeStudyLog(state.studyLogs[dk], dk))) : makeEmptyStudyLog(dk);
   }
 
   function getStudyLogs(daysBack) {
@@ -3606,7 +4581,7 @@
       var cutoff = addLocalDays(dateKey(), -(daysBack - 1));
       keys = keys.filter(function (k) { return k >= cutoff; });
     }
-    return keys.map(function (k) { return JSON.parse(JSON.stringify(state.studyLogs[k])); });
+    return keys.map(function (k) { return JSON.parse(JSON.stringify(normalizeStudyLog(state.studyLogs[k], k))); });
   }
 
   function logStudyMinutes(minutesDelta, opts) {
@@ -3616,18 +4591,24 @@
     delta = Math.min(180, delta);
     var todayStr = dateKey(opts && opts.today);
     var log = getOrCreateStudyLog(todayStr);
-    log.minutes = Math.min(1440, Math.round(((log.minutes || 0) + delta) * 10) / 10);
+    var devId = getDeviceId();
+    log.minutesByDevice[devId] = Math.min(1440, Math.round(((log.minutesByDevice[devId] || 0) + delta) * 10) / 10);
     if (opts && opts.sessionComplete) {
-      log.sessions = Math.min(500, (log.sessions || 0) + 1);
+      log.sessionsByDevice[devId] = Math.min(500, (log.sessionsByDevice[devId] || 0) + 1);
     }
+    recomputeStudyLogTotals(log);
     persistStudyLog(log);
+    markLocalChange();
 
     // Humane streak: logging >= 10 minutes OR completing a session counts for today's streak!
     if (log.minutes >= 10 || (opts && opts.sessionComplete)) {
-      bumpStreak(opts && opts.sessionComplete ? 'session' : 'minutes', todayStr);
+      syncProfileStreakCacheFromLogs(todayStr);
+      if (!isReady) dirtyBeforeReady.profileFields.streak = true;
+      persistProfile();
+    } else {
+      broadcastUpdate();
+      notify();
     }
-    broadcastUpdate();
-    notify();
     return JSON.parse(JSON.stringify(log));
   }
 
@@ -3637,7 +4618,9 @@
     if (!n) return null;
     var dk = dateKey(todayStr);
     var log = getOrCreateStudyLog(dk);
-    log.reviewedCards = Math.min(5000, (log.reviewedCards || 0) + n);
+    var devId = getDeviceId();
+    log.cardsByDevice[devId] = Math.min(5000, (log.cardsByDevice[devId] || 0) + n);
+    recomputeStudyLogTotals(log);
     persistStudyLog(log);
     return log;
   }
@@ -3696,12 +4679,16 @@
 
   // Settings
   function getSettings() {
-    return Object.assign({}, DEFAULT_SETTINGS, state.settings);
+    var out = Object.assign({}, DEFAULT_SETTINGS, state.settings);
+    out.mediaPrefs = Object.assign({}, isPlainSafeObject(out.mediaPrefs) ? out.mediaPrefs : {});
+    return out;
   }
 
   function getSetting(key) {
     if (!Object.prototype.hasOwnProperty.call(ALLOWED_SETTINGS_KEYS, key)) return undefined;
-    return state.settings[key] !== undefined ? state.settings[key] : DEFAULT_SETTINGS[key];
+    var val = state.settings[key] !== undefined ? state.settings[key] : DEFAULT_SETTINGS[key];
+    if (key === 'mediaPrefs') return Object.assign({}, isPlainSafeObject(val) ? val : {});
+    return val;
   }
 
   function setSetting(key, value) {
@@ -3709,16 +4696,20 @@
     var check = validateSettingEntry(key, value);
     if (!check.ok) return { ok: false, error: 'Giá trị cài đặt không hợp lệ.' };
     state.settings[key] = check.value;
+    var hlc = nextHlc();
+    state.settingsHlc[key] = hlc;
     if (key === 'fontSize') {
       lsSetStr(KEYS.fontSize, check.value);
       applyDomFontSize(check.value);
     }
-    var row = { key: key, value: check.value, updatedAt: new Date().toISOString() };
+    var row = { key: key, value: check.value, hlc: hlc, updatedAt: new Date().toISOString() };
+    if (!isReady) dirtyBeforeReady.settings[key] = row;
     readyPromise.then(function () {
       if (db && db.settings && !writeLocked) {
         db.settings.put(row).catch(handleWriteError);
       }
     });
+    if (key !== 'lastBackupPromptDate') markLocalChange();
     broadcastUpdate();
     notify();
     return { ok: true, key: key, value: check.value };
@@ -3730,16 +4721,22 @@
     var keys = Object.keys(patch);
     var rows = [];
     var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+    var syncRelevant = false;
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var check = validateSettingEntry(k, patch[k]);
       if (!check.ok) return { ok: false, error: 'Cài đặt "' + k + '" không hợp lệ.' };
       state.settings[k] = check.value;
+      state.settingsHlc[k] = hlc;
       if (k === 'fontSize') {
         lsSetStr(KEYS.fontSize, check.value);
         applyDomFontSize(check.value);
       }
-      rows.push({ key: k, value: check.value, updatedAt: nowIso });
+      if (k !== 'lastBackupPromptDate') syncRelevant = true;
+      var row = { key: k, value: check.value, hlc: hlc, updatedAt: nowIso };
+      if (!isReady) dirtyBeforeReady.settings[k] = row;
+      rows.push(row);
     }
     if (rows.length) {
       readyPromise.then(function () {
@@ -3747,10 +4744,50 @@
           db.settings.bulkPut(rows).catch(handleWriteError);
         }
       });
+      if (syncRelevant) markLocalChange();
       broadcastUpdate();
       notify();
     }
     return { ok: true, settings: getSettings() };
+  }
+
+  // Migrated mediaPrefs helpers (backed by settings.mediaPrefs, graceful fallback when custom blob missing on device)
+  function getMediaPrefs() {
+    var raw = isPlainSafeObject(state.settings.mediaPrefs) ? state.settings.mediaPrefs : {};
+    return Object.assign({}, raw);
+  }
+
+  function getMediaPref(vid, opts) {
+    var cleanVid = String(vid == null ? '' : vid).trim();
+    if (!cleanVid || isForbiddenKey(cleanVid)) return null;
+    var prefs = isPlainSafeObject(state.settings.mediaPrefs) ? state.settings.mediaPrefs : {};
+    var pref = prefs[cleanVid] || null;
+    if (pref === 'custom' && (!opts || opts.fallbackIfMissing !== false)) {
+      if (!state.customMedia[cleanVid]) return null;
+    }
+    return pref;
+  }
+
+  function setMediaPref(vid, mode) {
+    if (writeLocked) return { ok: false, locked: true };
+    var cleanVid = String(vid == null ? '' : vid).trim();
+    if (!isSafeString(cleanVid, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(cleanVid) || isForbiddenKey(cleanVid)) {
+      return { ok: false, error: 'Mã từ vựng (vid) không hợp lệ.' };
+    }
+    var nextPrefs = getMediaPrefs();
+    if (mode === null || mode === undefined || mode === '' || mode === 'default') {
+      delete nextPrefs[cleanVid];
+    } else {
+      if (typeof mode !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_MEDIA_PREFS, mode)) {
+        return { ok: false, error: 'Chế độ hiển thị ảnh không hợp lệ.' };
+      }
+      nextPrefs[cleanVid] = mode;
+    }
+    return setSetting('mediaPrefs', nextPrefs);
+  }
+
+  function deleteMediaPref(vid) {
+    return setMediaPref(vid, null);
   }
 
   function shouldPromptBackup(todayStr) {
@@ -3792,31 +4829,41 @@
     var cleanNote = rawNote.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').slice(0, 2000);
 
     if (!nextBookmarked && !cleanNote.trim()) {
+      var delHlc = nextHlc();
       delete state.annotations[id];
+      if (!isReady) dirtyBeforeReady.annotations[id] = null;
+      recordTombstone('annotations', id, delHlc);
       readyPromise.then(function () {
         if (db && db.annotations && !writeLocked) {
           db.annotations.delete(id).catch(handleWriteError);
         }
       });
+      markLocalChange();
       broadcastUpdate();
       notify();
       return { ok: true, deleted: true, annotation: null };
     }
 
+    var hlc = nextHlc();
     var rec = {
       id: id,
       kind: kind,
       refId: cleanRef,
       bookmarked: nextBookmarked,
       note: cleanNote,
+      hlc: hlc,
+      deviceId: getDeviceId(),
       updatedAt: new Date().toISOString()
     };
     state.annotations[id] = rec;
+    if (!isReady) dirtyBeforeReady.annotations[id] = rec;
+    clearTombstone('annotations', id);
     readyPromise.then(function () {
       if (db && db.annotations && !writeLocked) {
         db.annotations.put(rec).catch(handleWriteError);
       }
     });
+    markLocalChange();
     broadcastUpdate();
     notify();
     return { ok: true, annotation: Object.assign({}, rec) };
@@ -3851,7 +4898,7 @@
     return out;
   }
 
-  // v3 Custom Vocab Media (Offline Memory Anchors, validated data:image/ <= 250KB)
+  // v3 Custom Vocab Media (Offline Memory Anchors, validated raster data:image/ <= 80KB, blocks SVG XSS)
   function validateCustomVocabImageInput(vid, dataUrl, label) {
     var cleanVid = String(vid == null ? '' : vid).trim();
     if (!isSafeString(cleanVid, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(cleanVid) || isForbiddenKey(cleanVid)) {
@@ -3861,10 +4908,10 @@
       return { ok: false, error: 'Ảnh phải có định dạng data:image/ hợp lệ.' };
     }
     if (!CUSTOM_IMAGE_DATA_URL_RE.test(dataUrl)) {
-      return { ok: false, error: 'Chỉ hỗ trợ ảnh raster base64 (WebP, JPEG, PNG, GIF, AVIF).' };
+      return { ok: false, error: 'Chỉ hỗ trợ ảnh raster base64 (WebP, JPEG, PNG, GIF, AVIF; không hỗ trợ SVG).' };
     }
-    if (utf8ByteLength(dataUrl) > MAX_CUSTOM_IMAGE_BYTES) {
-      return { ok: false, error: 'Dung lượng ảnh vượt quá giới hạn tối đa 250KB.' };
+    if (utf8ByteLength(dataUrl) > MAX_CUSTOM_MEDIA_BYTES) {
+      return { ok: false, error: 'Dung lượng ảnh vượt quá giới hạn tối đa 80KB.' };
     }
     var rawLabel = label === undefined || label === null ? 'Ảnh cá nhân' : String(label);
     var cleanLabel = rawLabel.replace(CONTROL_CHARS_RE, '').trim().slice(0, 120) || 'Ảnh cá nhân';
@@ -3876,6 +4923,16 @@
     if (!checked.ok) {
       return Promise.reject(new Error(checked.error));
     }
+    var earlyRec = {
+      vid: checked.vid,
+      dataUrl: checked.dataUrl,
+      label: checked.label,
+      updatedAt: new Date().toISOString()
+    };
+    if (!isReady) {
+      state.customMedia[checked.vid] = earlyRec;
+      dirtyBeforeReady.customMedia[checked.vid] = earlyRec;
+    }
     return readyPromise.then(function () {
       if (writeLocked) {
         return Promise.reject(new Error(dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.'));
@@ -3884,7 +4941,7 @@
         vid: checked.vid,
         dataUrl: checked.dataUrl,
         label: checked.label,
-        updatedAt: new Date().toISOString()
+        updatedAt: earlyRec.updatedAt
       };
       state.customMedia[checked.vid] = rec;
       var writeP = Promise.resolve();
@@ -3922,6 +4979,10 @@
   function deleteCustomVocabImage(vid) {
     var cleanVid = String(vid == null ? '' : vid).trim();
     if (!cleanVid || isForbiddenKey(cleanVid)) return Promise.resolve(false);
+    if (!isReady) {
+      delete state.customMedia[cleanVid];
+      dirtyBeforeReady.customMedia[cleanVid] = null;
+    }
     return readyPromise.then(function () {
       if (writeLocked) {
         return Promise.reject(new Error(dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.'));
@@ -3991,15 +5052,117 @@
   }
 
   /* ==========================================================================
-   * 12. .json Backup v2 Export / Import (v1 & v2) / Clear All 8 Tables
+   * 12. .json Backup v2 Export / Import (v1 & v2) / Clear All Tables
    * ========================================================================== */
+  function snapshotInMemoryState() {
+    return {
+      profile: JSON.parse(JSON.stringify(state.profile)),
+      dayScores: JSON.parse(JSON.stringify(state.dayScores)),
+      vocabSrs: JSON.parse(JSON.stringify(state.vocabSrs)),
+      mistakes: JSON.parse(JSON.stringify(state.mistakes)),
+      drafts: JSON.parse(JSON.stringify(state.drafts)),
+      studyLogs: JSON.parse(JSON.stringify(state.studyLogs)),
+      settings: JSON.parse(JSON.stringify(state.settings)),
+      settingsHlc: JSON.parse(JSON.stringify(state.settingsHlc)),
+      annotations: JSON.parse(JSON.stringify(state.annotations)),
+      customMedia: JSON.parse(JSON.stringify(state.customMedia)),
+      tombstones: JSON.parse(JSON.stringify(state.tombstones)),
+      syncMeta: JSON.parse(JSON.stringify(state.syncMeta))
+    };
+  }
+
+  function restoreInMemoryState(snap) {
+    if (!snap) return;
+    state.profile = snap.profile;
+    state.dayScores = snap.dayScores;
+    state.vocabSrs = snap.vocabSrs;
+    state.mistakes = snap.mistakes;
+    state.drafts = snap.drafts;
+    state.studyLogs = snap.studyLogs;
+    state.settings = snap.settings;
+    state.settingsHlc = snap.settingsHlc;
+    state.annotations = snap.annotations;
+    state.customMedia = snap.customMedia;
+    state.tombstones = snap.tombstones;
+    state.syncMeta = snap.syncMeta;
+    applyDomFontSize(state.settings.fontSize || DEFAULT_SETTINGS.fontSize);
+    writeLightweightPaintKeys();
+  }
+
+  function persistFullStateToDexie(inst, opts) {
+    opts = opts || {};
+    var nowIso = new Date().toISOString();
+    var scoreRows = Object.keys(state.dayScores).map(function (k) { return state.dayScores[k]; });
+    var vocabRows = Object.keys(state.vocabSrs).map(function (k) { return state.vocabSrs[k]; });
+    var mistakeRows = Object.keys(state.mistakes).map(function (k) { return state.mistakes[k]; });
+    var draftRows = Object.keys(state.drafts).map(function (k) { return state.drafts[k]; });
+    var logRows = Object.keys(state.studyLogs).map(function (k) { return state.studyLogs[k]; });
+    var annRows = Object.keys(state.annotations).map(function (k) { return state.annotations[k]; });
+    var mediaRows = Object.keys(state.customMedia).map(function (k) { return state.customMedia[k]; });
+    var tombRows = Object.keys(state.tombstones).map(function (k) { return state.tombstones[k]; });
+    var setRows = Object.keys(ALLOWED_SETTINGS_KEYS).map(function (k) {
+      return {
+        key: k,
+        value: state.settings[k] !== undefined ? state.settings[k] : DEFAULT_SETTINGS[k],
+        hlc: state.settingsHlc[k] || 0,
+        updatedAt: nowIso
+      };
+    });
+    var metaRows = Object.keys(ALLOWED_SYNC_META_KEYS).map(function (k) {
+      return { key: k, value: state.syncMeta[k] };
+    });
+
+    return runTx(inst, function () {
+      inst.profile.clear();
+      inst.dayScores.clear();
+      inst.vocabSrs.clear();
+      inst.mistakes.clear();
+      inst.profile.put(state.profile);
+      if (scoreRows.length) inst.dayScores.bulkPut(scoreRows);
+      if (vocabRows.length) inst.vocabSrs.bulkPut(vocabRows);
+      if (mistakeRows.length) inst.mistakes.bulkPut(mistakeRows);
+      if (!opts.skipDrafts && inst.drafts) {
+        inst.drafts.clear();
+        if (draftRows.length) inst.drafts.bulkPut(draftRows);
+      }
+      if (!opts.skipExtended) {
+        if (inst.studyLogs) {
+          inst.studyLogs.clear();
+          if (logRows.length) inst.studyLogs.bulkPut(logRows);
+        }
+        if (inst.settings) {
+          inst.settings.clear();
+          if (setRows.length) inst.settings.bulkPut(setRows);
+        }
+        if (inst.annotations) {
+          inst.annotations.clear();
+          if (annRows.length) inst.annotations.bulkPut(annRows);
+        }
+      }
+      if (!opts.skipCustomMedia && inst.customMedia) {
+        inst.customMedia.clear();
+        if (mediaRows.length) inst.customMedia.bulkPut(mediaRows);
+      }
+      if (inst.tombstones) {
+        inst.tombstones.clear();
+        if (tombRows.length) inst.tombstones.bulkPut(tombRows);
+      }
+      if (inst.syncMeta) {
+        inst.syncMeta.clear();
+        if (metaRows.length) inst.syncMeta.bulkPut(metaRows);
+      }
+    });
+  }
+
   function buildBackupObject(metaOpts) {
+    metaOpts = metaOpts || {};
+    var includeMedia = !!metaOpts.includeMedia;
     var nowIso = new Date().toISOString();
     var scoreRows = Object.keys(state.dayScores)
       .map(function (k) { return state.dayScores[k]; })
       .sort(function (a, b) { return a.day - b.day; })
       .map(function (r) {
-        return {
+        var row = {
           day: r.day,
           score: r.score,
           total: r.total,
@@ -4007,6 +5170,10 @@
           completed: !!r.completed,
           updatedAt: r.updatedAt || nowIso
         };
+        if (r.firstAttemptAt) row.firstAttemptAt = r.firstAttemptAt;
+        if (typeof r.firstAttemptScore === 'number') row.firstAttemptScore = r.firstAttemptScore;
+        if (typeof r.firstAttemptTotal === 'number') row.firstAttemptTotal = r.firstAttemptTotal;
+        return row;
       });
 
     var vocabRows = Object.keys(state.vocabSrs)
@@ -4022,8 +5189,9 @@
           box: v.box || 0,
           dueDate: v.dueDate || isoToLocalDateKey(v.nextReviewAt, dateKey()),
           nextReviewAt: v.nextReviewAt || nowIso,
-          intervalDays: v.intervalDays || 1,
+          intervalDays: typeof v.intervalDays === 'number' ? v.intervalDays : 1,
           lapses: v.lapses || 0,
+          reviewCount: v.reviewCount || 0,
           lowPriority: !!v.lowPriority,
           isCore: v.isCore !== false,
           updatedAt: v.updatedAt || nowIso
@@ -4045,7 +5213,7 @@
         box: m.box || 1,
         dueDate: m.dueDate || isoToLocalDateKey(m.nextReviewAt, dateKey()),
         nextReviewAt: m.nextReviewAt || nowIso,
-        intervalDays: m.intervalDays || 1,
+        intervalDays: typeof m.intervalDays === 'number' ? m.intervalDays : 1,
         lapses: m.lapses || 0,
         resolved: !!m.resolved,
         updatedAt: m.updatedAt || nowIso
@@ -4065,24 +5233,23 @@
       };
     });
     var annotationRows = getAnnotations();
-    var customMediaRows = getCustomMediaRows();
-    var st = state.profile.streak || {};
+    var streakInfo = getStreakInfo();
 
-    return {
+    var obj = {
       app: 'english-learning-app',
       schemaVersion: 2,
-      appBuildId: (metaOpts && metaOpts.appBuildId) || buildMeta.appBuildId || '',
-      contentVersion: (metaOpts && metaOpts.contentVersion) || buildMeta.contentVersion || '4.0.0',
+      appBuildId: metaOpts.appBuildId || buildMeta.appBuildId || '',
+      contentVersion: metaOpts.contentVersion || buildMeta.contentVersion || '4.0.0',
       exportedAt: nowIso,
       profile: {
         name: state.profile.name || '',
         theme: state.profile.theme === 'dark' ? 'dark' : 'light',
         streak: {
-          count: st.count || 0,
-          last: st.last || null,
-          freezes: st.freezes || 0,
-          lastFreezeMilestone: st.lastFreezeMilestone || 0,
-          lastFreezeUsedDate: st.lastFreezeUsedDate || null
+          count: streakInfo.count || 0,
+          last: streakInfo.last || null,
+          freezes: streakInfo.freezes || 0,
+          lastFreezeMilestone: (state.profile.streak && state.profile.streak.lastFreezeMilestone) || 0,
+          lastFreezeUsedDate: streakInfo.lastFreezeUsedDate || null
         },
         lastDay: state.profile.lastDay || 0,
         syncUrl: getSyncUrl(),
@@ -4094,16 +5261,19 @@
       drafts: draftRows,
       studyLogs: studyLogRows,
       settings: settingRows,
-      annotations: annotationRows,
-      customMedia: customMediaRows
+      annotations: annotationRows
     };
+    if (includeMedia) {
+      obj.customMedia = getCustomMediaRows();
+    }
+    return obj;
   }
 
-  function exportBackupToFile() {
+  function exportBackupToFile(opts) {
     if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
       return false;
     }
-    var payload = buildBackupObject();
+    var payload = buildBackupObject(opts || { includeMedia: false });
     var json = JSON.stringify(payload, null, 2);
     var blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     var objUrl = URL.createObjectURL(blob);
@@ -4130,74 +5300,107 @@
     if (writeLocked) {
       return Promise.resolve({ ok: false, locked: true, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' });
     }
+    opts = opts || {};
     var clean = checked.data;
     var isV1 = checked.schemaVersion === 1;
-    var keepExtended = isV1 && (!opts || opts.keepExtendedOnV1Import !== false);
+    var keepExtended = isV1 && (opts.keepExtendedOnV1Import !== false);
+    var prevSnap = snapshotInMemoryState();
 
-    if (!isReady) {
-      dirtyBeforeReady = { replacedAll: true, profileFields: {}, dayScores: {}, vocabSrs: {}, mistakes: {} };
+    if (opts.mode === 'merge') {
+      // Merge semantics: preserve existing data and merge backup records cleanly
+      var importHlc = nextHlc();
+      var importDev = 'backup';
+      if (clean.profile.name && !state.profile.name) {
+        state.profile.name = clean.profile.name;
+        state.profile.nameHlc = importHlc;
+      }
+      state.profile.lastDay = Math.max(state.profile.lastDay || 0, clean.profile.lastDay || 0);
+      Object.keys(clean.profile.skippedStages || {}).forEach(function (sk) {
+        var cur = state.profile.skippedStages[sk];
+        var inc = clean.profile.skippedStages[sk];
+        if (!cur || (inc && inc.pct > cur.pct)) state.profile.skippedStages[sk] = inc;
+      });
+      (clean.dayScores || []).forEach(function (ds) {
+        state.dayScores[ds.day] = mergeSingleDayScore(state.dayScores[ds.day], ds);
+      });
+      (clean.vocabSrs || []).forEach(function (vs) {
+        var incV = Object.assign({ hlc: vs.hlc || Date.parse(vs.updatedAt || '') || importHlc, deviceId: vs.deviceId || importDev }, vs);
+        var curV = state.vocabSrs[vs.word];
+        state.vocabSrs[vs.word] = curV ? (compareVocabLww(incV, curV) > 0 ? incV : curV) : incV;
+      });
+      (clean.mistakes || []).forEach(function (mk) {
+        var incM = Object.assign({ hlc: mk.hlc || Date.parse(mk.updatedAt || '') || importHlc, deviceId: mk.deviceId || importDev }, mk);
+        state.mistakes[mk.id] = mergeSingleMistake(state.mistakes[mk.id], incM);
+      });
+      if (!keepExtended) {
+        (clean.studyLogs || []).forEach(function (lg) {
+          var normLg = normalizeStudyLog(lg, lg.date);
+          state.studyLogs[lg.date] = state.studyLogs[lg.date] ? mergeSingleStudyLog(state.studyLogs[lg.date], normLg) : normLg;
+        });
+        (clean.annotations || []).forEach(function (an) {
+          var curA = state.annotations[an.id];
+          if (!curA || (an.hlc || Date.parse(an.updatedAt || '') || 0) >= (curA.hlc || Date.parse(curA.updatedAt || '') || 0)) {
+            state.annotations[an.id] = an;
+          }
+        });
+        if (checked.hasCustomMedia && Array.isArray(clean.customMedia)) {
+          clean.customMedia.forEach(function (cm) {
+            if (!state.customMedia[cm.vid]) state.customMedia[cm.vid] = cm;
+          });
+        }
+      }
+      if (Object.keys(state.studyLogs).length > 0) syncProfileStreakCacheFromLogs(dateKey());
+    } else {
+      if (!isReady) {
+        dirtyBeforeReady = makeEmptyDirtyBeforeReady();
+        dirtyBeforeReady.replacedAll = true;
+      }
+      var nextDrafts = keepExtended ? getAllDrafts() : clean.drafts;
+      var nextLogs = keepExtended ? getStudyLogs() : clean.studyLogs;
+      var nextSettings = keepExtended
+        ? Object.keys(ALLOWED_SETTINGS_KEYS).map(function (k) { return { key: k, value: state.settings[k], hlc: state.settingsHlc[k] || 0, updatedAt: new Date().toISOString() }; })
+        : clean.settings;
+      var nextAnnotations = keepExtended ? getAnnotations() : clean.annotations;
+      var preserveCustomMedia = keepExtended || (!isV1 && !checked.hasCustomMedia);
+      var nextCustomMedia = preserveCustomMedia ? getCustomMediaRows() : (clean.customMedia || []);
+
+      hydrateStateFromTables(
+        clean.profile, clean.dayScores, clean.vocabSrs, clean.mistakes,
+        nextDrafts, nextLogs, nextSettings, nextAnnotations, nextCustomMedia
+      );
+      if (opts.bumpResetEpoch) {
+        state.syncMeta.resetEpoch = (Number(state.syncMeta.resetEpoch) || 0) + 1;
+        state.tombstones = {};
+      }
     }
 
-    var nextDrafts = keepExtended ? getAllDrafts() : clean.drafts;
-    var nextLogs = keepExtended ? getStudyLogs() : clean.studyLogs;
-    var nextSettings = keepExtended
-      ? Object.keys(ALLOWED_SETTINGS_KEYS).map(function (k) { return { key: k, value: state.settings[k], updatedAt: new Date().toISOString() }; })
-      : clean.settings;
-    var nextAnnotations = keepExtended ? getAnnotations() : clean.annotations;
-    var preserveCustomMedia = keepExtended || (!isV1 && !checked.hasCustomMedia);
-    var nextCustomMedia = preserveCustomMedia ? getCustomMediaRows() : (clean.customMedia || []);
-
-    hydrateStateFromTables(
-      clean.profile, clean.dayScores, clean.vocabSrs, clean.mistakes,
-      nextDrafts, nextLogs, nextSettings, nextAnnotations, nextCustomMedia
-    );
+    var nextSeq = (Number(state.syncMeta.changeSeq) || 0) + 1;
+    state.syncMeta.changeSeq = nextSeq;
     writeLightweightPaintKeys();
-    lsSetStr(KEYS.migrated, clean.profile.migratedAt);
+    lsSetStr(KEYS.migrated, state.profile.migratedAt || new Date().toISOString());
 
     var persistPromise = Promise.resolve();
     if (db) {
-      persistPromise = runTx(db, function () {
-        db.profile.clear();
-        db.dayScores.clear();
-        db.vocabSrs.clear();
-        db.mistakes.clear();
-        db.profile.put(clean.profile);
-        if (clean.dayScores.length) db.dayScores.bulkPut(clean.dayScores);
-        if (clean.vocabSrs.length) db.vocabSrs.bulkPut(clean.vocabSrs);
-        if (clean.mistakes.length) db.mistakes.bulkPut(clean.mistakes);
-        if (!keepExtended) {
-          if (db.drafts) {
-            db.drafts.clear();
-            if (clean.drafts.length) db.drafts.bulkPut(clean.drafts);
-          }
-          if (db.studyLogs) {
-            db.studyLogs.clear();
-            if (clean.studyLogs.length) db.studyLogs.bulkPut(clean.studyLogs);
-          }
-          if (db.settings) {
-            db.settings.clear();
-            if (clean.settings.length) db.settings.bulkPut(clean.settings);
-          }
-          if (db.annotations) {
-            db.annotations.clear();
-            if (clean.annotations.length) db.annotations.bulkPut(clean.annotations);
-          }
-          if (db.customMedia && !preserveCustomMedia) {
-            db.customMedia.clear();
-            if (nextCustomMedia.length) db.customMedia.bulkPut(nextCustomMedia);
-          }
-        }
+      persistPromise = persistFullStateToDexie(db, {
+        skipExtended: keepExtended && opts.mode !== 'merge',
+        skipDrafts: keepExtended && opts.mode !== 'merge',
+        skipCustomMedia: (keepExtended || (!isV1 && !checked.hasCustomMedia)) && opts.mode !== 'merge'
       });
     }
     return persistPromise.then(function () {
+      emitLocalChange();
       broadcastUpdate();
       notify();
-      return { ok: true, schemaVersion: checked.schemaVersion, stats: getStats() };
+      return { ok: true, schemaVersion: checked.schemaVersion, resetEpoch: state.syncMeta.resetEpoch, stats: getStats() };
     }).catch(function (err) {
+      restoreInMemoryState(prevSnap);
       handleWriteError(err);
-      broadcastUpdate();
       notify();
-      return { ok: true, schemaVersion: checked.schemaVersion, stats: getStats() };
+      return {
+        ok: false,
+        code: (err && err.name) || 'IDBError',
+        error: 'Không thể lưu bản sao lưu vào IndexedDB' + (err && err.message ? ' (' + err.message + ')' : '.')
+      };
     });
   }
 
@@ -4213,21 +5416,28 @@
     return applyValidatedBackup(checked, opts);
   }
 
-  function clearAllData() {
-    if (writeLocked) return Promise.resolve(false);
+  function clearAllData(opts) {
+    if (writeLocked) {
+      return Promise.resolve({ ok: false, locked: true, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' });
+    }
+    opts = opts || {};
+    var prevSnap = snapshotInMemoryState();
     var keepTheme = state.profile.theme === 'dark' ? 'dark' : 'light';
     var nowIso = new Date().toISOString();
     if (!isReady) {
-      dirtyBeforeReady = { replacedAll: true, profileFields: {}, dayScores: {}, vocabSrs: {}, mistakes: {} };
+      dirtyBeforeReady = makeEmptyDirtyBeforeReady();
+      dirtyBeforeReady.replacedAll = true;
     }
     state.profile = {
       id: 'main',
       name: '',
       theme: keepTheme,
-      streak: { count: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
+      streak: { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
       lastDay: 0,
       syncUrl: '',
       skippedStages: {},
+      nameHlc: 0,
+      themeHlc: 0,
       migratedAt: nowIso,
       updatedAt: nowIso
     };
@@ -4236,40 +5446,42 @@
     state.mistakes = {};
     state.drafts = {};
     state.studyLogs = {};
-    state.settings = Object.assign({}, DEFAULT_SETTINGS);
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, { mediaPrefs: {} });
+    state.settingsHlc = {};
     state.annotations = {};
     state.customMedia = {};
+    state.tombstones = {};
+    if (opts.clearSyncMeta) {
+      var preservedDev = state.syncMeta.deviceId || generateDeviceId();
+      var preservedOffset = state.syncMeta.clockOffset || 0;
+      state.syncMeta = makeDefaultSyncMeta();
+      state.syncMeta.deviceId = preservedDev;
+      state.syncMeta.clockOffset = preservedOffset;
+    }
     applyDomFontSize(DEFAULT_SETTINGS.fontSize);
-
-    Object.keys(KEYS).forEach(function (k) { lsRemove(KEYS[k]); });
-    lsSetStr(KEYS.theme, keepTheme);
-    lsSetStr(KEYS.fontSize, DEFAULT_SETTINGS.fontSize);
-    lsSetStr(KEYS.migrated, nowIso);
-    if (db) lsSetStr(KEYS.idbActive, '1');
 
     var p = Promise.resolve();
     if (db) {
-      p = runTx(db, function () {
-        db.profile.clear();
-        db.dayScores.clear();
-        db.vocabSrs.clear();
-        db.mistakes.clear();
-        if (db.drafts) db.drafts.clear();
-        if (db.studyLogs) db.studyLogs.clear();
-        if (db.settings) db.settings.clear();
-        if (db.annotations) db.annotations.clear();
-        if (db.customMedia) db.customMedia.clear();
-        db.profile.put(state.profile);
-      });
+      p = persistFullStateToDexie(db, {});
     }
     return p.then(function () {
+      Object.keys(KEYS).forEach(function (k) { lsRemove(KEYS[k]); });
+      lsSetStr(KEYS.theme, keepTheme);
+      lsSetStr(KEYS.fontSize, DEFAULT_SETTINGS.fontSize);
+      lsSetStr(KEYS.migrated, nowIso);
+      if (db) lsSetStr(KEYS.idbActive, '1');
       broadcastUpdate();
       notify();
-      return true;
-    }).catch(function () {
-      broadcastUpdate();
+      return { ok: true };
+    }).catch(function (err) {
+      restoreInMemoryState(prevSnap);
+      handleWriteError(err);
       notify();
-      return true;
+      return {
+        ok: false,
+        code: (err && err.name) || 'IDBError',
+        error: 'Không thể xoá dữ liệu trong IndexedDB' + (err && err.message ? ' (' + err.message + ')' : '.')
+      };
     });
   }
 
@@ -4331,9 +5543,1191 @@
     return sent;
   }
 
+  /* ==========================================================================
+   * 14. HLC Offline-First 2-Way Sync Envelope Engine (Schema v3) & Ownership
+   * ========================================================================== */
+  var knownCurriculumQids = null; // qid -> { day, cefr, part, prompt, answer, hint, options? }
+
+  function registerCurriculumQids(qidsOrList) {
+    if (!knownCurriculumQids) knownCurriculumQids = {};
+    if (Array.isArray(qidsOrList)) {
+      for (var i = 0; i < qidsOrList.length; i++) {
+        var item = qidsOrList[i];
+        if (typeof item === 'string' && item) {
+          knownCurriculumQids[item] = true;
+        } else if (item && typeof item === 'object' && item.qid) {
+          knownCurriculumQids[item.qid] = item;
+        }
+      }
+    } else if (qidsOrList && typeof qidsOrList === 'object') {
+      var keys = Object.keys(qidsOrList);
+      for (var k = 0; k < keys.length; k++) {
+        if (!isForbiddenKey(keys[k])) knownCurriculumQids[keys[k]] = qidsOrList[keys[k]];
+      }
+    }
+  }
+
+  function ensureCurriculumQidsFromGlobal() {
+    if (knownCurriculumQids) return;
+    var cur = root && root.ENGLISH_CURRICULUM;
+    var days = (cur && cur.days) || [];
+    if (!days.length) return;
+    knownCurriculumQids = {};
+    var partMap = {
+      multipleChoice: 'mc',
+      fillBlank: 'fill',
+      sentenceBuild: 'build',
+      transformation: 'trans',
+      review: 'review'
+    };
+    var partKeys = Object.keys(partMap);
+    for (var i = 0; i < days.length; i++) {
+      var d = days[i];
+      if (!d || !d.exercises) continue;
+      for (var pi = 0; pi < partKeys.length; pi++) {
+        var pk = partKeys[pi];
+        var arr = d.exercises[pk];
+        if (!Array.isArray(arr)) continue;
+        for (var qi = 0; qi < arr.length; qi++) {
+          var q = arr[qi];
+          if (q && q.qid) {
+            knownCurriculumQids[q.qid] = {
+              day: d.day,
+              cefr: d.cefr || 'A1',
+              part: partMap[pk],
+              prompt: q.q || q.sentence || q.prompt || '',
+              answer: q.answer || '',
+              hint: q.hint || '',
+              options: Array.isArray(q.options) ? q.options : undefined
+            };
+          }
+        }
+      }
+    }
+  }
+
+  function isKnownCurriculumQid(qid) {
+    if (!qid || typeof qid !== 'string') return false;
+    ensureCurriculumQidsFromGlobal();
+    if (knownCurriculumQids) {
+      return !!knownCurriculumQids[qid];
+    }
+    return /^q_[a-f0-9]{6,}$/i.test(qid);
+  }
+
+  function hydrateMistakesFromDayData(dayObj) {
+    if (!dayObj || !dayObj.exercises) return 0;
+    var partMap = {
+      multipleChoice: 'mc',
+      fillBlank: 'fill',
+      sentenceBuild: 'build',
+      transformation: 'trans',
+      review: 'review'
+    };
+    var updated = [];
+    Object.keys(partMap).forEach(function (pk) {
+      var arr = dayObj.exercises[pk];
+      if (!Array.isArray(arr)) return;
+      for (var i = 0; i < arr.length; i++) {
+        var q = arr[i];
+        if (!q || !q.qid) continue;
+        var mk = state.mistakes[q.qid];
+        if (mk && (!mk.prompt || mk.prompt === 'Question' || !mk.answer || mk.answer === '-')) {
+          mk.prompt = String(q.q || q.sentence || q.prompt || mk.prompt || 'Question').slice(0, 1000);
+          mk.answer = String(q.answer || mk.answer || '-').slice(0, 500);
+          if (q.hint && !mk.hint) mk.hint = String(q.hint).slice(0, 500);
+          if (Array.isArray(q.options) && !mk.options) mk.options = q.options.slice(0, 8);
+          updated.push(mk);
+        }
+      }
+    });
+    if (updated.length && db && !writeLocked) {
+      db.mistakes.bulkPut(updated).catch(handleWriteError);
+    }
+    return updated.length;
+  }
+
+  function compareVocabLww(a, b) {
+    var ha = Number(a && a.hlc) || 0;
+    var hb = Number(b && b.hlc) || 0;
+    if (ha !== hb) return ha > hb ? 1 : -1;
+    var ra = Number(a && a.reviewCount) || 0;
+    var rb = Number(b && b.reviewCount) || 0;
+    if (ra !== rb) return ra > rb ? 1 : -1;
+    var da = String((a && a.deviceId) || '');
+    var dbStr = String((b && b.deviceId) || '');
+    if (da !== dbStr) return da > dbStr ? 1 : -1;
+    return 0;
+  }
+
+  function compareHlcDevice(ha, da, hb, dbStr) {
+    var na = Number(ha) || 0;
+    var nb = Number(hb) || 0;
+    if (na !== nb) return na > nb ? 1 : -1;
+    var sa = String(da || '');
+    var sb = String(dbStr || '');
+    if (sa !== sb) return sa > sb ? 1 : -1;
+    return 0;
+  }
+
+  function mergeSingleDayScore(localRec, remoteRec) {
+    if (!localRec) return Object.assign({}, remoteRec);
+    if (!remoteRec) return Object.assign({}, localRec);
+    var lRatio = localRec.total ? localRec.score / localRec.total : -1;
+    var rRatio = remoteRec.total ? remoteRec.score / remoteRec.total : -1;
+    var pickRemoteBest = (rRatio > lRatio) || (rRatio === lRatio && (remoteRec.score || 0) > (localRec.score || 0));
+    var bestScore = pickRemoteBest ? remoteRec.score : localRec.score;
+    var bestTotal = pickRemoteBest ? remoteRec.total : localRec.total;
+
+    // Earliest firstAttemptAt wins for firstAttempt* fields
+    var lFaAt = localRec.firstAttemptAt || '';
+    var rFaAt = remoteRec.firstAttemptAt || '';
+    var pickRemoteFa = false;
+    if (rFaAt && !lFaAt) {
+      pickRemoteFa = true;
+    } else if (rFaAt && lFaAt) {
+      var lTs = Date.parse(lFaAt);
+      var rTs = Date.parse(rFaAt);
+      if (!Number.isNaN(rTs) && (Number.isNaN(lTs) || rTs < lTs)) pickRemoteFa = true;
+    }
+
+    var merged = {
+      day: localRec.day,
+      score: bestScore,
+      total: bestTotal,
+      pct: Math.round((bestScore / Math.max(1, bestTotal)) * 100),
+      completed: !!(localRec.completed || remoteRec.completed),
+      hlc: Math.max(Number(localRec.hlc) || 0, Number(remoteRec.hlc) || 0),
+      updatedAt: (remoteRec.updatedAt || '') > (localRec.updatedAt || '') ? remoteRec.updatedAt : localRec.updatedAt
+    };
+    var faSrc = pickRemoteFa ? remoteRec : localRec;
+    if (faSrc.firstAttemptAt) merged.firstAttemptAt = faSrc.firstAttemptAt;
+    if (typeof faSrc.firstAttemptScore === 'number') merged.firstAttemptScore = faSrc.firstAttemptScore;
+    if (typeof faSrc.firstAttemptTotal === 'number') merged.firstAttemptTotal = faSrc.firstAttemptTotal;
+    return merged;
+  }
+
+  function mergeSingleStudyLog(localLog, remoteLog) {
+    var a = normalizeStudyLog(localLog, (localLog && localLog.date) || (remoteLog && remoteLog.date));
+    var b = normalizeStudyLog(remoteLog, (remoteLog && remoteLog.date) || a.date);
+    var minMap = Object.assign({}, a.minutesByDevice);
+    Object.keys(b.minutesByDevice).forEach(function (dev) {
+      minMap[dev] = Math.min(1440, Math.max(minMap[dev] || 0, b.minutesByDevice[dev] || 0));
+    });
+    var cardsMap = Object.assign({}, a.cardsByDevice);
+    Object.keys(b.cardsByDevice).forEach(function (dev) {
+      cardsMap[dev] = Math.min(5000, Math.max(cardsMap[dev] || 0, b.cardsByDevice[dev] || 0));
+    });
+    var sessMap = Object.assign({}, a.sessionsByDevice);
+    Object.keys(b.sessionsByDevice).forEach(function (dev) {
+      sessMap[dev] = Math.min(500, Math.max(sessMap[dev] || 0, b.sessionsByDevice[dev] || 0));
+    });
+    var bp = { mc: [0, 0], fill: [0, 0], build: [0, 0], trans: [0, 0], review: [0, 0] };
+    for (var i = 0; i < VALID_PARTS.length; i++) {
+      var pk = VALID_PARTS[i];
+      var ap = (a.byPart && a.byPart[pk]) || [0, 0];
+      var bpArr = (b.byPart && b.byPart[pk]) || [0, 0];
+      var t = Math.min(5000, Math.max(ap[1] || 0, bpArr[1] || 0));
+      var r = Math.min(t, Math.max(ap[0] || 0, bpArr[0] || 0));
+      bp[pk] = [r, t];
+    }
+    var faTotal = Math.min(5000, Math.max(a.firstAttemptTotal || 0, b.firstAttemptTotal || 0));
+    var faRight = Math.min(faTotal, Math.max(a.firstAttemptRight || 0, b.firstAttemptRight || 0));
+
+    return recomputeStudyLogTotals({
+      date: a.date,
+      minutesByDevice: minMap,
+      cardsByDevice: cardsMap,
+      sessionsByDevice: sessMap,
+      minutes: 0,
+      cardsReviewed: 0,
+      reviewedCards: 0,
+      sessions: 0,
+      firstAttemptRight: faRight,
+      firstAttemptTotal: faTotal,
+      byPart: bp
+    });
+  }
+
+  function mergeSingleMistake(localRec, remoteRec) {
+    if (!localRec) return Object.assign({}, remoteRec);
+    if (!remoteRec) return Object.assign({}, localRec);
+    var cmp = compareHlcDevice(remoteRec.hlc, remoteRec.deviceId, localRec.hlc, localRec.deviceId);
+    var winner = cmp > 0 ? remoteRec : localRec;
+    var loser = cmp > 0 ? localRec : remoteRec;
+    var merged = Object.assign({}, loser, winner, {
+      wrongCount: Math.min(10000, Math.max(localRec.wrongCount || 1, remoteRec.wrongCount || 1)),
+      lapses: Math.min(10000, Math.max(winner.lapses || 0, loser.lapses || 0))
+    });
+    // Preserve rich text/options if winner was a compact qid-ref lacking prompt/options
+    if ((!merged.prompt || merged.prompt === 'Question') && loser.prompt && loser.prompt !== 'Question') {
+      merged.prompt = loser.prompt;
+    }
+    if ((!merged.answer || merged.answer === '-') && loser.answer && loser.answer !== '-') {
+      merged.answer = loser.answer;
+    }
+    if (!merged.hint && loser.hint) merged.hint = loser.hint;
+    if (!merged.options && Array.isArray(loser.options)) merged.options = loser.options.slice();
+    return merged;
+  }
+
+  function encodeVocabTuple(v, envDeviceId) {
+    var flags = (v.mastered ? 1 : 0) | (v.lowPriority ? 2 : 0) | (v.isCore !== false ? 4 : 0);
+    var dueDay = dateKeyToEpochDay(v.dueDate || isoToLocalDateKey(v.nextReviewAt, dateKey()));
+    var dev = (v.deviceId && v.deviceId !== envDeviceId) ? v.deviceId : '';
+    var tuple = [
+      v.word,
+      v.box || 0,
+      dueDay,
+      typeof v.intervalDays === 'number' ? v.intervalDays : 1,
+      v.lapses || 0,
+      v.reviewCount || 0,
+      Math.floor(Number(v.hlc) || 0),
+      flags,
+      dev
+    ];
+    ensureCoreVocabFromCurriculum();
+    if (!coreVocabByWord || !coreVocabByWord[v.word]) {
+      tuple.push([v.day || 1, v.cefr || 'A1', v.vid || '']);
+    }
+    return tuple;
+  }
+
+  function decodeVocabTuple(tuple, envDeviceId) {
+    var word = vocabKey(tuple[0]);
+    var box = tuple[1];
+    var dueDate = epochDayToDateKey(tuple[2]);
+    var intervalDays = tuple[3];
+    var lapses = tuple[4];
+    var reviewCount = tuple[5];
+    var hlc = tuple[6];
+    var flags = tuple[7];
+    var dev = tuple[8] || envDeviceId || '';
+    var extra = tuple[9];
+    var coreMeta = getVocabMeta(word);
+    var day = coreMeta.vid ? coreMeta.day : ((Array.isArray(extra) && extra[0]) || coreMeta.day || 1);
+    var cefr = coreMeta.vid ? coreMeta.cefr : ((Array.isArray(extra) && VALID_CEFR.indexOf(extra[1]) !== -1 ? extra[1] : coreMeta.cefr) || 'A1');
+    var vid = coreMeta.vid || (Array.isArray(extra) && extra[2]) || '';
+
+    return {
+      word: word,
+      vid: vid,
+      day: day,
+      cefr: cefr,
+      mastered: !!(flags & 1),
+      box: box,
+      dueDate: dueDate,
+      nextReviewAt: addDaysIso(0, dueDate),
+      intervalDays: intervalDays,
+      lapses: lapses,
+      reviewCount: reviewCount,
+      hlc: hlc,
+      deviceId: dev,
+      lowPriority: !!(flags & 2),
+      isCore: !!(flags & 4),
+      updatedAt: hlc > 0 ? new Date(hlc).toISOString() : new Date().toISOString()
+    };
+  }
+
+  function buildCompactSyncEnvelope(opts) {
+    opts = opts || {};
+    pruneOldTombstones();
+    var devId = getDeviceId();
+    var maxHlc = Math.floor(Number(state.syncMeta.lastHlc) || 0);
+    function trackHlc(h) {
+      var n = Math.floor(Number(h) || 0);
+      if (n > maxHlc) maxHlc = n;
+    }
+
+    // 1. dayScores (sorted by day)
+    var dayScores = Object.keys(state.dayScores)
+      .map(function (k) { return state.dayScores[k]; })
+      .sort(function (a, b) { return a.day - b.day; })
+      .map(function (r) {
+        var h = Math.floor(Number(r.hlc) || 0);
+        trackHlc(h);
+        var out = {
+          d: r.day,
+          s: r.score,
+          t: r.total,
+          p: r.pct,
+          c: r.completed ? 1 : 0,
+          h: h
+        };
+        if (r.firstAttemptAt) out.faAt = r.firstAttemptAt;
+        if (typeof r.firstAttemptScore === 'number') out.faS = r.firstAttemptScore;
+        if (typeof r.firstAttemptTotal === 'number') out.faT = r.firstAttemptTotal;
+        return out;
+      });
+
+    // 2. vocabSrs (compact tuples keyed by word)
+    var vocabKeys = Object.keys(state.vocabSrs).sort();
+    var vocabTuples = [];
+    for (var vi = 0; vi < vocabKeys.length; vi++) {
+      var v = state.vocabSrs[vocabKeys[vi]];
+      if (!v || !v.word) continue;
+      trackHlc(v.hlc);
+      vocabTuples.push(encodeVocabTuple(v, devId));
+    }
+
+    // 3. mistakes (qid reference; full text ONLY for legacy/orphan qids not in curriculum)
+    var mistakeIds = Object.keys(state.mistakes).sort();
+    var mistakes = [];
+    for (var mi = 0; mi < mistakeIds.length; mi++) {
+      var m = state.mistakes[mistakeIds[mi]];
+      if (!m || !m.id) continue;
+      var mh = Math.floor(Number(m.hlc) || 0);
+      trackHlc(mh);
+      var hasCurQid = !!(m.qid && isKnownCurriculumQid(m.qid));
+      var enc = {
+        id: m.id,
+        qid: m.qid || '',
+        d: m.day,
+        c: m.cefr,
+        pt: m.part,
+        wc: m.wrongCount || 1,
+        b: m.box || 1,
+        dd: dateKeyToEpochDay(m.dueDate || isoToLocalDateKey(m.nextReviewAt, dateKey())),
+        iv: typeof m.intervalDays === 'number' ? m.intervalDays : 1,
+        lp: m.lapses || 0,
+        r: m.resolved ? 1 : 0,
+        h: mh,
+        ua: String(m.userAnswer || '').slice(0, 120)
+      };
+      if (m.deviceId && m.deviceId !== devId) enc.dv = m.deviceId;
+      if (m.legacyId) enc.lid = m.legacyId;
+      if (!hasCurQid) {
+        enc.p = String(m.prompt || 'Question').slice(0, 1000);
+        enc.a = String(m.answer || '-').slice(0, 500);
+        if (m.hint) enc.ht = String(m.hint).slice(0, 500);
+        if (Array.isArray(m.options)) enc.o = m.options.slice(0, 8);
+      }
+      mistakes.push(enc);
+    }
+
+    // 4. studyLogs (per-device G-counters)
+    var logDates = Object.keys(state.studyLogs).sort();
+    var studyLogs = [];
+    for (var li = 0; li < logDates.length; li++) {
+      var lg = normalizeStudyLog(state.studyLogs[logDates[li]], logDates[li]);
+      studyLogs.push({
+        date: lg.date,
+        m: lg.minutesByDevice,
+        c: lg.cardsByDevice,
+        s: lg.sessionsByDevice,
+        fa: [lg.firstAttemptRight || 0, lg.firstAttemptTotal || 0],
+        bp: lg.byPart
+      });
+    }
+
+    // 5. annotations
+    var annIds = Object.keys(state.annotations).sort();
+    var annotations = [];
+    for (var ai = 0; ai < annIds.length; ai++) {
+      var an = state.annotations[annIds[ai]];
+      if (!an || !an.id) continue;
+      var ah = Math.floor(Number(an.hlc) || 0);
+      trackHlc(ah);
+      var aEnc = {
+        id: an.id,
+        k: an.kind,
+        r: an.refId,
+        b: an.bookmarked ? 1 : 0,
+        n: String(an.note || '').slice(0, 2000),
+        h: ah
+      };
+      if (an.deviceId && an.deviceId !== devId) aEnc.dv = an.deviceId;
+      annotations.push(aEnc);
+    }
+
+    // 6. tombstones
+    var tombIds = Object.keys(state.tombstones).sort();
+    var tombstones = [];
+    for (var ti = 0; ti < tombIds.length; ti++) {
+      var ts = state.tombstones[tombIds[ti]];
+      if (!ts || !ts.id) continue;
+      trackHlc(ts.hlc);
+      tombstones.push({
+        id: ts.id,
+        h: Math.floor(Number(ts.hlc) || 0),
+        ca: typeof ts.createdAt === 'number' ? ts.createdAt : Date.now()
+      });
+    }
+
+    // 7. settings (exclude per-device lastBackupPromptDate)
+    var settings = {};
+    Object.keys(ALLOWED_SETTINGS_KEYS).sort().forEach(function (sk) {
+      if (sk === 'lastBackupPromptDate') return;
+      var sh = Math.floor(Number(state.settingsHlc[sk]) || 0);
+      trackHlc(sh);
+      settings[sk] = {
+        v: state.settings[sk] !== undefined ? state.settings[sk] : DEFAULT_SETTINGS[sk],
+        h: sh
+      };
+    });
+
+    trackHlc(state.profile.nameHlc);
+    trackHlc(state.profile.themeHlc);
+
+    return {
+      app: 'english-learning-app',
+      schemaVersion: 3,
+      resetEpoch: Math.max(0, Math.floor(Number(state.syncMeta.resetEpoch) || 0)),
+      deviceId: devId,
+      maxHlc: maxHlc,
+      exportedAt: new Date().toISOString(),
+      profile: {
+        name: state.profile.name || '',
+        nameHlc: Math.floor(Number(state.profile.nameHlc) || 0),
+        theme: state.profile.theme === 'dark' ? 'dark' : 'light',
+        themeHlc: Math.floor(Number(state.profile.themeHlc) || 0),
+        skippedStages: getSkippedStages(),
+        lastDay: state.profile.lastDay || 0
+      },
+      dayScores: dayScores,
+      vocabSrs: vocabTuples,
+      mistakes: mistakes,
+      studyLogs: studyLogs,
+      annotations: annotations,
+      tombstones: tombstones,
+      settings: settings
+    };
+  }
+
+  function validateSyncEnvelope(rawObj) {
+    if (!isPlainSafeObject(rawObj) || hasForbiddenKeysDeep(rawObj, 0)) {
+      return { ok: false, error: 'Gói đồng bộ không hợp lệ hoặc chứa khoá nguy hiểm.' };
+    }
+    if (rawObj.app !== 'english-learning-app') {
+      return { ok: false, error: 'Gói đồng bộ không thuộc English Learning App.' };
+    }
+    if (rawObj.schemaVersion !== 3) {
+      return { ok: false, error: 'Phiên bản gói đồng bộ không được hỗ trợ (yêu cầu schemaVersion = 3).' };
+    }
+    var allowedRoot = {
+      app: true, schemaVersion: true, resetEpoch: true, deviceId: true, maxHlc: true, exportedAt: true,
+      profile: true, dayScores: true, vocabSrs: true, mistakes: true,
+      studyLogs: true, annotations: true, tombstones: true, settings: true
+    };
+    if (!onlyAllowedKeys(rawObj, allowedRoot)) {
+      return { ok: false, error: 'Gói đồng bộ chứa trường không hợp lệ.' };
+    }
+    if (!isIntInRange(rawObj.resetEpoch, 0, 1000000000)) {
+      return { ok: false, error: 'resetEpoch không hợp lệ.' };
+    }
+    if (!isSafeString(rawObj.deviceId, 1, 64)) {
+      return { ok: false, error: 'deviceId không hợp lệ.' };
+    }
+    if (!isFiniteNumInRange(rawObj.maxHlc, 0, 1e16)) {
+      return { ok: false, error: 'maxHlc không hợp lệ.' };
+    }
+
+    // Validate profile
+    var p = rawObj.profile;
+    if (!isPlainSafeObject(p) || !onlyAllowedKeys(p, { name: true, nameHlc: true, theme: true, themeHlc: true, skippedStages: true, lastDay: true })) {
+      return { ok: false, error: 'profile trong gói đồng bộ không hợp lệ.' };
+    }
+    if (!isSafeString(p.name == null ? '' : p.name, 0, 120)) return { ok: false, error: 'profile.name không hợp lệ.' };
+    if (p.theme !== undefined && p.theme !== 'light' && p.theme !== 'dark') return { ok: false, error: 'profile.theme không hợp lệ.' };
+    if (!isIntInRange(p.lastDay == null ? 0 : p.lastDay, 0, TOTAL_DAYS_MAX)) return { ok: false, error: 'profile.lastDay không hợp lệ.' };
+    var cleanSkipped = {};
+    if (p.skippedStages !== undefined) {
+      if (!isPlainSafeObject(p.skippedStages)) return { ok: false, error: 'profile.skippedStages không hợp lệ.' };
+      var skKeys = Object.keys(p.skippedStages);
+      if (skKeys.length > 6) return { ok: false, error: 'skippedStages vượt quá 6 chặng.' };
+      for (var ski = 0; ski < skKeys.length; ski++) {
+        var sk = skKeys[ski];
+        var stNum = parseInt(sk, 10);
+        var sv = p.skippedStages[sk];
+        if (!/^[1-6]$/.test(sk) || !isPlainSafeObject(sv) || !isIntInRange(sv.total, 1, 500) || !isIntInRange(sv.score, 0, sv.total) || !isFiniteNumInRange(sv.pct, 0, 100)) {
+          return { ok: false, error: 'skippedStages[' + sk + '] không hợp lệ.' };
+        }
+        cleanSkipped[stNum] = {
+          stage: stNum,
+          score: sv.score,
+          total: sv.total,
+          pct: Math.round(sv.pct),
+          passed: sv.passed !== undefined ? !!sv.passed : Math.round(sv.pct) >= 80,
+          skippedAt: isValidIsoOrEmpty(sv.skippedAt || '') ? (sv.skippedAt || '') : ''
+        };
+      }
+    }
+
+    // Validate dayScores
+    if (!Array.isArray(rawObj.dayScores) || rawObj.dayScores.length > TOTAL_DAYS_MAX) {
+      return { ok: false, error: 'dayScores trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanDayScores = {};
+    for (var di = 0; di < rawObj.dayScores.length; di++) {
+      var ds = rawObj.dayScores[di];
+      if (!isPlainSafeObject(ds) || !isIntInRange(ds.d, 1, TOTAL_DAYS_MAX) || !isIntInRange(ds.t, 1, 500) || !isIntInRange(ds.s, 0, ds.t) || !isFiniteNumInRange(ds.p, 0, 100)) {
+        return { ok: false, error: 'dayScores[' + di + '] không hợp lệ.' };
+      }
+      var dsRec = {
+        day: ds.d,
+        score: ds.s,
+        total: ds.t,
+        pct: Math.round(ds.p),
+        completed: !!ds.c,
+        hlc: isFiniteNumInRange(ds.h || 0, 0, 1e16) ? Math.floor(ds.h || 0) : 0,
+        updatedAt: (ds.h && ds.h > 0) ? new Date(ds.h).toISOString() : new Date().toISOString()
+      };
+      if (ds.faAt !== undefined) {
+        if (!isValidIsoOrEmpty(ds.faAt)) return { ok: false, error: 'dayScores.faAt không hợp lệ.' };
+        if (ds.faAt) dsRec.firstAttemptAt = ds.faAt;
+      }
+      if (ds.faT !== undefined) {
+        if (!isIntInRange(ds.faT, 1, 500)) return { ok: false, error: 'dayScores.faT không hợp lệ.' };
+        dsRec.firstAttemptTotal = ds.faT;
+      }
+      if (ds.faS !== undefined) {
+        if (!isIntInRange(ds.faS, 0, dsRec.firstAttemptTotal || ds.t)) return { ok: false, error: 'dayScores.faS không hợp lệ.' };
+        dsRec.firstAttemptScore = ds.faS;
+      }
+      cleanDayScores[dsRec.day] = dsRec;
+    }
+
+    // Validate vocabSrs tuples
+    if (!Array.isArray(rawObj.vocabSrs) || rawObj.vocabSrs.length > 5000) {
+      return { ok: false, error: 'vocabSrs trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanVocab = {};
+    for (var vi = 0; vi < rawObj.vocabSrs.length; vi++) {
+      var tup = rawObj.vocabSrs[vi];
+      if (!Array.isArray(tup) || tup.length < 8 || tup.length > 10) {
+        return { ok: false, error: 'vocabSrs[' + vi + '] không đúng định dạng tuple.' };
+      }
+      if (!isSafeString(tup[0], 1, 120) ||
+          !isIntInRange(tup[1], 0, 10) ||
+          !isIntInRange(tup[2], 0, 100000) ||
+          !isIntInRange(tup[3], 0, 3650) ||
+          !isIntInRange(tup[4], 0, 10000) ||
+          !isIntInRange(tup[5], 0, 1000000) ||
+          !isFiniteNumInRange(tup[6], 0, 1e16) ||
+          !isIntInRange(tup[7], 0, 31)) {
+        return { ok: false, error: 'Giá trị trong vocabSrs[' + vi + '] không hợp lệ.' };
+      }
+      if (tup[8] !== undefined && !isSafeString(tup[8], 0, 64)) {
+        return { ok: false, error: 'deviceId trong vocabSrs[' + vi + '] không hợp lệ.' };
+      }
+      var decodedV = decodeVocabTuple(tup, rawObj.deviceId);
+      if (decodedV.word) cleanVocab[decodedV.word] = decodedV;
+    }
+
+    // Validate mistakes
+    if (!Array.isArray(rawObj.mistakes) || rawObj.mistakes.length > 10000) {
+      return { ok: false, error: 'mistakes trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanMistakes = {};
+    for (var mi = 0; mi < rawObj.mistakes.length; mi++) {
+      var mk = rawObj.mistakes[mi];
+      if (!isPlainSafeObject(mk) || !isSafeString(mk.id, 1, 80) || !/^[A-Za-z0-9:_-]+$/.test(mk.id)) {
+        return { ok: false, error: 'mistakes[' + mi + '] không hợp lệ.' };
+      }
+      if (!isIntInRange(mk.d, 1, TOTAL_DAYS_MAX) || VALID_CEFR.indexOf(mk.c) === -1 || VALID_PARTS.indexOf(mk.pt) === -1) {
+        return { ok: false, error: 'day/cefr/part tại mistakes[' + mi + '] không hợp lệ.' };
+      }
+      if (!isIntInRange(mk.wc, 1, 10000) || !isIntInRange(mk.b, 0, 10) || !isIntInRange(mk.dd, 0, 100000) || !isIntInRange(mk.iv, 0, 3650) || !isIntInRange(mk.lp, 0, 10000)) {
+        return { ok: false, error: 'SRS fields tại mistakes[' + mi + '] không hợp lệ.' };
+      }
+      var mDue = epochDayToDateKey(mk.dd);
+      var mHlc = isFiniteNumInRange(mk.h || 0, 0, 1e16) ? Math.floor(mk.h || 0) : 0;
+      var mQid = isSafeString(mk.qid || '', 0, 80) ? (mk.qid || '') : '';
+      ensureCurriculumQidsFromGlobal();
+      var curQ = (knownCurriculumQids && mQid && typeof knownCurriculumQids[mQid] === 'object') ? knownCurriculumQids[mQid] : null;
+      var promptTxt = (typeof mk.p === 'string' && isSafeMultilineString(mk.p, 1, 1000)) ? mk.p : ((curQ && curQ.prompt) || 'Question');
+      var ansTxt = (typeof mk.a === 'string' && isSafeMultilineString(mk.a, 1, 500)) ? mk.a : ((curQ && curQ.answer) || '-');
+      var hintTxt = (typeof mk.ht === 'string' && isSafeMultilineString(mk.ht, 0, 500)) ? mk.ht : ((curQ && curQ.hint) || '');
+      var uaTxt = (typeof mk.ua === 'string' && isSafeMultilineString(mk.ua, 0, 500)) ? mk.ua.slice(0, 120) : '';
+      var mRec = {
+        id: mk.id,
+        qid: mQid,
+        day: mk.d,
+        cefr: mk.c,
+        part: mk.pt,
+        prompt: promptTxt,
+        userAnswer: uaTxt,
+        answer: ansTxt,
+        hint: hintTxt,
+        wrongCount: mk.wc,
+        box: mk.b,
+        dueDate: mDue,
+        nextReviewAt: addDaysIso(0, mDue),
+        intervalDays: mk.iv,
+        lapses: mk.lp,
+        resolved: !!mk.r,
+        hlc: mHlc,
+        deviceId: (typeof mk.dv === 'string' && isSafeString(mk.dv, 0, 64)) ? mk.dv : rawObj.deviceId,
+        updatedAt: mHlc > 0 ? new Date(mHlc).toISOString() : new Date().toISOString()
+      };
+      if (typeof mk.lid === 'string' && isSafeString(mk.lid, 1, 80)) mRec.legacyId = mk.lid;
+      if (Array.isArray(mk.o) && mk.o.length <= 8) {
+        var mOpts = [];
+        for (var oi = 0; oi < mk.o.length; oi++) {
+          if (!isSafeString(mk.o[oi], 0, 300)) return { ok: false, error: 'mistakes.o không hợp lệ.' };
+          mOpts.push(mk.o[oi]);
+        }
+        mRec.options = mOpts;
+      } else if (curQ && Array.isArray(curQ.options)) {
+        mRec.options = curQ.options.slice(0, 8);
+      }
+      cleanMistakes[mRec.id] = mRec;
+    }
+
+    // Validate studyLogs
+    if (!Array.isArray(rawObj.studyLogs) || rawObj.studyLogs.length > 4000) {
+      return { ok: false, error: 'studyLogs trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanLogs = {};
+    for (var li = 0; li < rawObj.studyLogs.length; li++) {
+      var sl = rawObj.studyLogs[li];
+      if (!isPlainSafeObject(sl) || typeof sl.date !== 'string' || !DATE_KEY_RE.test(sl.date)) {
+        return { ok: false, error: 'studyLogs[' + li + '] không hợp lệ.' };
+      }
+      var mv = validateDeviceCounterMap(sl.m, 1440, false);
+      var cv = validateDeviceCounterMap(sl.c, 5000, true);
+      var svCheck = validateDeviceCounterMap(sl.s, 500, true);
+      if (!mv.ok || !cv.ok || !svCheck.ok) {
+        return { ok: false, error: 'Bộ đếm thiết bị trong studyLogs[' + li + '] không hợp lệ.' };
+      }
+      var faArr = Array.isArray(sl.fa) && sl.fa.length === 2 ? sl.fa : [0, 0];
+      cleanLogs[sl.date] = normalizeStudyLog({
+        date: sl.date,
+        minutesByDevice: mv.map || {},
+        cardsByDevice: cv.map || {},
+        sessionsByDevice: svCheck.map || {},
+        firstAttemptRight: faArr[0] || 0,
+        firstAttemptTotal: faArr[1] || 0,
+        byPart: sl.bp
+      }, sl.date);
+    }
+
+    // Validate annotations
+    if (!Array.isArray(rawObj.annotations) || rawObj.annotations.length > 3000) {
+      return { ok: false, error: 'annotations trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanAnns = {};
+    for (var ai = 0; ai < rawObj.annotations.length; ai++) {
+      var an = rawObj.annotations[ai];
+      if (!isPlainSafeObject(an) || !isSafeString(an.id, 1, 100) || (an.k !== 'day' && an.k !== 'vocab') || !isSafeString(an.r, 1, 80) || !isSafeMultilineString(an.n == null ? '' : an.n, 0, 2000)) {
+        return { ok: false, error: 'annotations[' + ai + '] không hợp lệ.' };
+      }
+      var ah = isFiniteNumInRange(an.h || 0, 0, 1e16) ? Math.floor(an.h || 0) : 0;
+      cleanAnns[an.id] = {
+        id: an.id,
+        kind: an.k,
+        refId: an.r,
+        bookmarked: !!an.b,
+        note: an.n || '',
+        hlc: ah,
+        deviceId: (typeof an.dv === 'string' && isSafeString(an.dv, 0, 64)) ? an.dv : rawObj.deviceId,
+        updatedAt: ah > 0 ? new Date(ah).toISOString() : new Date().toISOString()
+      };
+    }
+
+    // Validate tombstones
+    if (!Array.isArray(rawObj.tombstones) || rawObj.tombstones.length > 10000) {
+      return { ok: false, error: 'tombstones trong gói đồng bộ không hợp lệ.' };
+    }
+    var cleanTombs = {};
+    var nowMs = Date.now();
+    for (var ti = 0; ti < rawObj.tombstones.length; ti++) {
+      var ts = rawObj.tombstones[ti];
+      if (!isPlainSafeObject(ts) || !isSafeString(ts.id, 3, 140) || ts.id.indexOf(':') === -1 || !isFiniteNumInRange(ts.h || 0, 0, 1e16)) {
+        return { ok: false, error: 'tombstones[' + ti + '] không hợp lệ.' };
+      }
+      var ca = (typeof ts.ca === 'number' && Number.isFinite(ts.ca) && ts.ca > 0) ? Math.floor(ts.ca) : (Math.floor(ts.h || 0) || nowMs);
+      if (ca < nowMs - TOMBSTONE_MAX_AGE_MS) continue; // Ignore already-expired tombstones
+      var colon = ts.id.indexOf(':');
+      cleanTombs[ts.id] = {
+        id: ts.id,
+        table: ts.id.slice(0, colon),
+        recordKey: ts.id.slice(colon + 1),
+        hlc: Math.floor(ts.h || 0),
+        createdAt: ca
+      };
+    }
+
+    // Validate settings
+    var cleanSettings = {};
+    var cleanSettingsHlc = {};
+    if (rawObj.settings !== undefined) {
+      if (!isPlainSafeObject(rawObj.settings)) return { ok: false, error: 'settings trong gói đồng bộ không hợp lệ.' };
+      var setKeys = Object.keys(rawObj.settings);
+      for (var si = 0; si < setKeys.length; si++) {
+        var skName = setKeys[si];
+        if (skName === 'lastBackupPromptDate') continue;
+        var entry = rawObj.settings[skName];
+        if (!isPlainSafeObject(entry)) return { ok: false, error: 'settings.' + skName + ' không hợp lệ.' };
+        var chk = validateSettingEntry(skName, entry.v);
+        if (!chk.ok) return { ok: false, error: 'Giá trị settings.' + skName + ' không hợp lệ.' };
+        cleanSettings[skName] = chk.value;
+        cleanSettingsHlc[skName] = isFiniteNumInRange(entry.h || 0, 0, 1e16) ? Math.floor(entry.h || 0) : 0;
+      }
+    }
+
+    return {
+      ok: true,
+      parsed: {
+        resetEpoch: rawObj.resetEpoch,
+        deviceId: rawObj.deviceId,
+        maxHlc: Math.floor(rawObj.maxHlc),
+        profile: {
+          name: (p.name || '').trim(),
+          nameHlc: isFiniteNumInRange(p.nameHlc || 0, 0, 1e16) ? Math.floor(p.nameHlc || 0) : 0,
+          theme: p.theme === 'dark' ? 'dark' : 'light',
+          themeHlc: isFiniteNumInRange(p.themeHlc || 0, 0, 1e16) ? Math.floor(p.themeHlc || 0) : 0,
+          skippedStages: cleanSkipped,
+          lastDay: p.lastDay || 0
+        },
+        dayScores: cleanDayScores,
+        vocabSrs: cleanVocab,
+        mistakes: cleanMistakes,
+        studyLogs: cleanLogs,
+        annotations: cleanAnns,
+        tombstones: cleanTombs,
+        settings: cleanSettings,
+        settingsHlc: cleanSettingsHlc
+      }
+    };
+  }
+
+  function canonicalSyncStateDigest(src) {
+    function sortObj(obj) {
+      var out = {};
+      Object.keys(obj || {}).sort().forEach(function (k) { out[k] = obj[k]; });
+      return out;
+    }
+    var scores = Object.keys(src.dayScores || {}).map(Number).sort(function (a, b) { return a - b; }).map(function (d) {
+      var r = src.dayScores[d];
+      return [r.day, r.score, r.total, r.pct, r.completed ? 1 : 0, r.firstAttemptAt || '', r.firstAttemptScore == null ? -1 : r.firstAttemptScore, r.firstAttemptTotal == null ? -1 : r.firstAttemptTotal];
+    });
+    var vocab = Object.keys(src.vocabSrs || {}).sort().map(function (w) {
+      var v = src.vocabSrs[w];
+      return [v.word, v.box || 0, v.dueDate || '', typeof v.intervalDays === 'number' ? v.intervalDays : 1, v.lapses || 0, v.reviewCount || 0, Math.floor(Number(v.hlc) || 0), v.mastered ? 1 : 0, v.lowPriority ? 1 : 0, v.isCore !== false ? 1 : 0, v.deviceId || ''];
+    });
+    var mistakes = Object.keys(src.mistakes || {}).sort().map(function (id) {
+      var m = src.mistakes[id];
+      return [m.id, m.qid || '', m.day, m.cefr, m.part, m.wrongCount || 1, m.box || 1, m.dueDate || '', typeof m.intervalDays === 'number' ? m.intervalDays : 1, m.lapses || 0, m.resolved ? 1 : 0, Math.floor(Number(m.hlc) || 0), String(m.userAnswer || '').slice(0, 120)];
+    });
+    var logs = Object.keys(src.studyLogs || {}).sort().map(function (dk) {
+      var lg = normalizeStudyLog(src.studyLogs[dk], dk);
+      return [lg.date, sortObj(lg.minutesByDevice), sortObj(lg.cardsByDevice), sortObj(lg.sessionsByDevice), lg.firstAttemptRight || 0, lg.firstAttemptTotal || 0, lg.byPart];
+    });
+    var anns = Object.keys(src.annotations || {}).sort().map(function (id) {
+      var a = src.annotations[id];
+      return [a.id, a.kind, a.refId, a.bookmarked ? 1 : 0, a.note || '', Math.floor(Number(a.hlc) || 0)];
+    });
+    var tombs = Object.keys(src.tombstones || {}).sort().map(function (id) {
+      var t = src.tombstones[id];
+      return [t.id, Math.floor(Number(t.hlc) || 0)];
+    });
+    var sets = {};
+    Object.keys(ALLOWED_SETTINGS_KEYS).sort().forEach(function (k) {
+      if (k === 'lastBackupPromptDate') return;
+      var val = (src.settings && src.settings[k] !== undefined) ? src.settings[k] : DEFAULT_SETTINGS[k];
+      if (k === 'mediaPrefs') val = sortObj(val);
+      sets[k] = [val, Math.floor(Number((src.settingsHlc && src.settingsHlc[k]) || 0))];
+    });
+    var skipped = {};
+    Object.keys((src.profile && src.profile.skippedStages) || {}).sort().forEach(function (k) {
+      var s = src.profile.skippedStages[k];
+      skipped[k] = [s.stage, s.score, s.total, s.pct, s.passed ? 1 : 0];
+    });
+    return JSON.stringify({
+      e: src.resetEpoch || 0,
+      p: [
+        (src.profile && src.profile.name) || '',
+        (src.profile && src.profile.theme) || 'light',
+        (src.profile && src.profile.lastDay) || 0,
+        skipped
+      ],
+      ds: scores,
+      vs: vocab,
+      mk: mistakes,
+      sl: logs,
+      an: anns,
+      tb: tombs,
+      st: sets
+    });
+  }
+
+  function mergeRemoteSyncEnvelope(remoteEnv, opts) {
+    opts = opts || {};
+    if (writeLocked) {
+      return { ok: false, locked: true, changedLocal: false, differsFromRemote: false, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' };
+    }
+    var checked = validateSyncEnvelope(remoteEnv);
+    if (!checked.ok) {
+      return { ok: false, changedLocal: false, differsFromRemote: false, error: checked.error };
+    }
+    pruneOldTombstones();
+    var remote = checked.parsed;
+    var localEpoch = Math.max(0, Math.floor(Number(state.syncMeta.resetEpoch) || 0));
+    var remoteEpoch = remote.resetEpoch;
+
+    var beforeDigest = canonicalSyncStateDigest({
+      resetEpoch: localEpoch,
+      profile: state.profile,
+      dayScores: state.dayScores,
+      vocabSrs: state.vocabSrs,
+      mistakes: state.mistakes,
+      studyLogs: state.studyLogs,
+      annotations: state.annotations,
+      tombstones: state.tombstones,
+      settings: state.settings,
+      settingsHlc: state.settingsHlc
+    });
+    var remoteDigest = canonicalSyncStateDigest(remote);
+
+    // Epoch check: local newer epoch wins (ignore stale remote records; tell caller to push!)
+    if (!opts.serverWins && localEpoch > remoteEpoch) {
+      return {
+        ok: true,
+        changedLocal: false,
+        differsFromRemote: true,
+        resetEpoch: localEpoch,
+        persisted: Promise.resolve()
+      };
+    }
+
+    // Remote newer epoch OR explicit serverWins (e.g. >90-day stale device re-baseline)
+    if (opts.serverWins || remoteEpoch > localEpoch) {
+      state.syncMeta.resetEpoch = remoteEpoch;
+      state.profile.name = remote.profile.name;
+      state.profile.nameHlc = remote.profile.nameHlc;
+      state.profile.theme = remote.profile.theme;
+      state.profile.themeHlc = remote.profile.themeHlc;
+      state.profile.lastDay = remote.profile.lastDay;
+      state.profile.skippedStages = Object.assign({}, remote.profile.skippedStages);
+      state.dayScores = remote.dayScores;
+      state.vocabSrs = remote.vocabSrs;
+      state.mistakes = remote.mistakes;
+      state.studyLogs = remote.studyLogs;
+      state.tombstones = remote.tombstones;
+      // Apply remote annotations minus any remote tombstones
+      state.annotations = {};
+      Object.keys(remote.annotations).forEach(function (aid) {
+        var ts = state.tombstones['annotations:' + aid];
+        var an = remote.annotations[aid];
+        if (!ts || (an.hlc || 0) > (ts.hlc || 0)) {
+          state.annotations[aid] = an;
+        }
+      });
+      var nextSettings = Object.assign({}, DEFAULT_SETTINGS, {
+        lastBackupPromptDate: state.settings.lastBackupPromptDate || '',
+        mediaPrefs: {}
+      });
+      state.settingsHlc = {};
+      Object.keys(remote.settings).forEach(function (sk) {
+        nextSettings[sk] = remote.settings[sk];
+        state.settingsHlc[sk] = remote.settingsHlc[sk] || 0;
+      });
+      state.settings = nextSettings;
+      applyDomFontSize(state.settings.fontSize);
+      syncProfileStreakCacheFromLogs(dateKey());
+      advanceHlc(remote.maxHlc);
+      writeLightweightPaintKeys();
+
+      var persistAdopt = db ? persistFullStateToDexie(db, { skipDrafts: true, skipCustomMedia: true }).catch(handleWriteError) : Promise.resolve();
+      broadcastUpdate();
+      notify();
+      return {
+        ok: true,
+        changedLocal: true,
+        differsFromRemote: false,
+        resetEpoch: remoteEpoch,
+        adoptedRemoteEpoch: true,
+        persisted: persistAdopt
+      };
+    }
+
+    // Same epoch: deterministic CRDT + HLC merge
+    // 1. studyLogs (per-device G-counter)
+    Object.keys(remote.studyLogs).forEach(function (dk) {
+      state.studyLogs[dk] = state.studyLogs[dk]
+        ? mergeSingleStudyLog(state.studyLogs[dk], remote.studyLogs[dk])
+        : normalizeStudyLog(remote.studyLogs[dk], dk);
+    });
+
+    // 2. dayScores (max score, OR completed, earliest firstAttemptAt)
+    Object.keys(remote.dayScores).forEach(function (dKey) {
+      var dNum = Number(dKey);
+      state.dayScores[dNum] = mergeSingleDayScore(state.dayScores[dNum], remote.dayScores[dKey]);
+    });
+
+    // 3. vocabSrs keyed by word: LWW on (hlc, reviewCount, deviceId)
+    Object.keys(remote.vocabSrs).forEach(function (w) {
+      var localV = state.vocabSrs[w];
+      var remoteV = remote.vocabSrs[w];
+      if (!localV) {
+        state.vocabSrs[w] = remoteV;
+      } else if (compareVocabLww(remoteV, localV) > 0) {
+        state.vocabSrs[w] = Object.assign({}, localV, remoteV);
+      }
+    });
+
+    // 4. mistakes: LWW on (hlc, deviceId) + max wrongCount
+    Object.keys(remote.mistakes).forEach(function (id) {
+      state.mistakes[id] = mergeSingleMistake(state.mistakes[id], remote.mistakes[id]);
+    });
+
+    // 5. tombstones merge + 90-day GC
+    Object.keys(remote.tombstones).forEach(function (tid) {
+      var lt = state.tombstones[tid];
+      var rt = remote.tombstones[tid];
+      if (!lt || (rt.hlc || 0) > (lt.hlc || 0)) {
+        state.tombstones[tid] = rt;
+      }
+    });
+    pruneOldTombstones();
+
+    // 6. annotations: tombstone-aware LWW by (hlc, deviceId)
+    var allAnnIds = {};
+    Object.keys(state.annotations).forEach(function (id) { allAnnIds[id] = true; });
+    Object.keys(remote.annotations).forEach(function (id) { allAnnIds[id] = true; });
+    Object.keys(allAnnIds).forEach(function (aid) {
+      var la = state.annotations[aid];
+      var ra = remote.annotations[aid];
+      var winner = la;
+      if (!la) {
+        winner = ra;
+      } else if (ra && compareHlcDevice(ra.hlc, ra.deviceId, la.hlc, la.deviceId) > 0) {
+        winner = ra;
+      }
+      var tsId = 'annotations:' + aid;
+      var ts = state.tombstones[tsId];
+      if (ts && (ts.hlc || 0) >= (winner.hlc || 0)) {
+        delete state.annotations[aid];
+      } else {
+        state.annotations[aid] = winner;
+        if (ts && (winner.hlc || 0) > (ts.hlc || 0)) {
+          delete state.tombstones[tsId];
+        }
+      }
+    });
+
+    // 7. settings: per-key LWW by hlc
+    Object.keys(remote.settings).forEach(function (sk) {
+      if (sk === 'lastBackupPromptDate') return;
+      var rHlc = remote.settingsHlc[sk] || 0;
+      var lHlc = state.settingsHlc[sk] || 0;
+      if (rHlc > lHlc || (rHlc === lHlc && state.settings[sk] === undefined)) {
+        state.settings[sk] = remote.settings[sk];
+        state.settingsHlc[sk] = rHlc;
+        if (sk === 'fontSize') applyDomFontSize(state.settings.fontSize);
+      }
+    });
+
+    // 8. profile: LWW for name & theme, max for lastDay, set-union for skippedStages
+    if (remote.profile.nameHlc > (state.profile.nameHlc || 0) ||
+        (remote.profile.nameHlc === (state.profile.nameHlc || 0) && !state.profile.name && remote.profile.name)) {
+      state.profile.name = remote.profile.name;
+      state.profile.nameHlc = remote.profile.nameHlc;
+    }
+    if (remote.profile.themeHlc > (state.profile.themeHlc || 0)) {
+      state.profile.theme = remote.profile.theme;
+      state.profile.themeHlc = remote.profile.themeHlc;
+    }
+    state.profile.lastDay = Math.max(state.profile.lastDay || 0, remote.profile.lastDay || 0);
+    Object.keys(remote.profile.skippedStages || {}).forEach(function (sk) {
+      var cur = state.profile.skippedStages[sk];
+      var inc = remote.profile.skippedStages[sk];
+      if (!cur || (inc && inc.pct > cur.pct)) {
+        state.profile.skippedStages[sk] = inc;
+      }
+    });
+
+    // 9. Recompute streak purely from merged studyLogs (NEVER synced!)
+    syncProfileStreakCacheFromLogs(dateKey());
+    advanceHlc(remote.maxHlc);
+
+    var afterDigest = canonicalSyncStateDigest({
+      resetEpoch: localEpoch,
+      profile: state.profile,
+      dayScores: state.dayScores,
+      vocabSrs: state.vocabSrs,
+      mistakes: state.mistakes,
+      studyLogs: state.studyLogs,
+      annotations: state.annotations,
+      tombstones: state.tombstones,
+      settings: state.settings,
+      settingsHlc: state.settingsHlc
+    });
+
+    var changedLocal = beforeDigest !== afterDigest;
+    var differsFromRemote = afterDigest !== remoteDigest;
+
+    var persistMerge = Promise.resolve();
+    if (changedLocal) {
+      writeLightweightPaintKeys();
+      if (db) {
+        persistMerge = persistFullStateToDexie(db, { skipDrafts: true, skipCustomMedia: true }).catch(handleWriteError);
+      }
+      broadcastUpdate();
+      notify();
+    }
+
+    return {
+      ok: true,
+      changedLocal: changedLocal,
+      differsFromRemote: differsFromRemote,
+      resetEpoch: localEpoch,
+      persisted: persistMerge
+    };
+  }
+
+  function hasMeaningfulLocalProgress() {
+    if (getCompletedDays().length > 0) return true;
+    if (Object.keys(state.dayScores).length > 0) return true;
+    if (Object.keys(state.mistakes).length > 0) return true;
+    if (Object.keys(state.annotations).length > 0) return true;
+    if (Object.keys(state.profile.skippedStages || {}).length > 0) return true;
+
+    var totalReviews = 0;
+    Object.keys(state.vocabSrs).forEach(function (w) {
+      var v = state.vocabSrs[w];
+      if (v) totalReviews += Math.max(v.reviewCount || 0, v.mastered ? 1 : 0);
+    });
+    var logReviews = 0;
+    var hasActiveDay = false;
+    Object.keys(state.studyLogs).forEach(function (dk) {
+      var lg = normalizeStudyLog(state.studyLogs[dk], dk);
+      logReviews += lg.cardsReviewed || 0;
+      if (isStudyLogActive(lg)) hasActiveDay = true;
+    });
+    if (hasActiveDay) return true;
+    return Math.max(totalReviews, logReviews) >= 10;
+  }
+
+  function wipeLocalForAccountSwitch(nextOwnerMeta) {
+    if (writeLocked) {
+      return Promise.resolve({ ok: false, locked: true, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' });
+    }
+    var prevSnap = snapshotInMemoryState();
+    var keepTheme = state.profile.theme === 'dark' ? 'dark' : 'light';
+    var preservedDev = getDeviceId();
+    var preservedOffset = Number(state.syncMeta.clockOffset) || 0;
+    var nowIso = new Date().toISOString();
+
+    state.profile = {
+      id: 'main',
+      name: (nextOwnerMeta && nextOwnerMeta.displayName) ? String(nextOwnerMeta.displayName).slice(0, 120) : '',
+      theme: keepTheme,
+      streak: { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
+      lastDay: 0,
+      syncUrl: '',
+      skippedStages: {},
+      nameHlc: 0,
+      themeHlc: 0,
+      migratedAt: nowIso,
+      updatedAt: nowIso
+    };
+    state.dayScores = {};
+    state.vocabSrs = {};
+    state.mistakes = {};
+    state.drafts = {};
+    state.studyLogs = {};
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, { mediaPrefs: {} });
+    state.settingsHlc = {};
+    state.annotations = {};
+    state.customMedia = {};
+    state.tombstones = {};
+    state.syncMeta = {
+      ownerUserId: (nextOwnerMeta && nextOwnerMeta.ownerUserId) ? String(nextOwnerMeta.ownerUserId).slice(0, 120) : null,
+      email: (nextOwnerMeta && nextOwnerMeta.email) ? String(nextOwnerMeta.email).slice(0, 200) : '',
+      displayName: (nextOwnerMeta && nextOwnerMeta.displayName) ? String(nextOwnerMeta.displayName).slice(0, 120) : '',
+      lastRev: 0,
+      lastSyncedAt: null,
+      changeSeq: 0,
+      syncedSeq: 0,
+      deviceId: preservedDev,
+      clockOffset: preservedOffset,
+      lastHlc: 0,
+      resetEpoch: 0
+    };
+    applyDomFontSize(DEFAULT_SETTINGS.fontSize);
+
+    var p = db ? persistFullStateToDexie(db, {}) : Promise.resolve();
+    return p.then(function () {
+      Object.keys(KEYS).forEach(function (k) { lsRemove(KEYS[k]); });
+      lsSetStr(KEYS.theme, keepTheme);
+      lsSetStr(KEYS.fontSize, DEFAULT_SETTINGS.fontSize);
+      lsSetStr(KEYS.migrated, nowIso);
+      if (db) lsSetStr(KEYS.idbActive, '1');
+      writeLightweightPaintKeys();
+      broadcastUpdate();
+      notify();
+      return { ok: true, syncMeta: getSyncMeta() };
+    }).catch(function (err) {
+      restoreInMemoryState(prevSnap);
+      handleWriteError(err);
+      notify();
+      return {
+        ok: false,
+        code: (err && err.name) || 'IDBError',
+        error: 'Không thể xoá dữ liệu cục bộ để chuyển tài khoản.'
+      };
+    });
+  }
+
+  function resetProgressEverywhere() {
+    if (writeLocked) {
+      return Promise.resolve({ ok: false, locked: true, error: dbStatus.message || 'Cơ sở dữ liệu đang bị khoá.' });
+    }
+    var prevSnap = snapshotInMemoryState();
+    var keepName = state.profile.name || '';
+    var keepTheme = state.profile.theme === 'dark' ? 'dark' : 'light';
+    var nowIso = new Date().toISOString();
+    var hlc = nextHlc();
+
+    state.syncMeta.resetEpoch = (Number(state.syncMeta.resetEpoch) || 0) + 1;
+    state.profile = {
+      id: 'main',
+      name: keepName,
+      theme: keepTheme,
+      streak: { count: 0, best: 0, last: null, freezes: 0, lastFreezeMilestone: 0, lastFreezeUsedDate: null },
+      lastDay: 0,
+      syncUrl: state.profile.syncUrl || '',
+      skippedStages: {},
+      nameHlc: hlc,
+      themeHlc: hlc,
+      migratedAt: state.profile.migratedAt || nowIso,
+      updatedAt: nowIso
+    };
+    state.dayScores = {};
+    state.vocabSrs = {};
+    state.mistakes = {};
+    state.drafts = {};
+    state.studyLogs = {};
+    state.annotations = {};
+    state.tombstones = {};
+    state.syncMeta.changeSeq = (Number(state.syncMeta.changeSeq) || 0) + 1;
+
+    var p = db ? persistFullStateToDexie(db, { skipCustomMedia: true }) : Promise.resolve();
+    return p.then(function () {
+      writeLightweightPaintKeys();
+      emitLocalChange();
+      broadcastUpdate();
+      notify();
+      return { ok: true, resetEpoch: state.syncMeta.resetEpoch };
+    }).catch(function (err) {
+      restoreInMemoryState(prevSnap);
+      handleWriteError(err);
+      notify();
+      return {
+        ok: false,
+        code: (err && err.name) || 'IDBError',
+        error: 'Không thể đặt lại tiến độ trên thiết bị.'
+      };
+    });
+  }
+
   return {
     MAX_BACKUP_BYTES: MAX_BACKUP_BYTES,
+    MAX_CUSTOM_MEDIA_BYTES: MAX_CUSTOM_MEDIA_BYTES,
     MAX_CUSTOM_IMAGE_BYTES: MAX_CUSTOM_IMAGE_BYTES,
+    TOMBSTONE_MAX_AGE_MS: TOMBSTONE_MAX_AGE_MS,
     SYNC_URL_REGEX: SYNC_URL_REGEX,
     SRS_RATINGS: SRS_RATINGS,
     STAGE_RANGES: STAGE_RANGES,
@@ -4341,23 +6735,29 @@
 
     ready: readyPromise,
     subscribe: subscribe,
+    onLocalChange: onLocalChange,
     reload: reloadFromDexie,
     onStatusChange: onStatusChange,
     getStorageStatus: getStorageStatus,
     retryOpen: retryOpen,
     setBuildMeta: setBuildMeta,
     registerCoreVocab: registerCoreVocab,
+    registerCurriculumQids: registerCurriculumQids,
+    hydrateMistakesFromDayData: hydrateMistakesFromDayData,
 
     // Calendar helpers
     dateKey: dateKey,
     addLocalDays: addLocalDays,
     diffLocalDays: diffLocalDays,
+    dateKeyToEpochDay: dateKeyToEpochDay,
+    epochDayToDateKey: epochDayToDateKey,
 
     // Sanitizer & validators
     sanitizeCurriculumHtml: sanitizeCurriculumHtml,
     validateSyncUrl: validateSyncUrl,
     validateBackupObject: validateBackupObject,
     validateBackupJson: validateBackupJson,
+    validateSyncEnvelope: validateSyncEnvelope,
 
     // Answer grading & diff helpers
     normalizeAnswer: normalizeAnswer,
@@ -4365,12 +6765,14 @@
     splitAlternatives: splitAlternatives,
     acceptedAnswers: acceptedAnswers,
     textMatches: textMatches,
+    resolveMcExpectedOption: resolveMcExpectedOption,
     displayAnswer: displayAnswer,
     levenshtein: levenshtein,
     vocabMatches: vocabMatches,
     wordDiff: wordDiff,
 
-    // Profile, theme, streak, freeze, scores, stage skip
+    // Profile, theme, pure streak, freeze, scores, stage skip
+    computeStreakFromLogs: computeStreakFromLogs,
     getProfile: getProfile,
     updateProfile: updateProfile,
     getTheme: getTheme,
@@ -4388,6 +6790,8 @@
     getSkippedStages: getSkippedStages,
 
     // Vocabulary SRS & Unified Review Queue
+    computeNextSchedule: computeNextSchedule,
+    previewNextIntervals: previewNextIntervals,
     getMasteredVocab: getMasteredVocab,
     isVocabMastered: isVocabMastered,
     getVocabSrsRecord: getVocabSrsRecord,
@@ -4396,6 +6800,7 @@
     reviewVocabCard: reviewVocabCard,
     getUnifiedReviewQueue: getUnifiedReviewQueue,
     getDueVocabCount: getDueVocabCount,
+    getDueSummary: getDueSummary,
 
     // Mistake Bank SRS & First-Attempt Practice Tracker
     mistakeId: mistakeId,
@@ -4405,11 +6810,12 @@
     submitMistakeReview: submitMistakeReview,
     reviewMistakeCard: reviewMistakeCard,
     getMistakes: getMistakes,
+    getDueMistakes: getDueMistakes,
     getUnresolvedMistakeCount: getUnresolvedMistakeCount,
     getDueMistakeCount: getDueMistakeCount,
     migrateLegacyMistakes: migrateLegacyMistakes,
 
-    // v2 Tables: Drafts, Study Logs, Settings, Annotations
+    // v2 Tables: Drafts, Study Logs (G-Counter), Settings, mediaPrefs, Annotations
     getDraft: getDraft,
     saveDraft: saveDraft,
     clearDraft: clearDraft,
@@ -4425,6 +6831,10 @@
     getSetting: getSetting,
     setSetting: setSetting,
     updateSettings: updateSettings,
+    getMediaPrefs: getMediaPrefs,
+    getMediaPref: getMediaPref,
+    setMediaPref: setMediaPref,
+    deleteMediaPref: deleteMediaPref,
     shouldPromptBackup: shouldPromptBackup,
     markBackupPrompted: markBackupPrompted,
     annotationId: annotationId,
@@ -4434,15 +6844,27 @@
     isBookmarked: isBookmarked,
     getAnnotations: getAnnotations,
 
-    // v3 Table: Custom Vocab Media (Offline Learner Memory Anchors)
+    // v3 Table: Custom Vocab Media (Offline Learner Memory Anchors <= 80KB)
     saveCustomVocabImage: saveCustomVocabImage,
     getCustomVocabImage: getCustomVocabImage,
     deleteCustomVocabImage: deleteCustomVocabImage,
     getAllCustomVocabImages: getAllCustomVocabImages,
 
+    // v4 Tables & HLC Offline-First 2-Way Sync Engine
+    getSyncMeta: getSyncMeta,
+    setSyncMeta: setSyncMeta,
+    nextHlc: nextHlc,
+    markLocalChange: markLocalChange,
+    pruneOldTombstones: pruneOldTombstones,
+    buildCompactSyncEnvelope: buildCompactSyncEnvelope,
+    mergeRemoteSyncEnvelope: mergeRemoteSyncEnvelope,
+    hasMeaningfulLocalProgress: hasMeaningfulLocalProgress,
+    wipeLocalForAccountSwitch: wipeLocalForAccountSwitch,
+    resetProgressEverywhere: resetProgressEverywhere,
+
     getStats: getStats,
 
-    // Backup & Sync
+    // Backup & Legacy Google Sheets Sync
     buildBackupObject: buildBackupObject,
     exportBackup: buildBackupObject,
     exportBackupToFile: exportBackupToFile,
