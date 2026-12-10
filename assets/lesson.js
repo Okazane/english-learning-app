@@ -1529,16 +1529,18 @@
             var vid = vidOf(v);
             var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
             if (mode === 'word') {
-              return '<div class="srs-card-back">' +
-                renderVocabMediaHtml(v, { eager: true, compact: true }) +
-                (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
-                (v.example ? (
-                  '<div class="vcard-ex-row">' +
-                    '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
-                    '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
-                  '</div>'
-                ) : '') +
-                (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+              return '<div class="srs-card-back is-split-face">' +
+                renderVocabMediaHtml(v, { eager: true }) +
+                '<div class="swipe-face-copy">' +
+                  (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+                  (v.example ? (
+                    '<div class="vcard-ex-row">' +
+                      '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
+                      '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+                    '</div>'
+                  ) : '') +
+                  (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+                '</div>' +
               '</div>';
             }
             return '<div class="srs-card-back">' +
@@ -2195,13 +2197,15 @@
 
             // Odd-Day first pass (Từ -> Nghĩa): 35mm Photo/Diagram + English Word + IPA + Speaker
             return head +
-              '<div class="srs-card-front">' +
+              '<div class="srs-card-front is-split-face">' +
                 renderVocabMediaHtml(v, { eager: true }) +
-                '<p class="srs-word">' + esc(v.en) + '</p>' +
-                (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-                '<div class="swipe-face-actions">' +
-                  '<button type="button" class="text-action" data-speak="' + esc(v.en) + '"' + cueAttr + '>' + icon('speaker', 'icon-sm') + '<span>' + speakLbl + '</span></button>' +
-                  '<button type="button" class="text-action" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem nghĩa</span></button>' +
+                '<div class="swipe-face-copy">' +
+                  '<p class="srs-word">' + esc(v.en) + '</p>' +
+                  (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+                  '<div class="swipe-face-actions">' +
+                    '<button type="button" class="text-action" data-speak="' + esc(v.en) + '"' + cueAttr + '>' + icon('speaker', 'icon-sm') + '<span>' + speakLbl + '</span></button>' +
+                    '<button type="button" class="text-action" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem nghĩa</span></button>' +
+                  '</div>' +
                 '</div>' +
               '</div>';
           },

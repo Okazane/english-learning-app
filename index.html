@@ -214,6 +214,14 @@
             </button>
           </div>
           <p class="recall-sub" id="hero-vocab-source"></p>
+          <div class="recall-clue-box" id="recall-clue-box" hidden>
+            <p class="recall-clue-meta" id="recall-clue-meta"></p>
+            <p class="recall-clue-guide">Nhìn ảnh để nhớ lại từ tiếng Anh và nghĩa tiếng Việt, hoặc bấm nghe gợi ý phát âm trước khi lật đáp án.</p>
+            <button class="text-action" id="recall-clue-speak" type="button" data-speak="">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+              <span>Nghe gợi ý phát âm</span>
+            </button>
+          </div>
           <div class="recall-answer" id="recall-answer-panel" hidden>
             <div class="spotlight-word-row">
               <p class="spotlight-word" id="hero-vocab-word"></p>
@@ -330,19 +338,21 @@
         <a class="btn btn-ghost btn-sm" id="srs-warmup-skip" href="lesson.html?day=1#vocab">Bỏ qua khởi động</a>
       </div>
 
-      <section class="memory-vault-card" id="srs-memory-vault" aria-labelledby="memory-vault-title">
-        <div class="memory-vault-head">
-          <div class="memory-vault-heading-wrap">
-            <h3 class="memory-vault-title" id="memory-vault-title">Kho trí nhớ 5 cấp độ</h3>
-            <p class="memory-vault-sub">Mỗi lần bạn nhớ đúng, từ sẽ lên cấp cao hơn và giãn lịch ôn xa hơn. Bấm từng cấp để xem danh sách từ.</p>
-          </div>
-          <span class="meta-text tabular-num" id="memory-vault-summary">0 / 1.142 từ đang theo dõi</span>
-        </div>
-        <div class="vault-bars" id="srs-vault-bars" role="group" aria-label="Phân bố từ vựng theo 5 cấp độ ghi nhớ"></div>
-        <div class="vault-drawer" id="srs-vault-drawer" aria-live="polite" hidden></div>
-      </section>
+      <div class="srs-studio-layout">
+        <div class="srs-stage" id="srs-session-stage" aria-live="polite"></div>
 
-      <div class="srs-stage" id="srs-session-stage" aria-live="polite"></div>
+        <section class="memory-vault-card" id="srs-memory-vault" aria-labelledby="memory-vault-title">
+          <div class="memory-vault-head">
+            <div class="memory-vault-heading-wrap">
+              <h3 class="memory-vault-title" id="memory-vault-title">Kho trí nhớ 5 cấp độ</h3>
+              <p class="memory-vault-sub">Mỗi lần bạn nhớ đúng, từ sẽ lên cấp cao hơn và giãn lịch ôn xa hơn. Bấm từng cấp để xem danh sách từ.</p>
+            </div>
+            <span class="meta-text tabular-num" id="memory-vault-summary">0 / 1.142 từ đang theo dõi</span>
+          </div>
+          <div class="vault-bars" id="srs-vault-bars" role="group" aria-label="Phân bố từ vựng theo 5 cấp độ ghi nhớ"></div>
+          <div class="vault-drawer" id="srs-vault-drawer" aria-live="polite" hidden></div>
+        </section>
+      </div>
 
       <details class="section-collapse" id="mistake-bank-details">
         <summary class="collapse-summary">Sổ tay câu sai chi tiết (<span class="tabular-num" id="mistake-summary-count">0</span> câu)</summary>

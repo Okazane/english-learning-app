@@ -2459,6 +2459,8 @@
     opts = opts || {};
     var mediaBox = $('hero-vocab-media');
     var speakBtn = $('hero-vocab-speak');
+    var clueBox = $('recall-clue-box');
+    var clueSpeakBtn = $('recall-clue-speak');
     var anchorBtn = $('hero-vocab-anchor-btn');
     var answerPanel = $('recall-answer-panel');
     var revealBtn = $('recall-reveal-btn');
@@ -2478,6 +2480,11 @@
     setText('hero-vocab-meta', metaParts.join(' · '));
     setText('hero-vocab-vi', spot.vi || '');
 
+    var clueParts = [];
+    if (spot.pos) clueParts.push('Từ loại: ' + spot.pos);
+    if (spot.cefr) clueParts.push('Trình độ ' + spot.cefr);
+    setText('recall-clue-meta', clueParts.join(' · ') || 'Ôn nhanh từ đã học');
+
     var exEl = $('hero-vocab-example');
     if (exEl) {
       exEl.textContent = spot.example ? ('"' + spot.example + '"') : '';
@@ -2487,10 +2494,14 @@
       speakBtn.setAttribute('data-speak', spot.en || '');
       speakBtn.setAttribute('aria-label', 'Nghe phát âm ' + (spot.en || ''));
     }
+    if (clueSpeakBtn) {
+      clueSpeakBtn.setAttribute('data-speak', spot.en || '');
+    }
     if (anchorBtn) {
       anchorBtn.setAttribute('data-change-media', vidOf(spot));
     }
 
+    if (clueBox) clueBox.hidden = !(isInteractive && !isRevealed);
     if (answerPanel) answerPanel.hidden = !isRevealed;
     if (revealBtn) {
       revealBtn.hidden = !isInteractive;
@@ -2499,7 +2510,7 @@
       if (lblSpan) lblSpan.textContent = isRevealed ? 'Ẩn từ' : 'Hiện từ';
     }
     if (nextBtn) {
-      nextBtn.hidden = !(isInteractive && isRevealed && recallState.pool.length > 1);
+      nextBtn.hidden = !(isInteractive && recallState.pool.length > 1);
     }
 
     // Avoid unnecessary photo flicker when toggling reveal on a photo word
@@ -4045,16 +4056,18 @@
             var detailMetaLine = metaParts.join(' · ');
 
             if (reviewMode === 'word') {
-              return '<div class="srs-card-back">' +
-                renderVocabMediaHtml(v, { eager: true, compact: true }) +
-                (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
-                (v.example ? (
-                  '<div class="vcard-ex-row">' +
-                    '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
-                    '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
-                  '</div>'
-                ) : '') +
-                (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+              return '<div class="srs-card-back is-split-face">' +
+                renderVocabMediaHtml(v, { eager: true }) +
+                '<div class="swipe-face-copy">' +
+                  (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+                  (v.example ? (
+                    '<div class="vcard-ex-row">' +
+                      '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
+                      '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+                    '</div>'
+                  ) : '') +
+                  (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+                '</div>' +
               '</div>';
             }
 
@@ -5859,6 +5872,13 @@
     if (heroSpeakBtn) {
       heroSpeakBtn.addEventListener('click', function () {
         var w = heroSpeakBtn.getAttribute('data-speak');
+        if (w) speakText(w);
+      });
+    }
+    var clueSpeakBtn = $('recall-clue-speak');
+    if (clueSpeakBtn) {
+      clueSpeakBtn.addEventListener('click', function () {
+        var w = clueSpeakBtn.getAttribute('data-speak');
         if (w) speakText(w);
       });
     }
