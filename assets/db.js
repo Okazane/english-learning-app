@@ -23,6 +23,7 @@
   var TOTAL_DAYS_MAX = 180;
   var VALID_CEFR = ['A1', 'A2', 'A2+', 'B1', 'B1+', 'B2'];
   var VALID_PARTS = ['mc', 'fill', 'build', 'trans', 'review'];
+  var VALID_LESSON_STEPS = ['vocab', 'grammar', 'dialogue', 'practice'];
   var VALID_MEDIA_PREFS = { photo: true, diagram: true, custom: true, concept: true };
   var SYNC_URL_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 
@@ -878,6 +879,7 @@
       var ds = rawObj.dayScores[i];
       if (!isPlainSafeObject(ds) || !onlyAllowedKeys(ds, {
         day: true, score: true, total: true, pct: true, completed: true, updatedAt: true,
+        completedAt: true, completedDate: true,
         firstAttemptAt: true, firstAttemptScore: true, firstAttemptTotal: true, hlc: true
       })) {
         return { ok: false, error: 'Bản ghi dayScores[' + i + '] không đúng cấu trúc.' };
@@ -927,6 +929,18 @@
           return { ok: false, error: 'firstAttemptScore trong dayScores[' + i + '] không hợp lệ.' };
         }
         cleanDs.firstAttemptScore = ds.firstAttemptScore;
+      }
+      if (ds.completedAt !== undefined) {
+        if (!isValidIsoOrEmpty(ds.completedAt)) {
+          return { ok: false, error: 'completedAt trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        if (ds.completedAt) cleanDs.completedAt = ds.completedAt;
+      }
+      if (ds.completedDate !== undefined) {
+        if (ds.completedDate !== '' && !(typeof ds.completedDate === 'string' && DATE_KEY_RE.test(ds.completedDate))) {
+          return { ok: false, error: 'completedDate trong dayScores[' + i + '] không hợp lệ.' };
+        }
+        if (ds.completedDate) cleanDs.completedDate = ds.completedDate;
       }
       if (ds.hlc !== undefined) {
         if (!isFiniteNumInRange(ds.hlc, 0, 1e16)) {
@@ -1230,7 +1244,8 @@
         for (var di = 0; di < rawObj.drafts.length; di++) {
           var dr = rawObj.drafts[di];
           if (!isPlainSafeObject(dr) || !onlyAllowedKeys(dr, {
-            day: true, contentVersion: true, answers: true, firstAttempt: true, flags: true, mode: true, updatedAt: true
+            day: true, contentVersion: true, answers: true, firstAttempt: true, flags: true, mode: true, updatedAt: true,
+            steps: true, lastTab: true, practiceTotal: true
           })) {
             return { ok: false, error: 'Bản ghi drafts[' + di + '] không đúng cấu trúc.' };
           }
@@ -1284,7 +1299,37 @@
               if (cleanFlags.indexOf(dr.flags[fli]) === -1) cleanFlags.push(dr.flags[fli]);
             }
           }
-          cleanDrafts.push({
+          var cleanSteps = undefined;
+          if (dr.steps !== undefined) {
+            if (!isPlainSafeObject(dr.steps) || !onlyAllowedKeys(dr.steps, { vocab: true, grammar: true, dialogue: true, practice: true })) {
+              return { ok: false, error: 'steps trong drafts[' + di + '] không hợp lệ.' };
+            }
+            cleanSteps = { vocab: false, grammar: false, dialogue: false, practice: false };
+            for (var stpi = 0; stpi < VALID_LESSON_STEPS.length; stpi++) {
+              var stpKey = VALID_LESSON_STEPS[stpi];
+              if (dr.steps[stpKey] !== undefined) {
+                if (typeof dr.steps[stpKey] !== 'boolean') {
+                  return { ok: false, error: 'steps.' + stpKey + ' trong drafts[' + di + '] phải là kiểu boolean.' };
+                }
+                cleanSteps[stpKey] = dr.steps[stpKey];
+              }
+            }
+          }
+          var cleanLastTab = undefined;
+          if (dr.lastTab !== undefined) {
+            if (dr.lastTab !== '' && VALID_LESSON_STEPS.indexOf(dr.lastTab) === -1) {
+              return { ok: false, error: 'lastTab trong drafts[' + di + '] không hợp lệ.' };
+            }
+            cleanLastTab = dr.lastTab;
+          }
+          var cleanPracticeTotal = undefined;
+          if (dr.practiceTotal !== undefined) {
+            if (!isIntInRange(dr.practiceTotal, 0, 500)) {
+              return { ok: false, error: 'practiceTotal trong drafts[' + di + '] không hợp lệ.' };
+            }
+            cleanPracticeTotal = dr.practiceTotal;
+          }
+          var cleanDraftRec = {
             day: dr.day,
             contentVersion: dr.contentVersion || '4.0.0',
             answers: cleanAnsMap,
@@ -1292,7 +1337,11 @@
             flags: cleanFlags,
             mode: dr.mode,
             updatedAt: dr.updatedAt || new Date().toISOString()
-          });
+          };
+          if (cleanSteps !== undefined) cleanDraftRec.steps = cleanSteps;
+          if (cleanLastTab !== undefined && cleanLastTab !== '') cleanDraftRec.lastTab = cleanLastTab;
+          if (cleanPracticeTotal !== undefined && cleanPracticeTotal > 0) cleanDraftRec.practiceTotal = cleanPracticeTotal;
+          cleanDrafts.push(cleanDraftRec);
         }
       }
 
@@ -2841,6 +2890,8 @@
               completed: !!(ds.completed || prev.completed),
               updatedAt: ds.updatedAt
             });
+            if (prev.completedAt) ds.completedAt = prev.completedAt;
+            if (prev.completedDate) ds.completedDate = prev.completedDate;
           }
           state.dayScores[ds.day] = ds;
           mergedScores.push(ds);
@@ -3004,7 +3055,7 @@
             status: 'error',
             writeLocked: true,
             code: 'open_failed',
-            message: 'Không thể mở cơ sở dữ liệu IndexedDB (có thể trình duyệt đầy bộ nhớ hoặc bị khoá). Dữ liệu cũ vẫn an toàn — hãy bấm Thử lại hoặc Xuất sao lưu.',
+            message: 'Không thể mở cơ sở dữ liệu IndexedDB (có thể trình duyệt đầy bộ nhớ hoặc bị khoá). Dữ liệu cũ vẫn an toàn, hãy bấm Thử lại hoặc Xuất sao lưu.',
             error: err ? String(err.message || err) : 'Unknown error'
           });
           notify();
@@ -3379,6 +3430,8 @@
           total: r.total,
           pct: r.pct,
           completed: r.completed,
+          completedAt: r.completedAt || '',
+          completedDate: r.completedDate || '',
           firstAttemptAt: r.firstAttemptAt || '',
           firstAttemptScore: r.firstAttemptScore,
           firstAttemptTotal: r.firstAttemptTotal,
@@ -3391,17 +3444,32 @@
 
   function recordDayScore(day, correct, total, passed, opts) {
     if (writeLocked) return null;
+    if (passed && typeof passed === 'object') {
+      opts = passed;
+      passed = undefined;
+    }
     var dayNo = parseInt(day, 10);
     if (!(dayNo >= 1 && dayNo <= TOTAL_DAYS_MAX) || !(total >= 1)) return null;
     var prev = state.dayScores[dayNo];
     var prevRatio = prev && prev.total ? prev.score / prev.total : -1;
     var newRatio = correct / total;
+    var attemptPct = Math.round(newRatio * 100);
+    var didPass = passed !== undefined ? !!passed : (attemptPct >= 70);
     var nowIso = new Date().toISOString();
+    var todayOpt = opts && opts.today ? opts.today : undefined;
+    var todayStr = dateKey(todayOpt);
     var hlc = nextHlc();
 
     var bestScore = newRatio > prevRatio ? correct : (prev ? prev.score : correct);
     var bestTotal = newRatio > prevRatio ? total : (prev ? prev.total : total);
-    var completed = !!(passed || (prev && prev.completed));
+    var completed = !!(didPass || (prev && prev.completed));
+    var firstPassNow = !!(didPass && !(prev && prev.completed));
+    var completedAt = (prev && prev.completedAt)
+      ? prev.completedAt
+      : (firstPassNow ? (todayOpt ? addDaysIso(0, todayStr) : nowIso) : '');
+    var completedDate = (prev && prev.completedDate)
+      ? prev.completedDate
+      : (firstPassNow ? todayStr : (completedAt ? isoToLocalDateKey(completedAt, todayStr) : ''));
 
     var rec = {
       day: dayNo,
@@ -3415,6 +3483,8 @@
       hlc: hlc,
       updatedAt: nowIso
     };
+    if (completedAt) rec.completedAt = completedAt;
+    if (completedDate) rec.completedDate = completedDate;
     state.dayScores[dayNo] = rec;
     if (!isReady) dirtyBeforeReady.dayScores[dayNo] = rec;
 
@@ -3422,7 +3492,6 @@
       db.dayScores.put(rec).catch(handleWriteError);
     }
 
-    var todayOpt = opts && opts.today ? opts.today : undefined;
     // Increment today's completed session count via per-device G-counter BEFORE recomputing streak
     if (!(opts && opts.skipLog)) {
       var log = getOrCreateStudyLog(todayOpt);
@@ -3431,7 +3500,7 @@
       recomputeStudyLogTotals(log);
       persistStudyLog(log);
     }
-    bumpStreak(passed ? 'session_pass' : 'session', todayOpt);
+    bumpStreak(didPass ? 'session_pass' : 'session', todayOpt);
     markLocalChange();
 
     broadcastUpdate();
@@ -4448,6 +4517,16 @@
   /* ==========================================================================
    * 11. v2 Tables API: Drafts, Study Logs, Settings & Annotations
    * ========================================================================== */
+  function normalizeLessonSteps(raw) {
+    var src = (raw && typeof raw === 'object') ? raw : {};
+    return {
+      vocab: !!src.vocab,
+      grammar: !!src.grammar,
+      dialogue: !!src.dialogue,
+      practice: !!src.practice
+    };
+  }
+
   function getDraft(day, expectedContentVersion) {
     var d = parseInt(day, 10);
     if (!isIntInRange(d, 1, TOTAL_DAYS_MAX)) return null;
@@ -4456,7 +4535,7 @@
     if (expectedContentVersion && dr.contentVersion && dr.contentVersion !== expectedContentVersion) {
       return null;
     }
-    return {
+    var out = {
       day: dr.day,
       contentVersion: dr.contentVersion,
       answers: Object.assign({}, dr.answers || {}),
@@ -4465,6 +4544,16 @@
       mode: dr.mode || 'guided',
       updatedAt: dr.updatedAt
     };
+    if (dr.steps && typeof dr.steps === 'object') {
+      out.steps = normalizeLessonSteps(dr.steps);
+    }
+    if (typeof dr.lastTab === 'string' && VALID_LESSON_STEPS.indexOf(dr.lastTab) !== -1) {
+      out.lastTab = dr.lastTab;
+    }
+    if (typeof dr.practiceTotal === 'number' && isIntInRange(dr.practiceTotal, 1, 500)) {
+      out.practiceTotal = dr.practiceTotal;
+    }
+    return out;
   }
 
   function saveDraft(day, draftData) {
@@ -4473,6 +4562,7 @@
     if (!isIntInRange(d, 1, TOTAL_DAYS_MAX) || !draftData || typeof draftData !== 'object') {
       return Promise.resolve(null);
     }
+    var existingDraft = state.drafts[d];
     var cleanAnswers = {};
     if (draftData.answers && typeof draftData.answers === 'object') {
       Object.keys(draftData.answers).slice(0, 200).forEach(function (k) {
@@ -4500,6 +4590,16 @@
         if (s && cleanFlags.indexOf(s) === -1) cleanFlags.push(s);
       });
     }
+    var mergedSteps = draftData.steps !== undefined
+      ? normalizeLessonSteps(draftData.steps)
+      : (existingDraft && existingDraft.steps ? normalizeLessonSteps(existingDraft.steps) : null);
+    var mergedLastTab = draftData.lastTab !== undefined
+      ? (VALID_LESSON_STEPS.indexOf(draftData.lastTab) !== -1 ? draftData.lastTab : '')
+      : ((existingDraft && VALID_LESSON_STEPS.indexOf(existingDraft.lastTab) !== -1) ? existingDraft.lastTab : '');
+    var mergedPracticeTotal = (typeof draftData.practiceTotal === 'number' && isIntInRange(draftData.practiceTotal, 1, 500))
+      ? draftData.practiceTotal
+      : ((existingDraft && typeof existingDraft.practiceTotal === 'number' && isIntInRange(existingDraft.practiceTotal, 1, 500)) ? existingDraft.practiceTotal : 0);
+
     var rec = {
       day: d,
       contentVersion: String(draftData.contentVersion || buildMeta.contentVersion || '4.0.0').slice(0, 32),
@@ -4509,6 +4609,9 @@
       mode: draftData.mode === 'exam' ? 'exam' : 'guided',
       updatedAt: new Date().toISOString()
     };
+    if (mergedSteps) rec.steps = mergedSteps;
+    if (mergedLastTab) rec.lastTab = mergedLastTab;
+    if (mergedPracticeTotal > 0) rec.practiceTotal = mergedPracticeTotal;
     state.drafts[d] = rec;
     if (!isReady) dirtyBeforeReady.drafts[d] = rec;
 
@@ -4519,6 +4622,93 @@
       }
       return rec;
     });
+  }
+
+  function getLessonProgress(day, opts) {
+    var d = parseInt(day, 10);
+    var dr = isIntInRange(d, 1, TOTAL_DAYS_MAX) ? state.drafts[d] : null;
+    var steps = normalizeLessonSteps(dr && dr.steps);
+    var lastTab = (dr && typeof dr.lastTab === 'string' && VALID_LESSON_STEPS.indexOf(dr.lastTab) !== -1) ? dr.lastTab : '';
+    var practiceAnswered = 0;
+    if (dr && dr.answers && typeof dr.answers === 'object') {
+      var aKeys = Object.keys(dr.answers);
+      for (var i = 0; i < aKeys.length; i++) {
+        if (String(dr.answers[aKeys[i]] || '').trim() !== '') practiceAnswered++;
+      }
+    }
+    var optTotal = (opts && typeof opts.practiceTotal === 'number' && opts.practiceTotal > 0) ? Math.floor(opts.practiceTotal) : 0;
+    var drTotal = (dr && typeof dr.practiceTotal === 'number' && dr.practiceTotal > 0) ? Math.floor(dr.practiceTotal) : 0;
+    var practiceTotal = optTotal || drTotal || 0;
+    var completedStepsCount = (steps.vocab ? 1 : 0) + (steps.grammar ? 1 : 0) + (steps.dialogue ? 1 : 0) + (steps.practice ? 1 : 0);
+    var partialPractice = (!steps.practice && practiceAnswered > 0)
+      ? Math.min(0.9, practiceAnswered / Math.max(1, practiceTotal || 20))
+      : 0;
+    var pct = Math.min(100, Math.max(0, Math.round(((completedStepsCount + partialPractice) / 4) * 100)));
+    var hasProgress = !!(completedStepsCount > 0 || practiceAnswered > 0 || !!lastTab);
+
+    return {
+      day: isIntInRange(d, 1, TOTAL_DAYS_MAX) ? d : 0,
+      steps: steps,
+      lastTab: lastTab,
+      practiceAnswered: practiceAnswered,
+      practiceTotal: practiceTotal,
+      completedStepsCount: completedStepsCount,
+      pct: pct,
+      hasProgress: hasProgress,
+      updatedAt: (dr && dr.updatedAt) || ''
+    };
+  }
+
+  function markLessonStep(day, stepName, opts) {
+    var d = parseInt(day, 10);
+    if (writeLocked || !isIntInRange(d, 1, TOTAL_DAYS_MAX)) {
+      return getLessonProgress(d);
+    }
+    opts = (opts && typeof opts === 'object') ? opts : {};
+    var prev = state.drafts[d];
+    var steps = normalizeLessonSteps(prev && prev.steps);
+    var validStep = typeof stepName === 'string' && VALID_LESSON_STEPS.indexOf(stepName) !== -1;
+    var validLastTab = typeof opts.lastTab === 'string' && VALID_LESSON_STEPS.indexOf(opts.lastTab) !== -1;
+    var validTotal = typeof opts.practiceTotal === 'number' && isIntInRange(opts.practiceTotal, 1, 500);
+
+    if (!validStep && !validLastTab && !validTotal) {
+      return getLessonProgress(d);
+    }
+    if (validStep) {
+      steps[stepName] = opts.value !== undefined ? !!opts.value : true;
+    }
+    var nextLastTab = validLastTab
+      ? opts.lastTab
+      : ((prev && typeof prev.lastTab === 'string' && VALID_LESSON_STEPS.indexOf(prev.lastTab) !== -1) ? prev.lastTab : '');
+    var nextTotal = validTotal
+      ? Math.floor(opts.practiceTotal)
+      : ((prev && typeof prev.practiceTotal === 'number' && isIntInRange(prev.practiceTotal, 1, 500)) ? prev.practiceTotal : 0);
+
+    var nowIso = opts.today ? addDaysIso(0, dateKey(opts.today)) : new Date().toISOString();
+    var rec = {
+      day: d,
+      contentVersion: String((prev && prev.contentVersion) || buildMeta.contentVersion || '4.0.0').slice(0, 32),
+      answers: (prev && prev.answers && typeof prev.answers === 'object') ? Object.assign({}, prev.answers) : {},
+      firstAttempt: (prev && prev.firstAttempt && typeof prev.firstAttempt === 'object') ? Object.assign({}, prev.firstAttempt) : {},
+      flags: (prev && Array.isArray(prev.flags)) ? prev.flags.slice() : [],
+      mode: (prev && prev.mode === 'exam') ? 'exam' : 'guided',
+      steps: steps,
+      updatedAt: nowIso
+    };
+    if (nextLastTab) rec.lastTab = nextLastTab;
+    if (nextTotal > 0) rec.practiceTotal = nextTotal;
+
+    state.drafts[d] = rec;
+    if (!isReady) dirtyBeforeReady.drafts[d] = rec;
+
+    // Draft step telemetry is strictly local-only (never triggers markLocalChange / cloud sync bloat)
+    readyPromise.then(function () {
+      if (db && db.drafts && !writeLocked) {
+        db.drafts.put(rec).catch(handleWriteError);
+      }
+    });
+
+    return getLessonProgress(d);
   }
 
   function clearDraft(day) {
@@ -4675,6 +4865,245 @@
       totals[k].pct = totals[k].total > 0 ? Math.round((totals[k].right / totals[k].total) * 100) : 0;
     });
     return totals;
+  }
+
+  /* ==========================================================================
+   * 11B. Dashboard v6 Telemetry & Deterministic 5-State Study Flow Machine
+   * ========================================================================== */
+  function getVocabBoxDistribution() {
+    var counts = [0, 0, 0, 0, 0];
+    var totalTracked = 0;
+    var masteredCount = 0;
+    var keys = Object.keys(state.vocabSrs);
+    for (var i = 0; i < keys.length; i++) {
+      var v = state.vocabSrs[keys[i]];
+      if (!v || !isCoreVocabRecord(v)) continue;
+      var boxIdx = Math.max(1, Math.min(5, parseInt(v.box, 10) || 1)) - 1;
+      counts[boxIdx]++;
+      totalTracked++;
+      if (v.mastered) masteredCount++;
+    }
+    return {
+      counts: counts,
+      totalTracked: totalTracked,
+      masteredCount: masteredCount
+    };
+  }
+
+  function getWeeklyCadence(todayStr) {
+    var today = dateKey(todayStr);
+    var parts = today.split('-');
+    var dt = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0, 0);
+    var dow = dt.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+    var diffToMon = (dow === 0) ? -6 : (1 - dow);
+    var mondayIso = addLocalDays(today, diffToMon);
+    var labels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+    var goalMin = Number(state.settings.dailyGoalMinutes) || DEFAULT_SETTINGS.dailyGoalMinutes || 25;
+    var out = [];
+
+    for (var i = 0; i < 7; i++) {
+      var iso = addLocalDays(mondayIso, i);
+      var rawLog = state.studyLogs[iso];
+      var log = rawLog ? normalizeStudyLog(rawLog, iso) : null;
+      var minutes = log ? (log.minutes || 0) : 0;
+      var cards = log ? (log.cardsReviewed || log.reviewedCards || 0) : 0;
+      var sessions = log ? (log.sessions || 0) : 0;
+      out.push({
+        iso: iso,
+        label: labels[i],
+        minutes: minutes,
+        cards: cards,
+        sessions: sessions,
+        isToday: iso === today,
+        isFuture: iso > today,
+        active: minutes > 0 || cards > 0 || sessions > 0,
+        goalMet: minutes >= goalMin
+      });
+    }
+    return out;
+  }
+
+  function synthDaySummary(dayNum) {
+    var d = Math.max(1, Math.min(TOTAL_DAYS_MAX, parseInt(dayNum, 10) || 1));
+    var st = stageForDay(d);
+    var range = STAGE_RANGES[st] || [1, 14];
+    return {
+      day: d,
+      stage: st,
+      cefr: VALID_CEFR[st - 1] || 'A1',
+      isExam: d === range[1],
+      isPractice: (d % 2 === 0) && (d !== range[1])
+    };
+  }
+
+  function resolveTodayState(daysArr, stagesArr, todayStr) {
+    if (typeof stagesArr === 'string' && todayStr === undefined) {
+      todayStr = stagesArr;
+      stagesArr = null;
+    }
+    var today = dateKey(todayStr);
+    var days = Array.isArray(daysArr) ? daysArr : [];
+    var dayByNum = {};
+    for (var i = 0; i < days.length; i++) {
+      if (days[i] && days[i].day) dayByNum[days[i].day] = days[i];
+    }
+
+    function getDayObj(num) {
+      return dayByNum[num] || synthDaySummary(num);
+    }
+
+    var completedDays = getCompletedDays();
+    var doneSet = {};
+    for (var ci = 0; ci < completedDays.length; ci++) {
+      doneSet[completedDays[ci]] = true;
+    }
+    var skippedStages = getSkippedStages();
+    var skippedCount = Object.keys(skippedStages).length;
+    var lastDay = getLastDay();
+
+    function isStagePassed(st) {
+      return !!(skippedStages[st] && skippedStages[st].passed);
+    }
+
+    function pickNextIncomplete() {
+      if (days.length) {
+        if (lastDay) {
+          var lastObj = dayByNum[lastDay];
+          if (lastObj && !doneSet[lastDay] && !isStagePassed(lastObj.stage)) return lastObj;
+        }
+        for (var a = 0; a < days.length; a++) {
+          if (!doneSet[days[a].day] && !isStagePassed(days[a].stage)) return days[a];
+        }
+        for (var b = 0; b < days.length; b++) {
+          if (!doneSet[days[b].day]) return days[b];
+        }
+        return days[Math.max(0, Math.min(days.length - 1, (lastDay || 1) - 1))];
+      }
+      if (lastDay && !doneSet[lastDay] && !isStagePassed(stageForDay(lastDay))) {
+        return getDayObj(lastDay);
+      }
+      for (var dNum = 1; dNum <= TOTAL_DAYS_MAX; dNum++) {
+        if (!doneSet[dNum] && !isStagePassed(stageForDay(dNum))) return getDayObj(dNum);
+      }
+      for (var dNum2 = 1; dNum2 <= TOTAL_DAYS_MAX; dNum2++) {
+        if (!doneSet[dNum2]) return getDayObj(dNum2);
+      }
+      return getDayObj(lastDay || 1);
+    }
+
+    var hasAnyDraftProgress = false;
+    var draftKeys = Object.keys(state.drafts);
+    for (var dk = 0; dk < draftKeys.length; dk++) {
+      if (getLessonProgress(parseInt(draftKeys[dk], 10)).hasProgress) {
+        hasAnyDraftProgress = true;
+        break;
+      }
+    }
+
+    var vocabCount = Object.keys(state.vocabSrs).length;
+    var dueSummary = getDueSummary(today);
+    var streakInfo = getStreakInfo(today);
+
+    // Compute lapsedDays since last recorded active study log
+    var lastStudyDate = null;
+    var logKeys = Object.keys(state.studyLogs).sort();
+    for (var li = logKeys.length - 1; li >= 0; li--) {
+      var lk = logKeys[li];
+      if (lk <= today) {
+        var lg = normalizeStudyLog(state.studyLogs[lk], lk);
+        if (lg.minutes > 0 || lg.sessions > 0 || lg.cardsReviewed > 0) {
+          lastStudyDate = lk;
+          break;
+        }
+      }
+    }
+    if (!lastStudyDate && streakInfo.lastActiveDate && streakInfo.lastActiveDate <= today) {
+      lastStudyDate = streakInfo.lastActiveDate;
+    }
+    var lapsedDays = lastStudyDate ? Math.max(0, diffLocalDays(today, lastStudyDate)) : 0;
+
+    // Check highest day completed today (first pass local calendar date === today)
+    var completedTodayDay = null;
+    var completedTodayRec = null;
+    var scoreKeys = Object.keys(state.dayScores);
+    for (var si = 0; si < scoreKeys.length; si++) {
+      var sc = state.dayScores[scoreKeys[si]];
+      if (!sc || !sc.completed) continue;
+      var matchesToday = (sc.completedDate && sc.completedDate === today) ||
+        (sc.completedAt && isoToLocalDateKey(sc.completedAt, '') === today);
+      if (matchesToday && (completedTodayDay === null || sc.day > completedTodayDay)) {
+        completedTodayDay = sc.day;
+        completedTodayRec = sc;
+      }
+    }
+
+    var targetDayObj = pickNextIncomplete();
+    var targetProgress = getLessonProgress(targetDayObj.day, { practiceTotal: targetDayObj.questionCount || 0 });
+
+    // Precedence 1: NEW
+    var resolvedState = 'READY';
+    var activeDayObj = targetDayObj;
+    var activeProgress = targetProgress;
+
+    if (completedDays.length === 0 && !hasAnyDraftProgress && vocabCount === 0 && skippedCount === 0) {
+      resolvedState = 'NEW';
+      activeDayObj = getDayObj(1);
+      activeProgress = getLessonProgress(1, { practiceTotal: activeDayObj.questionCount || 0 });
+    } else {
+      // Precedence 2: DONE_TODAY (unless the next incomplete day already has draft progress started today/after completion)
+      var nextStartedToday = false;
+      if (completedTodayDay !== null && targetDayObj && targetDayObj.day !== completedTodayDay && targetProgress.hasProgress) {
+        var draftDate = targetProgress.updatedAt ? isoToLocalDateKey(targetProgress.updatedAt, '') : '';
+        var compAt = (completedTodayRec && completedTodayRec.completedAt) || '';
+        if (draftDate === today || !draftDate || (compAt && targetProgress.updatedAt >= compAt)) {
+          nextStartedToday = true;
+        }
+      }
+
+      if (completedTodayDay !== null && !nextStartedToday) {
+        resolvedState = 'DONE_TODAY';
+        activeDayObj = getDayObj(completedTodayDay);
+        activeProgress = getLessonProgress(completedTodayDay, { practiceTotal: activeDayObj.questionCount || 0 });
+      } else if (targetProgress.hasProgress) {
+        // Precedence 3: RESUME (never interrupted by WARMUP)
+        resolvedState = 'RESUME';
+        activeDayObj = targetDayObj;
+        activeProgress = targetProgress;
+      } else if (dueSummary.totalDue > 0) {
+        // Precedence 4: WARMUP
+        resolvedState = 'WARMUP';
+        activeDayObj = targetDayObj;
+        activeProgress = targetProgress;
+      } else {
+        // Precedence 5: READY
+        resolvedState = 'READY';
+        activeDayObj = targetDayObj;
+        activeProgress = targetProgress;
+      }
+    }
+
+    var activeStage = (activeDayObj && activeDayObj.stage) || stageForDay((activeDayObj && activeDayObj.day) || 1);
+    var stageRange = STAGE_RANGES[activeStage] || [1, 14];
+    var stageJustCompleted = !!(resolvedState === 'DONE_TODAY' && completedTodayDay === stageRange[1]);
+
+    return {
+      state: resolvedState,
+      day: activeDayObj,
+      nextDay: targetDayObj,
+      completedTodayDay: completedTodayDay,
+      progress: activeProgress,
+      dueSummary: dueSummary,
+      lapsedDays: lapsedDays,
+      flags: {
+        isExam: !!(activeDayObj && activeDayObj.isExam),
+        isPractice: !!(activeDayObj && activeDayObj.isPractice),
+        lapsed: lapsedDays >= 2,
+        lapsedDays: lapsedDays,
+        freezes: streakInfo.freezes || 0,
+        protectedByFreeze: !!streakInfo.protectedByFreeze,
+        stageJustCompleted: stageJustCompleted
+      }
+    };
   }
 
   // Settings
@@ -5173,6 +5602,8 @@
         if (r.firstAttemptAt) row.firstAttemptAt = r.firstAttemptAt;
         if (typeof r.firstAttemptScore === 'number') row.firstAttemptScore = r.firstAttemptScore;
         if (typeof r.firstAttemptTotal === 'number') row.firstAttemptTotal = r.firstAttemptTotal;
+        if (r.completedAt) row.completedAt = r.completedAt;
+        if (r.completedDate) row.completedDate = r.completedDate;
         return row;
       });
 
@@ -5506,7 +5937,7 @@
   function syncNow(totalDays) {
     var url = getSyncUrl();
     if (!url) {
-      return Promise.resolve({ ok: false, skipped: true, message: 'Chưa cấu hình Google Sheets — dữ liệu đang lưu an toàn 100% offline trên máy.' });
+      return Promise.resolve({ ok: false, skipped: true, message: 'Chưa cấu hình Google Sheets. Dữ liệu đang lưu an toàn 100% offline trên máy.' });
     }
     var body = JSON.stringify(buildSyncPayload(totalDays));
     if (typeof fetch !== 'function') {
@@ -5704,6 +6135,25 @@
     if (faSrc.firstAttemptAt) merged.firstAttemptAt = faSrc.firstAttemptAt;
     if (typeof faSrc.firstAttemptScore === 'number') merged.firstAttemptScore = faSrc.firstAttemptScore;
     if (typeof faSrc.firstAttemptTotal === 'number') merged.firstAttemptTotal = faSrc.firstAttemptTotal;
+
+    // Earliest completedAt / completedDate wins so retakes across devices never shift completion date
+    var lCompAt = localRec.completedAt || '';
+    var rCompAt = remoteRec.completedAt || '';
+    var pickRemoteComp = false;
+    if (rCompAt && !lCompAt) {
+      pickRemoteComp = true;
+    } else if (rCompAt && lCompAt) {
+      var lCTs = Date.parse(lCompAt);
+      var rCTs = Date.parse(rCompAt);
+      if (!Number.isNaN(rCTs) && (Number.isNaN(lCTs) || rCTs < lCTs)) pickRemoteComp = true;
+    } else if (!lCompAt && !rCompAt && remoteRec.completedDate && !localRec.completedDate) {
+      pickRemoteComp = true;
+    } else if (!lCompAt && !rCompAt && remoteRec.completedDate && localRec.completedDate && remoteRec.completedDate < localRec.completedDate) {
+      pickRemoteComp = true;
+    }
+    var compSrc = pickRemoteComp ? remoteRec : localRec;
+    if (compSrc.completedAt) merged.completedAt = compSrc.completedAt;
+    if (compSrc.completedDate) merged.completedDate = compSrc.completedDate;
     return merged;
   }
 
@@ -5857,6 +6307,8 @@
         if (r.firstAttemptAt) out.faAt = r.firstAttemptAt;
         if (typeof r.firstAttemptScore === 'number') out.faS = r.firstAttemptScore;
         if (typeof r.firstAttemptTotal === 'number') out.faT = r.firstAttemptTotal;
+        if (r.completedAt) out.cAt = r.completedAt;
+        if (r.completedDate) out.cDt = r.completedDate;
         return out;
       });
 
@@ -6084,6 +6536,16 @@
         if (!isIntInRange(ds.faS, 0, dsRec.firstAttemptTotal || ds.t)) return { ok: false, error: 'dayScores.faS không hợp lệ.' };
         dsRec.firstAttemptScore = ds.faS;
       }
+      if (ds.cAt !== undefined) {
+        if (!isValidIsoOrEmpty(ds.cAt)) return { ok: false, error: 'dayScores.cAt không hợp lệ.' };
+        if (ds.cAt) dsRec.completedAt = ds.cAt;
+      }
+      if (ds.cDt !== undefined) {
+        if (ds.cDt !== '' && !(typeof ds.cDt === 'string' && DATE_KEY_RE.test(ds.cDt))) {
+          return { ok: false, error: 'dayScores.cDt không hợp lệ.' };
+        }
+        if (ds.cDt) dsRec.completedDate = ds.cDt;
+      }
       cleanDayScores[dsRec.day] = dsRec;
     }
 
@@ -6300,7 +6762,7 @@
     }
     var scores = Object.keys(src.dayScores || {}).map(Number).sort(function (a, b) { return a - b; }).map(function (d) {
       var r = src.dayScores[d];
-      return [r.day, r.score, r.total, r.pct, r.completed ? 1 : 0, r.firstAttemptAt || '', r.firstAttemptScore == null ? -1 : r.firstAttemptScore, r.firstAttemptTotal == null ? -1 : r.firstAttemptTotal];
+      return [r.day, r.score, r.total, r.pct, r.completed ? 1 : 0, r.firstAttemptAt || '', r.firstAttemptScore == null ? -1 : r.firstAttemptScore, r.firstAttemptTotal == null ? -1 : r.firstAttemptTotal, r.completedAt || '', r.completedDate || ''];
     });
     var vocab = Object.keys(src.vocabSrs || {}).sort().map(function (w) {
       var v = src.vocabSrs[w];
@@ -6820,6 +7282,8 @@
     saveDraft: saveDraft,
     clearDraft: clearDraft,
     getAllDrafts: getAllDrafts,
+    getLessonProgress: getLessonProgress,
+    markLessonStep: markLessonStep,
     getStudyLog: getStudyLog,
     getTodayStudyLog: getTodayStudyLog,
     getStudyLogs: getStudyLogs,
@@ -6827,6 +7291,9 @@
     logReviewedCards: logReviewedCards,
     getHeatmapData: getHeatmapData,
     getAccuracyByPart: getAccuracyByPart,
+    getVocabBoxDistribution: getVocabBoxDistribution,
+    getWeeklyCadence: getWeeklyCadence,
+    resolveTodayState: resolveTodayState,
     getSettings: getSettings,
     getSetting: getSetting,
     setSetting: setSetting,

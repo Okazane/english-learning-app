@@ -1573,6 +1573,91 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
   const distLessonHtml = fs.readFileSync(path.join(DIST, 'lesson.html'), 'utf8');
   assert(/assets\/cloud-sync\.[a-f0-9]{8}\.js/.test(distLessonHtml), 'dist/lesson.html loads content-hashed assets/cloud-sync.<hash>.js');
 
+  /* --------------------------------------------------------------------------
+   * 9. v6 Dashboard & Visual Study-Entry Flow Assertions (Opus Guardrails)
+   * -------------------------------------------------------------------------- */
+  section('9. v6 Dashboard: CSP CSSOM Guard, 0 SVG Gradients, 5-State Flow & Telemetry');
+
+  // 9a. Zero setAttribute('style'), zero .style.cssText, and zero inline SVG gradients
+  const jsFilesToAudit = ['assets/app.js', 'assets/lesson.js', 'assets/db.js', 'assets/cloud-sync.js', 'assets/vocab-concepts.js'];
+  for (const rel of jsFilesToAudit) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert(!/setAttribute\s*\(\s*['"]style['"]/i.test(src), `${rel} has zero setAttribute('style', ...) calls`);
+    assert(!/\.style\.cssText\b/.test(src), `${rel} has zero .style.cssText assignments`);
+    assert(!/<(?:linear|radial)Gradient\b/i.test(src), `${rel} has zero inline SVG <linearGradient>/<radialGradient>`);
+  }
+  for (const htmlRel of ['index.html', 'lesson.html', '404.html']) {
+    const hSrc = fs.readFileSync(path.join(ROOT, htmlRel), 'utf8');
+    assert(!/<(?:linear|radial)Gradient\b/i.test(hSrc), `${htmlRel} has zero inline SVG <linearGradient>/<radialGradient>`);
+  }
+
+  // 9b. v6 EngDB state machine (NEW > DONE_TODAY > RESUME > WARMUP > READY) & telemetry
+  {
+    const dbSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
+    const makeIsolatedDb = () => {
+      const store = {};
+      const ctx = {
+        window: {},
+        self: {},
+        console,
+        setTimeout, clearTimeout,
+        localStorage: {
+          getItem: (k) => (k in store ? store[k] : null),
+          setItem: (k, v) => { store[k] = String(v); },
+          removeItem: (k) => { delete store[k]; }
+        }
+      };
+      ctx.window = ctx; ctx.self = ctx;
+      vm.runInNewContext(dbSrc, ctx);
+      return ctx.EngDB;
+    };
+
+    const days = curriculum.days;
+    const stages = curriculum.stages;
+    const today = '2026-12-10';
+
+    // State 1: NEW
+    const dbNew = makeIsolatedDb();
+    const sNew = dbNew.resolveTodayState(days, stages, today);
+    assert(sNew && sNew.state === 'NEW' && sNew.day && sNew.day.day === 1, `resolveTodayState fresh profile -> NEW Day 1 (got ${sNew && sNew.state} day=${sNew && sNew.day && sNew.day.day})`);
+
+    // State 2: RESUME beats WARMUP when draft has progress
+    const dbRes = makeIsolatedDb();
+    dbRes.markLessonStep(1, 'vocab', { lastTab: 'dialogue' });
+    dbRes.reviewVocabCard({ word: 'leisure activity', en: 'leisure activity', vi: 'hoạt động rảnh rỗi', day: 1 }, 1);
+    const prog1 = dbRes.getLessonProgress(1);
+    assert(prog1 && prog1.hasProgress && prog1.steps.vocab === true && prog1.lastTab === 'dialogue', `getLessonProgress tracks steps.vocab & lastTab=dialogue`);
+    const sRes = dbRes.resolveTodayState(days, stages, today);
+    assert(sRes && sRes.state === 'RESUME' && sRes.day && sRes.day.day === 1, `resolveTodayState with draft + due vocab -> RESUME beats WARMUP (got ${sRes && sRes.state})`);
+
+    // State 3: DONE_TODAY after first pass today (immutable completedAt/completedDate)
+    const dbDone = makeIsolatedDb();
+    dbDone.recordDayScore(1, 9, 10, { isPractice: false });
+    const score1 = dbDone.getDayScoresMap()[1];
+    assert(score1 && typeof score1.completedAt === 'string' && typeof score1.completedDate === 'string', `recordDayScore persists completedAt & completedDate on first pass`);
+    const sDone = dbDone.resolveTodayState(days, stages, score1.completedDate);
+    assert(sDone && sDone.state === 'DONE_TODAY' && sDone.completedTodayDay === 1 && sDone.day && sDone.day.day === 1, `resolveTodayState on pass day -> DONE_TODAY Day 1 (got ${sDone && sDone.state}, completedTodayDay=${sDone && sDone.completedTodayDay})`);
+
+    // State 4: WARMUP on next calendar day when due SRS > 0
+    const sWarm = dbDone.resolveTodayState(days, stages, '2026-12-11');
+    assert(sWarm && sWarm.state === 'READY' && sWarm.day && sWarm.day.day === 2, `resolveTodayState next day with 0 due -> READY Day 2 (got ${sWarm && sWarm.state} day=${sWarm && sWarm.day && sWarm.day.day})`);
+    dbDone.reviewVocabCard({ word: 'craft kit', en: 'craft kit', vi: 'bộ làm thủ công', day: 1 }, 1);
+    const sWarm2 = dbDone.resolveTodayState(days, stages, '2026-12-11');
+    assert(sWarm2 && sWarm2.state === 'WARMUP' && sWarm2.dueSummary && sWarm2.dueSummary.totalDue >= 1, `resolveTodayState next day with due cards -> WARMUP (got ${sWarm2 && sWarm2.state})`);
+
+    // Telemetry: getVocabBoxDistribution & getWeeklyCadence & backup round-trip
+    const distBox = dbDone.getVocabBoxDistribution();
+    assert(distBox && Array.isArray(distBox.counts) && distBox.counts.length === 5 && distBox.totalTracked === 1, `getVocabBoxDistribution returns 5-box counts (totalTracked=${distBox && distBox.totalTracked})`);
+    const week = dbDone.getWeeklyCadence('2026-12-10');
+    assert(Array.isArray(week) && week.length === 7 && week[0].label === 'T2' && week[6].label === 'CN', `getWeeklyCadence returns 7 Mon-Sun entries T2..CN`);
+
+    // Backup validator accepts steps/lastTab on drafts and completedAt/completedDate on dayScores
+    dbDone.markLessonStep(2, 'grammar', { lastTab: 'grammar' });
+    const bk = dbDone.buildBackupObject();
+    const vRes = dbDone.validateBackupObject(bk);
+    assert(vRes && vRes.ok, `validateBackupObject accepts v6 drafts.steps/lastTab & dayScores.completedAt/completedDate (${vRes && vRes.error || 'ok'})`);
+  }
+
   console.log('\n==================================================');
   console.log(`Test Summary: ${passed} passed, ${failed} failed`);
   console.log('==================================================');
