@@ -1221,21 +1221,33 @@
     return fallback;
   }
 
+  function formatSrsIntervalHint(rawLabel, isAgain) {
+    if (isAgain) return 'Hỏi lại ngay';
+    var txt = String(rawLabel || '').trim();
+    if (!txt || txt === 'Hôm nay') return 'Ôn lại hôm nay';
+    if (/^\d+\s+ngày/i.test(txt) || /^\d+\s+tháng/i.test(txt)) return 'Ôn sau ' + txt;
+    return txt;
+  }
+
   function renderSrsRatingGridHtml(cardRecord, dataAttr, valPrefix) {
     var previews = getIntervalPreviews(cardRecord);
     var pfx = valPrefix || '';
     var btns = [
-      { rating: 1, cls: 'rate-again', label: 'Quên', next: previews[1].label || 'Hôm nay' },
-      { rating: 2, cls: 'rate-hard', label: 'Khó', next: previews[2].label || '1 ngày' },
-      { rating: 3, cls: 'rate-good', label: 'Tốt', next: previews[3].label || '3 ngày' },
-      { rating: 4, cls: 'rate-easy', label: 'Dễ', next: previews[4].label || '7 ngày' }
+      { rating: 1, cls: 'rate-again', label: 'Chưa nhớ', next: formatSrsIntervalHint(previews[1].label, true) },
+      { rating: 2, cls: 'rate-hard', label: 'Nhớ mơ hồ', next: formatSrsIntervalHint(previews[2].label || '2 ngày', false) },
+      { rating: 3, cls: 'rate-good', label: 'Nhớ rõ', next: formatSrsIntervalHint(previews[3].label || '3 ngày', false) },
+      { rating: 4, cls: 'rate-easy', label: 'Thuộc lòng', next: formatSrsIntervalHint(previews[4].label || '7 ngày', false) }
     ];
-    return '<div class="srs-rating-grid">' + btns.map(function (b) {
-      return '<button type="button" class="srs-rate-btn ' + b.cls + '" ' + dataAttr + '="' + esc(pfx + b.rating) + '">' +
-        '<span class="srs-rate-label">' + b.label + '</span>' +
-        '<span class="srs-rate-next">' + esc(b.next) + '</span>' +
-      '</button>';
-    }).join('') + '</div>';
+    return '<div class="srs-rating-wrap">' +
+      '<p class="srs-rate-prompt">Bạn nhớ từ này đến mức nào? Chọn để hệ thống hẹn ngày ôn lại:</p>' +
+      '<div class="srs-rating-grid" role="group" aria-label="Chọn mức độ ghi nhớ để hẹn lịch ôn lại">' + btns.map(function (b) {
+        return '<button type="button" class="srs-rate-btn ' + b.cls + '" ' + dataAttr + '="' + esc(pfx + b.rating) + '">' +
+          '<kbd class="srs-rate-kbd" aria-hidden="true">' + b.rating + '</kbd>' +
+          '<span class="srs-rate-label">' + b.label + '</span>' +
+          '<span class="srs-rate-next">' + esc(b.next) + '</span>' +
+        '</button>';
+      }).join('') + '</div>' +
+    '</div>';
   }
 
   function renderRecallModeSegHtml(dataAttr, activeMode, ariaLabel) {
@@ -1397,7 +1409,7 @@
               renderSrsRatingGridHtml(liveRec, 'data-inline-rate', scopeKey + ':') +
             '</div>'
           ) : '') +
-          '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 đánh giá · R nghe lại · Enter kiểm tra</p>' +
+          '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 chọn mức nhớ · R nghe phát âm</p>' +
         '</article>';
       if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
         VISUAL.attachImageFallbackHandler(stageEl);
@@ -1441,7 +1453,7 @@
             renderSrsRatingGridHtml(m, 'data-inline-rate', scopeKey + ':') +
           '</div>'
         )) +
-        '<p class="kbd-hint">Phím tắt: Space xem đáp án · 1-4 đánh giá · Enter kiểm tra</p>' +
+        '<p class="kbd-hint">Phím tắt: Space xem đáp án · 1-4 chọn mức nhớ · Enter kiểm tra</p>' +
       '</article>';
   }
 
@@ -1856,7 +1868,7 @@
         '<span class="meta-sep" aria-hidden="true">·</span>' +
         '<button type="button" class="text-action" data-deck="next"' + (deckState.index === deckState.queue.length - 1 ? ' disabled' : '') + '><span>Thẻ sau</span>' + icon('arrow-right', 'icon-sm') + '</button>' +
       '</div>' +
-      '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 đánh giá · R nghe lại · Enter kiểm tra</p>';
+      '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 chọn mức nhớ · R nghe phát âm</p>';
 
     syncDeckFaceInert(deck, deckState.flipped);
     if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {

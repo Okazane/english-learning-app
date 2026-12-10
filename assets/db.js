@@ -4890,6 +4890,35 @@
     };
   }
 
+  function getVocabByBox(boxNum) {
+    var target = Math.max(1, Math.min(5, parseInt(boxNum, 10) || 1));
+    var list = [];
+    var keys = Object.keys(state.vocabSrs);
+    for (var i = 0; i < keys.length; i++) {
+      var v = state.vocabSrs[keys[i]];
+      if (!v || !isCoreVocabRecord(v)) continue;
+      var b = Math.max(1, Math.min(5, parseInt(v.box, 10) || 1));
+      if (b === target) {
+        list.push({
+          word: v.word || keys[i],
+          vi: v.vi || '',
+          day: v.day || 0,
+          box: b,
+          dueDate: v.dueDate || '',
+          intervalDays: v.intervalDays || 0,
+          mastered: !!v.mastered
+        });
+      }
+    }
+    list.sort(function (a, b) {
+      if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) {
+        return a.dueDate < b.dueDate ? -1 : 1;
+      }
+      return String(a.word).localeCompare(String(b.word));
+    });
+    return list;
+  }
+
   function getWeeklyCadence(todayStr) {
     var today = dateKey(todayStr);
     var parts = today.split('-');
@@ -7257,6 +7286,7 @@
     getMasteredVocab: getMasteredVocab,
     isVocabMastered: isVocabMastered,
     getVocabSrsRecord: getVocabSrsRecord,
+    getVocabByBox: getVocabByBox,
     toggleVocabMastered: toggleVocabMastered,
     seedVocabForDay: seedVocabForDay,
     reviewVocabCard: reviewVocabCard,

@@ -327,10 +327,14 @@
 
       <section class="memory-vault-card" id="srs-memory-vault" aria-labelledby="memory-vault-title">
         <div class="memory-vault-head">
-          <h3 class="memory-vault-title" id="memory-vault-title">Kho trí nhớ 5 cấp độ</h3>
+          <div class="memory-vault-heading-wrap">
+            <h3 class="memory-vault-title" id="memory-vault-title">Kho trí nhớ 5 cấp độ</h3>
+            <p class="memory-vault-sub">Mỗi lần bạn nhớ đúng, từ sẽ lên cấp cao hơn và giãn lịch ôn xa hơn. Bấm từng cấp để xem danh sách từ.</p>
+          </div>
           <span class="meta-text tabular-num" id="memory-vault-summary">0 / 1.142 từ đang theo dõi</span>
         </div>
-        <div class="vault-bars" id="srs-vault-bars" role="img" aria-label="Phân bố từ vựng theo 5 hộp ghi nhớ"></div>
+        <div class="vault-bars" id="srs-vault-bars" role="group" aria-label="Phân bố từ vựng theo 5 cấp độ ghi nhớ"></div>
+        <div class="vault-drawer" id="srs-vault-drawer" aria-live="polite" hidden></div>
       </section>
 
       <div class="srs-stage" id="srs-session-stage" aria-live="polite"></div>

@@ -3364,6 +3364,136 @@
   }
 
   /* ---------- TAB 3: ÔN TẬP (#/review) ---------- */
+  var selectedVaultBox = 0;
+
+  var VAULT_TIER_META = [
+    { box: 1, name: 'Mới học', cadence: 'Ôn sau 1 ngày', desc: 'Từ vừa gặp hoặc hay quên, hệ thống nhắc lại sớm nhất.' },
+    { box: 2, name: 'Nhớ sơ', cadence: 'Ôn sau 3 ngày', desc: 'Bắt đầu nhận ra nghĩa, cần củng cố thêm vài lượt.' },
+    { box: 3, name: 'Ổn định', cadence: 'Ôn sau 7 ngày', desc: 'Đã quen mặt từ và cách đọc trong ngữ cảnh.' },
+    { box: 4, name: 'Nhớ vững', cadence: 'Ôn sau 14 ngày', desc: 'Phản xạ nhanh, ít khi bị nhầm lẫn.' },
+    { box: 5, name: 'Thuộc sâu', cadence: 'Ôn sau 30+ ngày', desc: 'Đã vào trí nhớ dài hạn, chỉ nhắc định kỳ.' }
+  ];
+
+  // Crisp faceted Isometric 3D vector sculptures (multi-plane light/mid/shadow depth, zero SVG gradients, CSP-safe)
+  function renderVaultTierArtSvg(boxNum) {
+    if (boxNum === 1) {
+      return '<svg class="vault-iso-svg" viewBox="0 0 64 64" aria-hidden="true">' +
+        '<ellipse cx="32" cy="54" rx="18" ry="5" fill="#0F172A" opacity="0.12"/>' +
+        '<polygon points="18,36 32,43 46,36 42,51 32,55 22,51" fill="#C2591A"/>' +
+        '<polygon points="18,36 32,43 32,55 22,51" fill="#D97736"/>' +
+        '<polygon points="32,43 46,36 42,51 32,55" fill="#9A3E0F"/>' +
+        '<polygon points="16,32 32,40 48,32 32,25" fill="#EA8C4B"/>' +
+        '<polygon points="16,32 32,40 32,44 16,36" fill="#D97736"/>' +
+        '<polygon points="48,32 32,40 32,44 48,36" fill="#A64615"/>' +
+        '<ellipse cx="32" cy="32" rx="11" ry="4.5" fill="#5C3A21"/>' +
+        '<path d="M32 32 C32 24 32 19 32 16" stroke="#16A34A" stroke-width="2.8" stroke-linecap="round"/>' +
+        '<path d="M32 21 C25 18 22 13 24 9 C29 10 32 15 32 21 Z" fill="#4ADE80"/>' +
+        '<path d="M32 19 C38 15 42 12 41 8 C36 9 33 13 32 19 Z" fill="#FACC15"/>' +
+      '</svg>';
+    }
+    if (boxNum === 2) {
+      return '<svg class="vault-iso-svg" viewBox="0 0 64 64" aria-hidden="true">' +
+        '<ellipse cx="32" cy="54" rx="19" ry="5" fill="#0F172A" opacity="0.12"/>' +
+        '<polygon points="18,36 32,43 32,55 21,50" fill="#3B82F6"/>' +
+        '<polygon points="32,43 46,36 43,50 32,55" fill="#1D4ED8"/>' +
+        '<polygon points="16,32 32,40 48,32 32,25" fill="#60A5FA"/>' +
+        '<ellipse cx="32" cy="32" rx="11" ry="4.5" fill="#1E3A8A"/>' +
+        '<path d="M32 32 L32 15" stroke="#15803D" stroke-width="3" stroke-linecap="round"/>' +
+        '<path d="M32 24 C22 22 18 15 21 10 C27 11 31 17 32 24 Z" fill="#22C55E"/>' +
+        '<path d="M32 22 C42 20 46 13 43 8 C37 9 33 15 32 22 Z" fill="#4ADE80"/>' +
+        '<path d="M32 16 C28 11 29 6 32 4 C35 6 36 11 32 16 Z" fill="#86EFAC"/>' +
+      '</svg>';
+    }
+    if (boxNum === 3) {
+      return '<svg class="vault-iso-svg" viewBox="0 0 64 64" aria-hidden="true">' +
+        '<ellipse cx="32" cy="55" rx="20" ry="5" fill="#0F172A" opacity="0.12"/>' +
+        '<polygon points="16,42 32,49 32,55 18,49" fill="#4338CA"/>' +
+        '<polygon points="32,49 48,42 46,49 32,55" fill="#312E81"/>' +
+        '<polygon points="16,42 32,49 48,42 32,36" fill="#6366F1"/>' +
+        '<path d="M32 42 L32 25" stroke="#78350F" stroke-width="4" stroke-linecap="round"/>' +
+        '<path d="M32 34 L25 27 M32 32 L39 26" stroke="#92400E" stroke-width="2.6" stroke-linecap="round"/>' +
+        '<circle cx="24" cy="24" r="9" fill="#16A34A"/>' +
+        '<circle cx="40" cy="24" r="8.5" fill="#15803D"/>' +
+        '<circle cx="32" cy="16" r="10.5" fill="#22C55E"/>' +
+        '<circle cx="29" cy="13" r="4" fill="#86EFAC" opacity="0.65"/>' +
+        '<circle cx="39" cy="18" r="2.2" fill="#93C5FD"/>' +
+        '<circle cx="24" cy="20" r="2" fill="#BAE6FD"/>' +
+      '</svg>';
+    }
+    if (boxNum === 4) {
+      return '<svg class="vault-iso-svg" viewBox="0 0 64 64" aria-hidden="true">' +
+        '<ellipse cx="32" cy="55" rx="22" ry="5.5" fill="#0F172A" opacity="0.14"/>' +
+        '<polygon points="13,31 32,41 32,54 13,44" fill="#0D9488"/>' +
+        '<polygon points="32,41 51,31 51,44 32,54" fill="#115E59"/>' +
+        '<polygon points="13,31 32,41 51,31 32,21" fill="#14B8A6"/>' +
+        '<polygon points="13,26 32,36 51,26 32,16" fill="#2DD4BF"/>' +
+        '<polygon points="13,26 32,36 32,41 13,31" fill="#0F766E"/>' +
+        '<polygon points="32,36 51,26 51,31 32,41" fill="#134E4A"/>' +
+        '<polygon points="29,34 35,34 35,43 29,43" fill="#F59E0B"/>' +
+        '<polygon points="29,34 35,34 32,31" fill="#FDE047"/>' +
+        '<polygon points="32,8 39,16 32,24 25,16" fill="#38BDF8"/>' +
+        '<polygon points="32,8 39,16 32,16" fill="#BAE6FD"/>' +
+      '</svg>';
+    }
+    return '<svg class="vault-iso-svg" viewBox="0 0 64 64" aria-hidden="true">' +
+      '<ellipse cx="32" cy="56" rx="22" ry="5.5" fill="#0F172A" opacity="0.14"/>' +
+      '<polygon points="14,41 32,50 32,56 14,47" fill="#059669"/>' +
+      '<polygon points="32,50 50,41 50,47 32,56" fill="#065F46"/>' +
+      '<polygon points="14,41 32,50 50,41 32,32" fill="#34D399"/>' +
+      '<polygon points="16,36 18,17 26,26 32,12 38,26 46,17 48,36 32,42" fill="#F59E0B"/>' +
+      '<polygon points="16,36 18,17 26,26 32,12 32,42" fill="#FBBF24"/>' +
+      '<polygon points="32,12 38,26 46,17 48,36 32,42" fill="#D97706"/>' +
+      '<circle cx="32" cy="11" r="3" fill="#FEF08A"/>' +
+      '<circle cx="18" cy="16" r="2.4" fill="#FEF08A"/>' +
+      '<circle cx="46" cy="16" r="2.4" fill="#FEF08A"/>' +
+      '<polygon points="32,24 36,30 32,36 28,30" fill="#10B981"/>' +
+    '</svg>';
+  }
+
+  function renderVaultDrawer() {
+    var drawer = $('srs-vault-drawer');
+    if (!drawer) return;
+    if (!selectedVaultBox || selectedVaultBox < 1 || selectedVaultBox > 5) {
+      drawer.hidden = true;
+      drawer.innerHTML = '';
+      return;
+    }
+    var meta = VAULT_TIER_META[selectedVaultBox - 1];
+    var words = (typeof DB.getVocabByBox === 'function') ? DB.getVocabByBox(selectedVaultBox) : [];
+    drawer.hidden = false;
+
+    if (!words.length) {
+      drawer.innerHTML =
+        '<div class="vault-drawer-head">' +
+          '<div><strong>Cấp ' + meta.box + ' · ' + esc(meta.name) + '</strong> <span class="meta-text">(' + esc(meta.cadence) + ')</span></div>' +
+          '<button type="button" class="text-action" data-vault-close>Đóng</button>' +
+        '</div>' +
+        '<p class="vault-drawer-empty">' + esc(meta.desc) + ' Hiện chưa có từ nào ở cấp này.</p>';
+      return;
+    }
+
+    var shown = words.slice(0, 18);
+    var todayIso = DB.todayISO ? DB.todayISO() : '';
+    drawer.innerHTML =
+      '<div class="vault-drawer-head">' +
+        '<div><strong>Cấp ' + meta.box + ' · ' + esc(meta.name) + '</strong> <span class="meta-text">(' + words.length + ' từ · ' + esc(meta.cadence) + ')</span></div>' +
+        '<button type="button" class="text-action" data-vault-close>Đóng</button>' +
+      '</div>' +
+      '<p class="vault-drawer-desc">' + esc(meta.desc) + '</p>' +
+      '<ul class="vault-word-list">' + shown.map(function (w) {
+        var dueTxt = w.dueDate && todayIso && w.dueDate <= todayIso ? 'Đến hạn hôm nay' : (w.dueDate ? ('Ôn ' + w.dueDate.slice(5).replace('-', '/')) : '');
+        return '<li class="vault-word-item">' +
+          '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(w.word) + '" aria-label="Nghe ' + esc(w.word) + '">' + icon('speaker', 'icon-sm') + '</button>' +
+          '<div class="vault-word-copy">' +
+            '<span class="vault-word-en">' + esc(w.word) + '</span>' +
+            (w.vi ? '<span class="vault-word-vi">' + esc(w.vi) + '</span>' : '') +
+          '</div>' +
+          (dueTxt ? '<span class="vault-word-due tabular-num">' + esc(dueTxt) + '</span>' : '') +
+        '</li>';
+      }).join('') + '</ul>' +
+      (words.length > shown.length ? '<p class="vault-drawer-more">Và ' + (words.length - shown.length) + ' từ khác trong Kho 1.142 từ lõi.</p>' : '');
+  }
+
   function renderMemoryVault() {
     var barsEl = $('srs-vault-bars');
     if (!barsEl) return;
@@ -3382,38 +3512,28 @@
       if (counts[i] > maxCount) maxCount = counts[i];
     }
 
-    var boxTitles = [
-      'Hộp 1: Mới học, ôn mỗi ngày',
-      'Hộp 2: Nhớ sơ, ôn sau 2 ngày',
-      'Hộp 3: Quen mặt, ôn sau 6 ngày',
-      'Hộp 4: Vững vàng, ôn sau 14 ngày',
-      'Hộp 5: Đã thuộc, ôn sau 30 ngày'
-    ];
-
-    barsEl.setAttribute('aria-label',
-      'Phân bố từ vựng theo 5 hộp: Hộp 1 có ' + counts[0] +
-      ', Hộp 2 có ' + counts[1] +
-      ', Hộp 3 có ' + counts[2] +
-      ', Hộp 4 có ' + counts[3] +
-      ', Hộp 5 có ' + counts[4] + ' từ'
-    );
-
     barsEl.innerHTML = counts.map(function (cnt, idx) {
-      var boxNum = idx + 1;
-      var ratio = cnt > 0 ? Math.max(0.10, Math.min(1, cnt / maxCount)) : 0;
-      return '<div class="vault-bar-col" data-box="' + boxNum + '" title="' + esc(boxTitles[idx] + ' (' + cnt + ' từ)') + '">' +
-        '<span class="vault-count">' + cnt + '</span>' +
-        '<div class="vault-bar-track"><i class="vault-bar-fill" data-vault-p="' + ratio.toFixed(3) + '"></i></div>' +
-        '<span class="vault-label">Hộp ' + boxNum + '</span>' +
-      '</div>';
+      var meta = VAULT_TIER_META[idx];
+      var boxNum = meta.box;
+      var ratio = cnt > 0 ? Math.max(0.14, Math.min(1, cnt / maxCount)) : 0;
+      var isSel = selectedVaultBox === boxNum;
+      return '<button type="button" class="vault-tier-card' + (cnt === 0 ? ' is-empty' : '') + (isSel ? ' is-selected' : '') + '" data-box="' + boxNum + '" data-vault-box="' + boxNum + '" aria-pressed="' + (isSel ? 'true' : 'false') + '" title="' + esc('Cấp ' + boxNum + ' (' + meta.name + '): ' + meta.desc) + '">' +
+        '<span class="vault-tier-art">' + renderVaultTierArtSvg(boxNum) + '</span>' +
+        '<span class="vault-tier-count tabular-num">' + cnt + ' từ</span>' +
+        '<span class="vault-tier-name">Cấp ' + boxNum + ' · ' + esc(meta.name) + '</span>' +
+        '<span class="vault-tier-cadence">' + esc(meta.cadence) + '</span>' +
+        '<span class="vault-mini-track" aria-hidden="true"><i class="vault-mini-fill" data-vault-p="' + ratio.toFixed(3) + '"></i></span>' +
+      '</button>';
     }).join('');
 
-    each(barsEl.querySelectorAll('.vault-bar-fill[data-vault-p]'), function (bar) {
+    each(barsEl.querySelectorAll('.vault-mini-fill[data-vault-p]'), function (bar) {
       var pVal = bar.getAttribute('data-vault-p');
       if (pVal && bar.style && typeof bar.style.setProperty === 'function') {
         bar.style.setProperty('--p', pVal);
       }
     });
+
+    renderVaultDrawer();
   }
 
   function syncWarmupBannerUI() {
@@ -3584,41 +3704,58 @@
     return '<div class="memory-strength' + (level >= 5 ? ' is-mastered' : '') + '" data-box="' + level + '" role="img" aria-label="Mức độ thuộc: ' + level + ' trên 5">' + segs + '</div>';
   }
 
+  function formatSrsIntervalHint(rawLabel, isAgain) {
+    if (isAgain) return 'Hỏi lại ngay';
+    var txt = String(rawLabel || '').trim();
+    if (!txt || txt === 'Hôm nay') return 'Ôn lại hôm nay';
+    if (/^\d+\s+ngày/i.test(txt) || /^\d+\s+tháng/i.test(txt)) return 'Ôn sau ' + txt;
+    return txt;
+  }
+
   function renderSrsRatingGrid(cardRecord) {
     var previews = (DB && typeof DB.previewNextIntervals === 'function')
       ? DB.previewNextIntervals(cardRecord)
       : null;
-    var sub1 = (previews && previews[1] && previews[1].label) || 'Hôm nay';
-    var sub2 = (previews && previews[2] && previews[2].label) || 'Giữ hộp';
-    var sub3 = (previews && previews[3] && previews[3].label) || 'Lên 1 hộp';
-    var sub4 = (previews && previews[4] && previews[4].label) || 'Lên 2 hộp';
+    var sub1 = formatSrsIntervalHint(previews && previews[1] && previews[1].label, true);
+    var sub2 = formatSrsIntervalHint((previews && previews[2] && previews[2].label) || '2 ngày', false);
+    var sub3 = formatSrsIntervalHint((previews && previews[3] && previews[3].label) || '3 ngày', false);
+    var sub4 = formatSrsIntervalHint((previews && previews[4] && previews[4].label) || '7 ngày', false);
 
-    return '<div class="srs-rating-grid" role="group" aria-label="Đánh giá mức độ ghi nhớ">' +
-      '<button type="button" class="srs-rate-btn rate-again" data-srs-rate="1">' +
-        '<span class="srs-rate-label">Quên</span>' +
-        '<span class="srs-rate-next">' + esc(sub1) + '</span>' +
-      '</button>' +
-      '<button type="button" class="srs-rate-btn rate-hard" data-srs-rate="2">' +
-        '<span class="srs-rate-label">Khó</span>' +
-        '<span class="srs-rate-next">' + esc(sub2) + '</span>' +
-      '</button>' +
-      '<button type="button" class="srs-rate-btn rate-good" data-srs-rate="3">' +
-        '<span class="srs-rate-label">Tốt</span>' +
-        '<span class="srs-rate-next">' + esc(sub3) + '</span>' +
-      '</button>' +
-      '<button type="button" class="srs-rate-btn rate-easy" data-srs-rate="4">' +
-        '<span class="srs-rate-label">Dễ</span>' +
-        '<span class="srs-rate-next">' + esc(sub4) + '</span>' +
-      '</button>' +
+    return '<div class="srs-rating-wrap">' +
+      '<p class="srs-rate-prompt">Bạn nhớ từ này đến mức nào? Chọn để hệ thống hẹn ngày ôn lại:</p>' +
+      '<div class="srs-rating-grid" role="group" aria-label="Chọn mức độ ghi nhớ để hẹn lịch ôn lại">' +
+        '<button type="button" class="srs-rate-btn rate-again" data-srs-rate="1">' +
+          '<kbd class="srs-rate-kbd" aria-hidden="true">1</kbd>' +
+          '<span class="srs-rate-label">Chưa nhớ</span>' +
+          '<span class="srs-rate-next">' + esc(sub1) + '</span>' +
+        '</button>' +
+        '<button type="button" class="srs-rate-btn rate-hard" data-srs-rate="2">' +
+          '<kbd class="srs-rate-kbd" aria-hidden="true">2</kbd>' +
+          '<span class="srs-rate-label">Nhớ mơ hồ</span>' +
+          '<span class="srs-rate-next">' + esc(sub2) + '</span>' +
+        '</button>' +
+        '<button type="button" class="srs-rate-btn rate-good" data-srs-rate="3">' +
+          '<kbd class="srs-rate-kbd" aria-hidden="true">3</kbd>' +
+          '<span class="srs-rate-label">Nhớ rõ</span>' +
+          '<span class="srs-rate-next">' + esc(sub3) + '</span>' +
+        '</button>' +
+        '<button type="button" class="srs-rate-btn rate-easy" data-srs-rate="4">' +
+          '<kbd class="srs-rate-kbd" aria-hidden="true">4</kbd>' +
+          '<span class="srs-rate-label">Thuộc lòng</span>' +
+          '<span class="srs-rate-next">' + esc(sub4) + '</span>' +
+        '</button>' +
+      '</div>' +
     '</div>';
   }
 
   function renderSrsKbdHintHtml() {
+    var isTyping = reviewMode === 'typing';
     return '<p class="kbd-hint">' +
-      '<span><kbd>Space</kbd> lật thẻ</span>' +
-      '<span><kbd>1</kbd> đến <kbd>4</kbd> đánh giá</span>' +
-      '<span><kbd>R</kbd> nghe lại</span>' +
-      '<span><kbd>Enter</kbd> kiểm tra</span>' +
+      (isTyping
+        ? '<span><kbd>Enter</kbd> kiểm tra từ</span>'
+        : '<span><kbd>Space</kbd> lật xem đáp án</span>') +
+      '<span><kbd>1</kbd>–<kbd>4</kbd> chọn mức nhớ</span>' +
+      '<span><kbd>R</kbd> nghe phát âm</span>' +
     '</p>';
   }
 
@@ -4029,6 +4166,28 @@
             var cv = enrichVocabRecord(cur.record);
             if (cv && cv.en) speakText(cv.en);
           }
+        }
+      });
+    }
+
+    var vaultCard = $('srs-memory-vault');
+    if (vaultCard) {
+      vaultCard.addEventListener('click', function (ev) {
+        var boxBtn = closest(ev.target, '[data-vault-box]');
+        if (boxBtn) {
+          var bn = parseInt(boxBtn.getAttribute('data-vault-box'), 10) || 0;
+          selectedVaultBox = (selectedVaultBox === bn) ? 0 : bn;
+          renderMemoryVault();
+          return;
+        }
+        if (closest(ev.target, '[data-vault-close]')) {
+          selectedVaultBox = 0;
+          renderMemoryVault();
+          return;
+        }
+        var spk = closest(ev.target, '[data-speak]');
+        if (spk) {
+          speakText(spk.getAttribute('data-speak') || '');
         }
       });
     }
