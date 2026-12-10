@@ -140,126 +140,130 @@
 
   <!-- TAB 1: HÔM NAY (#/today) -->
   <section class="view-panel" id="view-today" aria-labelledby="today-title" data-learner-state="ready" data-stage="1" hidden>
-    <!-- Surface 1: Full-Width Stage Panel -->
-    <section class="stage-panel" id="stage-panel" data-stage="1" aria-label="Phiên học hôm nay">
-      <div class="stage-panel-head">
-        <div class="stage-panel-eyebrow">
-          <svg class="icon stage-emblem" id="stage-emblem-icon" aria-hidden="true"><use id="stage-emblem-use" href="#i-stage-1"/></svg>
-          <span id="active-stage-title">Giai đoạn 1 · Nền tảng A1</span>
-        </div>
-        <span class="stage-panel-progress-meta tabular-num" id="active-stage-count">0 / 14 ngày</span>
-      </div>
+    <div class="today-bento-grid" id="today-bento-grid">
+      <div class="today-primary-col">
+        <!-- Surface 1: Primary Lesson Stage -->
+        <section class="stage-panel" id="stage-panel" data-stage="1" aria-label="Phiên học hôm nay">
+          <div class="stage-panel-body">
+            <div class="stage-panel-copy">
+              <div class="stage-numeral-wrap" id="today-numeral-wrap">
+                <div class="stage-day-numeral tabular-num" id="today-day-numeral"><span id="today-day-num">01</span><span class="stage-day-total">/180</span></div>
+                <div class="stage-done-mark" id="today-done-mark" hidden aria-hidden="true">
+                  <svg class="icon-check-lg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="21" pathLength="100"/><path d="M14 25l7 7 13-14" pathLength="100"/></svg>
+                </div>
+              </div>
+              <div class="stage-heading-block">
+                <h1 class="stage-title" id="today-title">Đang chuẩn bị phiên học hôm nay...</h1>
+                <p class="stage-submeta-row">
+                  <svg class="icon stage-emblem" id="stage-emblem-icon" aria-hidden="true"><use id="stage-emblem-use" href="#i-stage-1"/></svg>
+                  <span id="active-stage-title">Giai đoạn 1 · Nền tảng A1</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
+                  <span class="tabular-num" id="active-stage-count">0 / 14 ngày</span>
+                  <span class="meta-sep" aria-hidden="true">·</span>
+                  <span id="today-meta-line">Ngày 01 / 180 · Trình độ A1 · 20 phút</span>
+                </p>
+                <p class="stage-title-en" id="today-title-en" hidden></p>
+                <p class="stage-goal" id="today-goal"></p>
+                <p class="stage-result-line" id="today-result-line" hidden></p>
+              </div>
+            </div>
 
-      <div class="stage-panel-body">
-        <div class="stage-panel-copy">
-          <div class="stage-numeral-wrap" id="today-numeral-wrap">
-            <div class="stage-day-numeral tabular-num" id="today-day-numeral"><span id="today-day-num">01</span><span class="stage-day-total">/180</span></div>
-            <div class="stage-done-mark" id="today-done-mark" hidden aria-hidden="true">
-              <svg class="icon-check-lg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="21" pathLength="100"/><path d="M14 25l7 7 13-14" pathLength="100"/></svg>
+            <figure class="stage-hook-frame" id="stage-hook-frame">
+              <img class="stage-hook-img" id="stage-hook-img" alt="" width="480" height="320" loading="eager" hidden>
+              <figcaption class="stage-hook-caption" id="stage-hook-caption"></figcaption>
+            </figure>
+          </div>
+
+          <div class="journey-bar-wrap" id="today-journey-bar" hidden></div>
+          <ol class="stage-path" id="today-stage-path" aria-label="Tiến độ giai đoạn hiện tại"></ol>
+
+          <div class="new-level-choice" id="today-level-choice" hidden>
+            <div class="segmented stage-segmented" id="new-level-seg" role="group" aria-label="Chọn điểm xuất phát">
+              <button class="seg is-active" type="button" data-start-mode="beginner" aria-pressed="true">Tôi mới bắt đầu</button>
+              <button class="seg" type="button" data-start-mode="experienced" aria-pressed="false">Tôi đã có nền tảng</button>
             </div>
           </div>
-          <div class="stage-heading-block">
-            <h1 class="stage-title" id="today-title">Đang chuẩn bị phiên học hôm nay...</h1>
-            <p class="stage-meta-line" id="today-meta-line">Ngày 01 / 180 · Trình độ A1 · 20 phút</p>
-            <p class="stage-title-en" id="today-title-en" hidden></p>
-            <p class="stage-goal" id="today-goal"></p>
-            <p class="stage-result-line" id="today-result-line" hidden></p>
+
+          <ol class="live-stepper" id="today-session-steps" aria-label="Các bước trong phiên học hôm nay"></ol>
+
+          <div class="stage-panel-actions">
+            <a class="btn-stage-cta" id="today-start-btn" href="lesson.html?day=1#vocab">
+              <span class="btn-label" id="today-cta-label">Bắt đầu Ngày 01 · 20 phút</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+            </a>
+            <div class="stage-secondary-links" id="today-secondary-links">
+              <a class="stage-sec-link" id="today-sec-link-1" href="#/roadmap" hidden>Mục lục 180 ngày</a>
+              <button class="stage-sec-link" id="today-sec-btn-1" type="button" hidden></button>
+              <button class="stage-sec-link" id="open-stage-skip-btn" type="button" aria-haspopup="dialog" aria-controls="stage-skip-modal" hidden>Kiểm tra vượt chặng</button>
+              <span class="stage-trust-note" id="today-cta-hint" hidden>Không cần tài khoản · tiến độ lưu trên máy này</span>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <figure class="stage-hook-frame" id="stage-hook-frame">
-          <img class="stage-hook-img" id="stage-hook-img" alt="" width="480" height="320" loading="eager" hidden>
-          <figcaption class="stage-hook-caption" id="stage-hook-caption"></figcaption>
-        </figure>
-      </div>
-
-      <div class="journey-bar-wrap" id="today-journey-bar" hidden></div>
-      <ol class="stage-path" id="today-stage-path" aria-label="Tiến độ giai đoạn hiện tại"></ol>
-
-      <div class="new-level-choice" id="today-level-choice" hidden>
-        <div class="segmented stage-segmented" id="new-level-seg" role="group" aria-label="Chọn điểm xuất phát">
-          <button class="seg is-active" type="button" data-start-mode="beginner" aria-pressed="true">Tôi mới bắt đầu</button>
-          <button class="seg" type="button" data-start-mode="experienced" aria-pressed="false">Tôi đã có nền tảng</button>
-        </div>
-      </div>
-
-      <ol class="live-stepper" id="today-session-steps" aria-label="Các bước trong phiên học hôm nay"></ol>
-
-      <div class="stage-panel-actions">
-        <a class="btn-stage-cta" id="today-start-btn" href="lesson.html?day=1#vocab">
-          <span class="btn-label" id="today-cta-label">Bắt đầu Ngày 01 · 20 phút</span>
-          <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
-        </a>
-        <div class="stage-secondary-links" id="today-secondary-links">
-          <a class="stage-sec-link" id="today-sec-link-1" href="#/roadmap" hidden>Mục lục 180 ngày</a>
-          <button class="stage-sec-link" id="today-sec-btn-1" type="button" hidden></button>
-          <button class="stage-sec-link" id="open-stage-skip-btn" type="button" aria-haspopup="dialog" aria-controls="stage-skip-modal" hidden>Kiểm tra vượt chặng</button>
-          <span class="stage-trust-note" id="today-cta-hint" hidden>Không cần tài khoản · tiến độ lưu trên máy này</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Zone 2: Surface 2 (Recall Card) & Surface 3 (Rhythm Card) -->
-    <div class="today-zone2" id="today-zone2">
-      <article class="recall-card" id="hero-vocab-spotlight" aria-labelledby="spotlight-heading" aria-live="polite">
-        <div class="recall-media-col">
-          <div id="hero-vocab-media"></div>
-        </div>
-        <div class="recall-body-col">
-          <div class="recall-head">
-            <h2 class="recall-kicker" id="spotlight-heading">Bạn còn nhớ từ này?</h2>
-            <button class="text-action" id="hero-vocab-anchor-btn" type="button" data-change-media="">
-              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-image"/></svg>
-              <span>Đổi ảnh</span>
-            </button>
+        <!-- Surface 2: Daily Visual Recall Spotlight -->
+        <article class="recall-card" id="hero-vocab-spotlight" aria-labelledby="spotlight-heading" aria-live="polite">
+          <div class="recall-media-col">
+            <div id="hero-vocab-media"></div>
           </div>
-          <p class="recall-sub" id="hero-vocab-source"></p>
-          <div class="recall-clue-box" id="recall-clue-box" hidden>
-            <p class="recall-clue-meta" id="recall-clue-meta"></p>
-            <p class="recall-clue-guide">Nhìn ảnh để nhớ lại từ tiếng Anh và nghĩa tiếng Việt, hoặc bấm nghe gợi ý phát âm trước khi lật đáp án.</p>
-            <button class="text-action" id="recall-clue-speak" type="button" data-speak="">
-              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
-              <span>Nghe gợi ý phát âm</span>
-            </button>
-          </div>
-          <div class="recall-answer" id="recall-answer-panel" hidden>
-            <div class="spotlight-word-row">
-              <p class="spotlight-word" id="hero-vocab-word"></p>
-              <button class="icon-btn icon-btn-sm" id="hero-vocab-speak" type="button" aria-label="Nghe phát âm">
-                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+          <div class="recall-body-col">
+            <div class="recall-head">
+              <h2 class="recall-kicker" id="spotlight-heading">Bạn còn nhớ từ này?</h2>
+              <button class="text-action" id="hero-vocab-anchor-btn" type="button" data-change-media="">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-image"/></svg>
+                <span>Đổi ảnh</span>
               </button>
             </div>
-            <p class="meta-line" id="hero-vocab-meta"></p>
-            <p class="spotlight-vi" id="hero-vocab-vi"></p>
-            <p class="vocab-example" id="hero-vocab-example" hidden></p>
+            <p class="recall-sub" id="hero-vocab-source"></p>
+            <div class="recall-clue-box" id="recall-clue-box" hidden>
+              <p class="recall-clue-meta" id="recall-clue-meta"></p>
+              <p class="recall-clue-guide">Nhìn ảnh để nhớ lại từ tiếng Anh và nghĩa tiếng Việt, hoặc bấm nghe gợi ý phát âm trước khi lật đáp án.</p>
+              <button class="text-action" id="recall-clue-speak" type="button" data-speak="">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+                <span>Nghe gợi ý phát âm</span>
+              </button>
+            </div>
+            <div class="recall-answer" id="recall-answer-panel" hidden>
+              <div class="spotlight-word-row">
+                <p class="spotlight-word" id="hero-vocab-word"></p>
+                <button class="icon-btn icon-btn-sm" id="hero-vocab-speak" type="button" aria-label="Nghe phát âm">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+                </button>
+              </div>
+              <p class="meta-line" id="hero-vocab-meta"></p>
+              <p class="spotlight-vi" id="hero-vocab-vi"></p>
+              <p class="vocab-example" id="hero-vocab-example" hidden></p>
+            </div>
+            <div class="recall-actions">
+              <button class="btn-tactile-reveal" id="recall-reveal-btn" type="button" aria-expanded="false" aria-controls="recall-answer-panel"><span>Hiện từ</span> <kbd class="kbd-inline">Space</kbd></button>
+              <button class="btn btn-ghost btn-sm" id="recall-next-btn" type="button" hidden>Từ khác</button>
+            </div>
           </div>
-          <div class="recall-actions">
-            <button class="btn-tactile-reveal" id="recall-reveal-btn" type="button" aria-expanded="false" aria-controls="recall-answer-panel"><span>Hiện từ</span> <kbd class="kbd-inline">Space</kbd></button>
-            <button class="btn btn-ghost btn-sm" id="recall-next-btn" type="button" hidden>Từ khác</button>
-          </div>
-        </div>
-      </article>
+        </article>
+      </div>
 
-      <article class="rhythm-card" id="today-rhythm-card" aria-labelledby="rhythm-heading">
-        <div class="terrarium-stage" id="today-terrarium" data-stage="0" data-vitality="fresh" data-sky="day" data-weather="clear"></div>
-        <div class="rhythm-stats-wrap" id="rhythm-stats-wrap">
-          <div class="rhythm-head">
-            <div class="rhythm-streak-block">
-              <span class="rhythm-streak-num tabular-num" id="rhythm-streak-num">0</span>
-              <span class="rhythm-streak-label" id="rhythm-heading">ngày liên tiếp</span>
+      <!-- Surface 3: Companion Column (Living Botanical Terrarium & Study Rhythm) -->
+      <aside class="today-companion-col" id="today-zone2" aria-label="Khu vườn chuỗi học và nhịp độ">
+        <article class="rhythm-card" id="today-rhythm-card" aria-labelledby="rhythm-heading">
+          <div class="terrarium-stage" id="today-terrarium" data-stage="0" data-vitality="fresh" data-sky="day" data-weather="clear"></div>
+          <div class="rhythm-stats-wrap" id="rhythm-stats-wrap">
+            <div class="rhythm-head">
+              <div class="rhythm-streak-block">
+                <span class="rhythm-streak-num tabular-num" id="rhythm-streak-num">0</span>
+                <span class="rhythm-streak-label" id="rhythm-heading">ngày liên tiếp</span>
+              </div>
+              <div class="rhythm-shields" id="rhythm-shields" aria-label="Khiên bảo vệ chuỗi"></div>
             </div>
-            <div class="rhythm-shields" id="rhythm-shields" aria-label="Khiên bảo vệ chuỗi"></div>
-          </div>
-          <div class="rhythm-week" id="rhythm-week-bars" role="img" aria-label="Tiến độ 7 ngày trong tuần"></div>
-          <div class="rhythm-goal-row">
-            <div class="rhythm-goal-meta">
-              <span id="rhythm-goal-text">Hôm nay 0 / 25 phút</span>
-              <span class="tabular-num" id="rhythm-cards-text">0 thẻ đã ôn</span>
+            <div class="rhythm-week" id="rhythm-week-bars" role="img" aria-label="Tiến độ 7 ngày trong tuần"></div>
+            <div class="rhythm-goal-row">
+              <div class="rhythm-goal-meta">
+                <span id="rhythm-goal-text">Hôm nay 0 / 25 phút</span>
+                <span class="tabular-num" id="rhythm-cards-text">0 thẻ đã ôn</span>
+              </div>
+              <div class="rhythm-goal-track"><i class="rhythm-goal-fill" id="rhythm-goal-fill"></i></div>
             </div>
-            <div class="rhythm-goal-track"><i class="rhythm-goal-fill" id="rhythm-goal-fill"></i></div>
           </div>
-        </div>
-      </article>
+        </article>
+      </aside>
     </div>
   </section>
 

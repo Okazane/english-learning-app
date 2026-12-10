@@ -2689,14 +2689,13 @@
 
     setText('active-stage-title', STAGE_NAMES[st] || ('Giai đoạn ' + st));
     if (learnerState === 'new') {
-      setText('active-stage-count', '180 ngày · A1 → B2');
+      setText('active-stage-count', '180 ngày (A1 → B2)');
     } else if (stageSkipped) {
-      setText('active-stage-count', 'Đã vượt chặng · học ' + stageDone + '/' + stageDays.length + ' ngày');
+      setText('active-stage-count', 'Đã vượt chặng (' + stageDone + '/' + stageDays.length + ' ngày)');
     } else if (stageRemaining === 0) {
       setText('active-stage-count', stageDone + ' / ' + stageDays.length + ' ngày · Hoàn thành ' + (STAGE_CEFR[st] || ''));
     } else {
-      var nextTargetLbl = STAGE_CEFR[st + 1] ? ('tới ' + STAGE_CEFR[st + 1]) : 'hoàn thành B2';
-      setText('active-stage-count', stageDone + ' / ' + stageDays.length + ' ngày · Còn ' + stageRemaining + ' ngày ' + nextTargetLbl);
+      setText('active-stage-count', stageDone + ' / ' + stageDays.length + ' ngày');
     }
 
     // One-time DONE_TODAY celebration trigger
@@ -2755,7 +2754,7 @@
         goalEl.textContent = 'Mỗi ngày 4 bước gọn gàng: từ vựng hình ảnh, ngữ pháp lõi, hội thoại và thực hành.';
       }
       setText('today-title', 'Nói tiếng Anh tự tin sau 180 ngày, mỗi ngày 20 phút');
-      setText('today-meta-line', 'Lộ trình A1 đến B2 · 1.142 từ vựng lõi · 72 chủ điểm ngữ pháp');
+      setText('today-meta-line', '1.142 từ vựng lõi · 72 chủ điểm ngữ pháp');
 
       if (secLink1) secLink1.hidden = true;
       if (secBtn1) secBtn1.hidden = true;
@@ -3891,8 +3890,8 @@
         var targetEmptyHref = lessonHref(warmupContext.nextDay || 1, 'vocab');
         stage.innerHTML = '<article class="srs-card">' +
           '<div class="srs-card-front">' +
-            '<p class="meta-success">Đã sẵn sàng vào bài mới</p>' +
-            '<h3 class="section-heading">Không còn thẻ khởi động nào đến hạn.</h3>' +
+            '<h3 class="section-heading">Không còn thẻ khởi động nào đến hạn</h3>' +
+            '<p class="meta-success">Đã sẵn sàng vào bài mới.</p>' +
             '<div class="srs-empty-actions">' +
               '<a class="btn btn-primary btn-sm" href="' + esc(targetEmptyHref) + '">Mở Ngày ' + pad2(warmupContext.nextDay || 1) + ' ngay</a>' +
               '<button class="btn btn-ghost btn-sm" type="button" data-warmup-cancel>Ở lại Ôn tập</button>' +
@@ -3918,8 +3917,8 @@
         var nextUrl = lessonHref(nextNum, 'vocab');
         stage.innerHTML = '<article class="srs-card">' +
           '<div class="srs-card-front">' +
-            '<p class="meta-success">Hoàn thành khởi động (' + srsSession.completed + ' thẻ)</p>' +
             '<h3 class="section-heading">Xong khởi động! Đang mở Ngày ' + pad2(nextNum) + '...</h3>' +
+            '<p class="meta-success">Hoàn thành khởi động (' + srsSession.completed + ' thẻ).</p>' +
             '<p class="field-hint">' + esc(doneSummary) + ' Tự động chuyển sang bài học sau giây lát.</p>' +
             '<div class="srs-empty-actions">' +
               '<a class="btn btn-primary btn-sm" href="' + esc(nextUrl) + '">Mở Ngày ' + pad2(nextNum) + ' ngay</a>' +
@@ -3939,8 +3938,8 @@
       }
       stage.innerHTML = '<article class="srs-card">' +
         '<div class="srs-card-front">' +
-          '<p class="meta-success">Hoàn thành phiên ôn SRS</p>' +
-          '<h3 class="section-heading">' + esc(doneSummary) + '</h3>' +
+          '<h3 class="section-heading">Hoàn thành phiên ôn SRS</h3>' +
+          '<p class="meta-success">' + esc(doneSummary) + '</p>' +
           '<p class="field-hint">Các thẻ đã được rải lịch tự động cho các ngày tiếp theo.</p>' +
           '<button class="btn btn-primary btn-sm" type="button" data-srs-restart>Kiểm tra lại hàng đợi</button>' +
         '</div>' +

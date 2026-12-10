@@ -132,13 +132,14 @@
   <div class="sheet" id="lesson-sheet" hidden>
     <!-- STEP 1: VOCABULARY / EVEN-DAY SRS REVIEW HUB -->
     <section class="panel" id="tab-vocab" role="tabpanel" aria-labelledby="tabbtn-vocab">
-      <div class="panel-head">
-        <div>
+      <div class="panel-head vocab-workbench-bar">
+        <div class="vocab-workbench-title">
           <h2 class="panel-title" id="step1-title">Từ vựng trọng tâm</h2>
-          <p class="panel-hint" id="step1-hint">Mỗi từ vựng lõi kèm ảnh thực tế hoặc sơ đồ khái niệm, phát âm cục bộ và đánh dấu SRS.</p>
+          <span class="meta-text tabular-num" id="vocab-mastered-count" aria-live="polite">0/0 đã thuộc</span>
+          <p class="panel-hint sr-only" id="step1-hint">Mỗi từ vựng lõi kèm ảnh thực tế hoặc sơ đồ khái niệm, phát âm cục bộ và đánh dấu SRS.</p>
         </div>
-        <div class="panel-tools">
-          <p class="meta-text tabular-num" id="vocab-mastered-count" aria-live="polite">0/0 đã thuộc</p>
+        <div class="panel-tools vocab-workbench-tools">
+          <div class="vocab-recall-slot" id="vocab-recall-slot"></div>
           <div class="segmented" id="tts-speed-seg" role="group" aria-label="Tốc độ đọc TTS">
             <button class="seg" type="button" data-speed="0.75" aria-pressed="false">0.75×</button>
             <button class="seg is-active" type="button" data-speed="1" aria-pressed="true">1.0×</button>
@@ -243,76 +244,81 @@
         </div>
       </div>
 
-      <div class="dialogue-toolbar" id="dialogue-toolbar">
-        <div class="panel-tools" id="dialogue-listen-tools">
-          <button class="btn btn-primary btn-sm" type="button" id="dialogue-play-all">
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
-            <span class="btn-label">Nghe toàn hội thoại</span>
-          </button>
-          <button class="text-action" type="button" id="dialogue-toggle-vi" aria-pressed="false">
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-translate"/></svg>
-            <span class="btn-label">Hiện dịch tiếng Việt</span>
-          </button>
-        </div>
-        <div class="panel-tools" id="roleplay-wrap">
-          <label class="field-label" for="roleplay-mute-select">Đóng vai:</label>
-          <select class="input filter-select" id="roleplay-mute-select">
-            <option value="">Nghe đủ các vai</option>
-          </select>
-        </div>
-        <div class="step3-speed-row">
-          <span class="field-label">Tốc độ đọc:</span>
-          <div class="segmented" id="dialogue-tts-speed-seg" role="group" aria-label="Tốc độ đọc hội thoại">
-            <button class="seg" type="button" data-speed="0.75" aria-pressed="false">0.75×</button>
-            <button class="seg is-active" type="button" data-speed="1" aria-pressed="true">1.0×</button>
+      <div class="dialogue-workbench" id="dialogue-workbench">
+        <div class="dialogue-main">
+          <div class="roleplay-continue-row" id="roleplay-continue-row" hidden>
+            <p class="field-hint" id="roleplay-turn-hint">Lượt nói của bạn. Đọc to câu đang đánh dấu rồi bấm Tiếp tục.</p>
+            <button class="btn btn-primary btn-sm" type="button" id="roleplay-continue-btn">Tiếp tục</button>
           </div>
+
+          <div class="dialogue-lines" id="dialogue-lines"></div>
+          <div class="dictation-list" id="dialogue-dictation" hidden></div>
+          <p class="empty" id="dialogue-empty" hidden>Ngày này là bài thi cột mốc nên không có hội thoại. Hãy chuyển sang bước 4 để làm bài tập.</p>
         </div>
-      </div>
 
-      <p class="field-hint" id="step3-tts-notice" role="status" aria-live="polite" hidden></p>
-
-      <div class="roleplay-continue-row" id="roleplay-continue-row" hidden>
-        <p class="field-hint" id="roleplay-turn-hint">Lượt nói của bạn. Đọc to câu đang đánh dấu rồi bấm Tiếp tục.</p>
-        <button class="btn btn-primary btn-sm" type="button" id="roleplay-continue-btn">Tiếp tục</button>
-      </div>
-
-      <div class="dialogue-lines" id="dialogue-lines"></div>
-      <div class="dictation-list" id="dialogue-dictation" hidden></div>
-
-      <div class="recorder-section" id="dialogue-recorder" hidden>
-        <div class="subpanel-head">
-          <div>
-            <h3 class="section-heading">Ghi âm và so sánh phát âm</h3>
-            <p class="field-hint">Âm thanh chỉ lưu tạm trong bộ nhớ trình duyệt, hoạt động hoàn toàn offline. Chỉ xin quyền micro khi bạn bấm ghi âm.</p>
+        <aside class="dialogue-rail" id="dialogue-rail" aria-label="Điều khiển nghe và phòng thu âm">
+          <div class="dialogue-toolbar" id="dialogue-toolbar">
+            <div class="panel-tools" id="dialogue-listen-tools">
+              <button class="btn btn-primary btn-sm" type="button" id="dialogue-play-all">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+                <span class="btn-label">Nghe toàn hội thoại</span>
+              </button>
+              <button class="text-action" type="button" id="dialogue-toggle-vi" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-translate"/></svg>
+                <span class="btn-label">Hiện dịch tiếng Việt</span>
+              </button>
+            </div>
+            <div class="panel-tools" id="roleplay-wrap">
+              <label class="field-label" for="roleplay-mute-select">Đóng vai:</label>
+              <select class="input filter-select" id="roleplay-mute-select">
+                <option value="">Nghe đủ các vai</option>
+              </select>
+            </div>
+            <div class="step3-speed-row">
+              <span class="field-label">Tốc độ đọc:</span>
+              <div class="segmented" id="dialogue-tts-speed-seg" role="group" aria-label="Tốc độ đọc hội thoại">
+                <button class="seg" type="button" data-speed="0.75" aria-pressed="false">0.75×</button>
+                <button class="seg is-active" type="button" data-speed="1" aria-pressed="true">1.0×</button>
+              </div>
+            </div>
           </div>
-          <span class="recorder-timer tabular-num" id="recorder-timer">00:00</span>
-        </div>
-        <div class="field">
-          <label class="field-label" for="recorder-line-select">Chọn câu mẫu để luyện nói</label>
-          <select class="input" id="recorder-line-select"></select>
-        </div>
-        <p class="dlg-en" id="recorder-sample-text"></p>
-        <div class="recorder-controls">
-          <button class="btn btn-primary btn-sm recorder-btn" id="recorder-toggle-btn" type="button">
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-mic"/></svg>
-            <span class="btn-label">Bắt đầu ghi âm</span>
-          </button>
-        </div>
-        <div class="recorder-ab-row" id="recorder-ab-row">
-          <button class="btn btn-ghost btn-sm" id="recorder-play-sample-btn" type="button">
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
-            <span>Nghe mẫu</span>
-          </button>
-          <button class="btn btn-ghost btn-sm" id="recorder-play-take-btn" type="button" disabled>
-            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
-            <span>Nghe lại bản ghi</span>
-          </button>
-        </div>
-        <p class="sync-status" id="recorder-status" role="status" aria-live="polite"></p>
-        <audio class="recorder-audio" id="recorder-audio" controls hidden></audio>
-      </div>
 
-      <p class="empty" id="dialogue-empty" hidden>Ngày này là bài thi cột mốc nên không có hội thoại. Hãy chuyển sang bước 4 để làm bài tập.</p>
+          <p class="field-hint" id="step3-tts-notice" role="status" aria-live="polite" hidden></p>
+
+          <div class="recorder-section" id="dialogue-recorder" hidden>
+            <div class="subpanel-head">
+              <div>
+                <h3 class="section-heading">Ghi âm và so sánh phát âm</h3>
+                <p class="field-hint">Âm thanh chỉ lưu tạm trong bộ nhớ trình duyệt, hoạt động hoàn toàn offline. Chỉ xin quyền micro khi bạn bấm ghi âm.</p>
+              </div>
+              <span class="recorder-timer tabular-num" id="recorder-timer">00:00</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="recorder-line-select">Chọn câu mẫu để luyện nói</label>
+              <select class="input" id="recorder-line-select"></select>
+            </div>
+            <p class="dlg-en" id="recorder-sample-text"></p>
+            <div class="recorder-controls">
+              <button class="btn btn-primary btn-sm recorder-btn" id="recorder-toggle-btn" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-mic"/></svg>
+                <span class="btn-label">Bắt đầu ghi âm</span>
+              </button>
+            </div>
+            <div class="recorder-ab-row" id="recorder-ab-row">
+              <button class="btn btn-ghost btn-sm" id="recorder-play-sample-btn" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+                <span>Nghe mẫu</span>
+              </button>
+              <button class="btn btn-ghost btn-sm" id="recorder-play-take-btn" type="button" disabled>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-speaker"/></svg>
+                <span>Nghe lại bản ghi</span>
+              </button>
+            </div>
+            <p class="sync-status" id="recorder-status" role="status" aria-live="polite"></p>
+            <audio class="recorder-audio" id="recorder-audio" controls hidden></audio>
+          </div>
+        </aside>
+      </div>
 
       <div class="panel-foot">
         <button class="btn btn-primary" type="button" data-next-tab="practice">
@@ -324,84 +330,91 @@
 
     <!-- STEP 4: DUAL PRACTICE ENGINE -->
     <section class="panel" id="tab-practice" role="tabpanel" aria-labelledby="tabbtn-practice" hidden>
-      <div class="practice-bar">
-        <div class="practice-bar-row">
-          <div>
-            <p class="practice-text tabular-num" id="practice-progress-text">Đã trả lời 0 trên 0 câu</p>
-            <p class="meta-text" id="draft-status" aria-live="polite">Tự động lưu nháp offline</p>
+      <div class="practice-workbench" id="practice-workbench">
+        <div class="practice-main" id="practice-main">
+          <div class="warmup-section" id="skip-challenge-banner" hidden>
+            <p class="section-heading" id="skip-challenge-title">Thử thách kiểm tra vượt chặng (đạt từ 80% để vượt chặng)</p>
+            <p class="field-hint">Chế độ thi được bật tự động và bảng công thức tạm ẩn để đảm bảo đánh giá khách quan.</p>
           </div>
-          <div class="panel-tools">
-            <button class="text-action" id="practice-scope-btn" type="button" hidden>Mở rộng toàn bộ câu</button>
-            <div class="segmented" id="practice-mode-seg" role="group" aria-label="Chế độ làm bài">
-              <button class="seg is-active" type="button" data-pmode="guided" aria-pressed="true">Dẫn dắt</button>
-              <button class="seg" type="button" data-pmode="exam" aria-pressed="false">Chế độ thi</button>
+
+          <div class="warmup-section" id="exam-timeup-banner" role="alert" hidden>
+            <div class="warmup-head">
+              <div>
+                <p class="section-heading">Đã hết thời gian làm bài (00:00)</p>
+                <p class="field-hint">Bạn có thể nộp bài ngay để chấm điểm hoặc hoàn thiện nốt các câu đang làm dở.</p>
+              </div>
+              <div class="panel-tools">
+                <button class="btn btn-primary btn-sm" type="button" id="exam-timeup-submit-btn">Nộp bài ngay</button>
+                <button class="text-action" type="button" id="exam-timeup-dismiss-btn">Tiếp tục hoàn thiện</button>
+              </div>
             </div>
-            <div class="exam-timer tabular-num" id="exam-timer-wrap" hidden>
-              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>
-              <span id="exam-timer-display">35:00</span>
-              <button class="text-action" id="exam-timer-toggle" type="button">Bật giờ</button>
+          </div>
+
+          <div class="exam-breakdown" id="exam-breakdown" hidden></div>
+
+          <div class="ex-block" id="ex-block-mc">
+            <h3 class="ex-title">Trắc nghiệm chọn đáp án đúng</h3>
+            <div class="ex-body" id="eng-mc"></div>
+          </div>
+          <div class="ex-block" id="ex-block-fill">
+            <h3 class="ex-title">Chia động từ và điền vào chỗ trống</h3>
+            <div class="ex-body" id="eng-fill"></div>
+          </div>
+          <div class="ex-block" id="ex-block-build">
+            <h3 class="ex-title">Sắp xếp từ thành câu hoàn chỉnh</h3>
+            <div class="ex-body" id="eng-build"></div>
+          </div>
+          <div class="ex-block" id="ex-block-transform">
+            <h3 class="ex-title">Viết lại câu giữ nguyên nghĩa</h3>
+            <div class="ex-body" id="eng-transform"></div>
+          </div>
+          <div class="ex-block" id="ex-block-review">
+            <h3 class="ex-title">Ôn tập ngắt quãng tích lũy</h3>
+            <div class="ex-body" id="eng-review"></div>
+          </div>
+        </div>
+
+        <aside class="practice-rail" id="practice-rail" aria-label="Tiến độ, bảng câu hỏi và nộp bài">
+          <div class="practice-bar">
+            <div class="practice-bar-row">
+              <div>
+                <p class="practice-text tabular-num" id="practice-progress-text">Đã trả lời 0 trên 0 câu</p>
+                <p class="meta-text" id="draft-status" aria-live="polite">Tự động lưu nháp offline</p>
+              </div>
+              <div class="panel-tools">
+                <button class="text-action" id="practice-scope-btn" type="button" hidden>Mở rộng toàn bộ câu</button>
+                <div class="segmented" id="practice-mode-seg" role="group" aria-label="Chế độ làm bài">
+                  <button class="seg is-active" type="button" data-pmode="guided" aria-pressed="true">Dẫn dắt</button>
+                  <button class="seg" type="button" data-pmode="exam" aria-pressed="false">Chế độ thi</button>
+                </div>
+                <div class="exam-timer tabular-num" id="exam-timer-wrap" hidden>
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"/></svg>
+                  <span id="exam-timer-display">35:00</span>
+                  <button class="text-action" id="exam-timer-toggle" type="button">Bật giờ</button>
+                </div>
+              </div>
+            </div>
+            <progress class="meter-bar" id="practice-progress-bar" value="0" max="100" aria-label="Tiến độ trả lời bài tập"></progress>
+          </div>
+
+          <nav class="exam-palette" id="exam-palette" aria-label="Bảng điều hướng câu hỏi" hidden>
+            <div class="subpanel-head">
+              <span class="field-label">Bảng câu hỏi (bấm số để chuyển nhanh, nút cờ để đánh dấu xem lại)</span>
+              <span class="field-hint tabular-num" id="exam-palette-legend"></span>
+            </div>
+            <div class="exam-palette-grid" id="exam-palette-grid"></div>
+          </nav>
+
+          <div class="submit-bar">
+            <div class="submit-bar-top">
+              <div class="submit-result" id="eng-result" role="status" aria-live="polite"></div>
+              <div class="submit-actions">
+                <button class="btn btn-ghost" type="button" id="eng-retry-wrong" hidden>Làm lại các câu sai</button>
+                <button class="btn btn-primary" type="button" id="eng-submit">Nộp bài và chấm điểm</button>
+              </div>
             </div>
           </div>
-        </div>
-        <progress class="meter-bar" id="practice-progress-bar" value="0" max="100" aria-label="Tiến độ trả lời bài tập"></progress>
-      </div>
-
-      <div class="warmup-section" id="skip-challenge-banner" hidden>
-        <p class="section-heading" id="skip-challenge-title">Thử thách kiểm tra vượt chặng (đạt từ 80% để vượt chặng)</p>
-        <p class="field-hint">Chế độ thi được bật tự động và bảng công thức tạm ẩn để đảm bảo đánh giá khách quan.</p>
-      </div>
-
-      <div class="warmup-section" id="exam-timeup-banner" role="alert" hidden>
-        <div class="warmup-head">
-          <div>
-            <p class="section-heading">Đã hết thời gian làm bài (00:00)</p>
-            <p class="field-hint">Bạn có thể nộp bài ngay để chấm điểm hoặc hoàn thiện nốt các câu đang làm dở.</p>
-          </div>
-          <div class="panel-tools">
-            <button class="btn btn-primary btn-sm" type="button" id="exam-timeup-submit-btn">Nộp bài ngay</button>
-            <button class="text-action" type="button" id="exam-timeup-dismiss-btn">Tiếp tục hoàn thiện</button>
-          </div>
-        </div>
-      </div>
-
-      <nav class="exam-palette" id="exam-palette" aria-label="Bảng điều hướng câu hỏi" hidden>
-        <div class="subpanel-head">
-          <span class="field-label">Bảng câu hỏi (bấm số để chuyển nhanh, nút cờ để đánh dấu xem lại)</span>
-          <span class="field-hint tabular-num" id="exam-palette-legend"></span>
-        </div>
-        <div class="exam-palette-grid" id="exam-palette-grid"></div>
-      </nav>
-
-      <div class="ex-block" id="ex-block-mc">
-        <h3 class="ex-title">Trắc nghiệm chọn đáp án đúng</h3>
-        <div class="ex-body" id="eng-mc"></div>
-      </div>
-      <div class="ex-block" id="ex-block-fill">
-        <h3 class="ex-title">Chia động từ và điền vào chỗ trống</h3>
-        <div class="ex-body" id="eng-fill"></div>
-      </div>
-      <div class="ex-block" id="ex-block-build">
-        <h3 class="ex-title">Sắp xếp từ thành câu hoàn chỉnh</h3>
-        <div class="ex-body" id="eng-build"></div>
-      </div>
-      <div class="ex-block" id="ex-block-transform">
-        <h3 class="ex-title">Viết lại câu giữ nguyên nghĩa</h3>
-        <div class="ex-body" id="eng-transform"></div>
-      </div>
-      <div class="ex-block" id="ex-block-review">
-        <h3 class="ex-title">Ôn tập ngắt quãng tích lũy</h3>
-        <div class="ex-body" id="eng-review"></div>
-      </div>
-
-      <div class="submit-bar">
-        <div class="submit-bar-top">
-          <div class="submit-result" id="eng-result" role="status" aria-live="polite"></div>
-          <div class="submit-actions">
-            <button class="btn btn-ghost" type="button" id="eng-retry-wrong" hidden>Làm lại các câu sai</button>
-            <button class="btn btn-primary" type="button" id="eng-submit">Nộp bài và chấm điểm</button>
-          </div>
-        </div>
-        <div class="exam-breakdown" id="exam-breakdown" hidden></div>
+        </aside>
       </div>
     </section>
   </div>

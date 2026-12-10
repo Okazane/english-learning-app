@@ -343,17 +343,19 @@
 
   function buildRainLayerSvg() {
     var drops = [
-      [16, 26], [38, 12], [62, 34], [24, 68], [52, 84],
-      [74, 52], [18, 114], [46, 128], [68, 108],
-      [252, 24], [276, 46], [302, 18], [260, 74], [288, 92],
-      [308, 66], [250, 118], [278, 134], [300, 110]
+      [-18, 36, 14], [14, 24, 13], [38, 12, 15], [62, 34, 13], [22, 68, 14], [52, 84, 12],
+      [74, 52, 13], [16, 114, 14], [46, 128, 13], [68, 108, 12], [-8, 96, 13],
+      [252, 24, 13], [276, 46, 14], [302, 18, 13], [332, 38, 14], [260, 74, 12], [288, 92, 14],
+      [308, 66, 13], [340, 88, 13], [250, 118, 14], [278, 134, 12], [300, 110, 14], [334, 126, 13]
     ];
     var out = '<g class="t-rain" aria-hidden="true">';
     for (var i = 0; i < drops.length; i++) {
       var x = drops[i][0];
       var y = drops[i][1];
+      var len = drops[i][2];
+      var dx = Math.round(len * 0.38);
       var cls = (i % 2 === 0) ? 't-rain-drop t-rain-a' : 't-rain-drop t-rain-b';
-      out += '<line class="' + cls + '" x1="' + x + '" y1="' + y + '" x2="' + (x - 5) + '" y2="' + (y + 13) + '" stroke="var(--t-rain)" stroke-width="1.4" stroke-linecap="round"/>';
+      out += '<line class="' + cls + '" x1="' + x + '" y1="' + y + '" x2="' + (x - dx) + '" y2="' + (y + len) + '" stroke="var(--t-rain)" stroke-width="1.35" stroke-linecap="round"/>';
     }
     out += '</g>';
     return out;
@@ -361,9 +363,10 @@
 
   function buildSnowLayerSvg() {
     var flakes = [
-      [22, 34, 2.2], [48, 22, 1.7], [68, 56, 2.4], [32, 86, 1.8],
-      [60, 112, 2.1], [20, 134, 1.6], [256, 28, 2.0], [284, 48, 2.5],
-      [304, 26, 1.7], [264, 84, 2.1], [292, 106, 1.8], [248, 128, 2.3]
+      [-14, 42, 1.9], [22, 34, 2.2], [48, 22, 1.6], [68, 56, 2.4], [32, 86, 1.8],
+      [60, 112, 2.1], [16, 134, 1.5], [-6, 104, 1.8],
+      [256, 28, 2.0], [284, 48, 2.4], [304, 26, 1.7], [336, 44, 1.9],
+      [264, 84, 2.1], [292, 106, 1.8], [248, 128, 2.2], [328, 116, 1.6]
     ];
     var out = '<g class="t-snow" aria-hidden="true">';
     for (var i = 0; i < flakes.length; i++) {
@@ -374,20 +377,47 @@
     return out;
   }
 
+  function buildPebbleSvg(cx, cy, rx, ry, toneDark, toneLight) {
+    return (
+      '<g>' +
+        '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + rx + '" ry="' + ry + '" fill="' + toneDark + '"/>' +
+        '<ellipse cx="' + (cx - rx * 0.16) + '" cy="' + (cy - ry * 0.18) + '" rx="' + (rx * 0.72) + '" ry="' + (ry * 0.64) + '" fill="' + toneLight + '"/>' +
+      '</g>'
+    );
+  }
+
+  function buildFloralBudSvg(cx, cy, tiltDeg, mainFill, softFill) {
+    var rot = tiltDeg ? (' transform="rotate(' + tiltDeg + ' ' + cx + ' ' + cy + ')"') : '';
+    return (
+      '<g' + rot + '>' +
+        '<path d="M' + (cx - 2.3) + ' ' + (cy + 1.2) + ' Q' + cx + ' ' + (cy + 4.2) + ' ' + (cx + 2.3) + ' ' + (cy + 1.2) + ' L' + cx + ' ' + (cy + 3.8) + ' Z" fill="var(--t-leaf-dark)"/>' +
+        '<path d="M' + cx + ' ' + (cy - 4.2) + ' C' + (cx + 2.8) + ' ' + (cy - 2.2) + ', ' + (cx + 2.6) + ' ' + (cy + 1.8) + ', ' + cx + ' ' + (cy + 2.2) + ' C' + (cx - 2.6) + ' ' + (cy + 1.8) + ', ' + (cx - 2.8) + ' ' + (cy - 2.2) + ', ' + cx + ' ' + (cy - 4.2) + ' Z" fill="' + mainFill + '"/>' +
+        '<ellipse cx="' + (cx - 0.6) + '" cy="' + (cy - 1.1) + '" rx="1.1" ry="1.8" fill="' + softFill + '" opacity="0.88"/>' +
+        '<circle cx="' + cx + '" cy="' + (cy - 3.0) + '" r="0.9" fill="var(--t-bloom-core)"/>' +
+      '</g>'
+    );
+  }
+
   function buildTreeStage0Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="0">' +
-        '<ellipse cx="160" cy="176" rx="16" ry="5" fill="var(--t-soil-dark)" opacity="0.78"/>' +
-        '<ellipse cx="160" cy="175" rx="13" ry="3.8" fill="var(--t-moss-dark)"/>' +
-        '<path d="M148 174 C146 161, 153 151, 160 148 C167 151, 174 161, 172 174 C168 178, 152 178, 148 174 Z" fill="var(--t-seed-shell)"/>' +
-        '<path d="M153 171 C152 162, 156 154, 160 152 C163 156, 163 165, 160 172 Z" fill="var(--t-seed-light)" opacity="0.78"/>' +
-        '<path d="M149 172 Q160 177 171 172 L170 175 Q160 179 150 175 Z" fill="var(--t-bark-dark)"/>' +
+        '<ellipse cx="160" cy="176.5" rx="18" ry="5.2" fill="var(--t-soil-dark)" opacity="0.72"/>' +
+        '<path d="M142 175.5 C146 169, 154 168.5, 160 170 C166 168.5, 174 169, 178 175.5 Q160 179.5 142 175.5 Z" fill="var(--t-moss-dark)"/>' +
+        '<path d="M148 174 C146 160, 153 150, 160 147 C167 150, 174 160, 172 174 C168 178, 152 178, 148 174 Z" fill="var(--t-seed-shell)"/>' +
+        '<path d="M151.5 171 C150.5 161, 154.5 153, 159.5 150.5 C161.5 155, 161.5 165, 158.5 172.5 Z" fill="var(--t-seed-light)" opacity="0.82"/>' +
+        '<path d="M160 147.5 C160.2 154, 160.4 160, 160 165" fill="none" stroke="var(--t-bark-dark)" stroke-width="1.1" opacity="0.55" stroke-linecap="round"/>' +
+        '<path d="M148.5 170 Q160 175.5 171.5 170 L171 174.5 Q160 179 149 174.5 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M151 172.5 L154 175 M157 173.5 L160 176 M163 173.5 L166 176 M169 172.5 L167 175" fill="none" stroke="var(--t-bark-mid)" stroke-width="0.9" stroke-linecap="round" opacity="0.72"/>' +
         '<g class="terrarium-foliage">' +
-          '<path d="M160 149 C160 144, 162 140, 165 138 C165 143, 163 147, 160 149 Z" fill="var(--t-leaf-tip)"/>' +
+          '<path d="M160 148.5 C159.5 143, 161.5 138.5, 164.5 136" fill="none" stroke="var(--t-leaf-dark)" stroke-width="2" stroke-linecap="round"/>' +
+          '<path d="M161 143 C156 141, 152.5 138, 152 134 C156.5 134, 160 137.5, 161 143 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M162.5 140 C166.5 136.5, 170.5 135, 172 131.5 C168 132, 164 135.5, 162.5 140 Z" fill="var(--t-leaf-tip)"/>' +
         '</g>' +
-        '<circle cx="166" cy="162" r="1.9" fill="#FFFFFF" opacity="0.82"/>' +
-        '<circle cx="139" cy="176" r="2.3" fill="var(--t-leaf-mid)"/>' +
-        '<circle cx="143" cy="175" r="1.8" fill="var(--t-leaf-light)"/>' +
+        '<circle cx="166.5" cy="161" r="1.8" fill="#FFFFFF" opacity="0.86"/>' +
+        '<circle cx="164" cy="164.5" r="0.95" fill="#FFFFFF" opacity="0.68"/>' +
+        '<path d="M137 176 C135 172.5, 136 169.5, 138.5 168.5 C139.5 171.5, 139 174.5, 137 176 Z" fill="var(--t-leaf-mid)"/>' +
+        '<path d="M139 176.5 C140.5 173, 143 171.5, 145 171.5 C144 174, 141.5 176, 139 176.5 Z" fill="var(--t-leaf-light)"/>' +
+        '<path d="M180 176 C181.5 172.5, 184 171, 186 171 C185 173.8, 182.5 175.8, 180 176 Z" fill="var(--t-leaf-mid)"/>' +
       '</g>'
     );
   }
@@ -395,18 +425,23 @@
   function buildTreeStage1Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="1">' +
-        '<ellipse cx="160" cy="175" rx="9" ry="3.2" fill="var(--t-soil-dark)" opacity="0.65"/>' +
+        '<ellipse cx="160" cy="175.5" rx="11.5" ry="3.6" fill="var(--t-soil-dark)" opacity="0.68"/>' +
+        '<path d="M153 175.5 C155 171.5, 158 171, 160 172.5 C162 171, 165 171.5, 167 175.5 Z" fill="var(--t-moss-dark)"/>' +
         '<g class="terrarium-foliage">' +
-          '<path d="M160 175 C159 163, 157 150, 160 135" fill="none" stroke="var(--t-leaf-dark)" stroke-width="3.2" stroke-linecap="round"/>' +
-          '<path d="M160 174 C159.5 163, 158 151, 160.5 137" fill="none" stroke="var(--t-leaf-mid)" stroke-width="1.4" stroke-linecap="round"/>' +
-          '<path d="M159 142 C148 140, 138 134, 135 124 C146 123, 156 130, 159 142 Z" fill="var(--t-leaf-mid)"/>' +
-          '<path d="M159 142 C149 136, 141 130, 137 125 C146 125, 155 131, 159 142 Z" fill="var(--t-leaf-light)"/>' +
-          '<path d="M158 141 C150 136, 143 131, 138 126" fill="none" stroke="var(--t-leaf-dark)" stroke-width="0.9" opacity="0.55" stroke-linecap="round"/>' +
-          '<path d="M160 138 C170 135, 181 128, 184 118 C173 118, 163 126, 160 138 Z" fill="var(--t-leaf-light)"/>' +
-          '<path d="M160 138 C169 132, 177 125, 182 119 C173 120, 164 127, 160 138 Z" fill="var(--t-leaf-tip)"/>' +
-          '<path d="M161 137 C169 132, 176 126, 180 120" fill="none" stroke="var(--t-leaf-dark)" stroke-width="0.9" opacity="0.5" stroke-linecap="round"/>' +
-          '<path d="M160 136 C158 128, 160 121, 163 117 C164 123, 163 130, 160 136 Z" fill="var(--t-leaf-tip)"/>' +
-          '<circle cx="145" cy="129" r="1.8" fill="#FFFFFF" opacity="0.86"/>' +
+          '<path d="M160 175 C158.5 163, 157 149, 160 133" fill="none" stroke="var(--t-leaf-dark)" stroke-width="3.4" stroke-linecap="round"/>' +
+          '<path d="M160.2 174 C159.5 163, 158 150, 160.6 135" fill="none" stroke="var(--t-leaf-mid)" stroke-width="1.5" stroke-linecap="round"/>' +
+          '<path d="M159 143 C147 141.5, 136.5 135, 133 124 C145 122.5, 156 130, 159 143 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M159 142 C148 139, 138.5 133, 135 124 C146 123.5, 155.5 130.5, 159 142 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M158.5 141 C149 135.5, 141.5 129.5, 137 125 C146 125.2, 154.5 131, 158.5 141 Z" fill="var(--t-leaf-light)"/>' +
+          '<path d="M158 140.5 C150 135.5, 143 130.5, 138 126" fill="none" stroke="var(--t-leaf-dark)" stroke-width="0.9" opacity="0.58" stroke-linecap="round"/>' +
+          '<path d="M151 136 L147.5 131 M146 132 L143 128" fill="none" stroke="var(--t-leaf-dark)" stroke-width="0.75" opacity="0.45" stroke-linecap="round"/>' +
+          '<path d="M160 138.5 C171 136, 182.5 129, 186 118 C174 117.5, 163.5 125.5, 160 138.5 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M160 138 C169.5 132.5, 178 125.5, 183 119 C173.5 119.5, 164.5 126.5, 160 138 Z" fill="var(--t-leaf-light)"/>' +
+          '<path d="M160.5 137 C168.5 131, 175.5 124.5, 180.5 120 C172.5 121.5, 165 127.5, 160.5 137 Z" fill="var(--t-leaf-tip)" opacity="0.88"/>' +
+          '<path d="M161 137 C169 131.5, 176 125.5, 181 120" fill="none" stroke="var(--t-leaf-dark)" stroke-width="0.9" opacity="0.5" stroke-linecap="round"/>' +
+          '<path d="M160 135.5 C158 127, 160 119.5, 163.5 115.5 C164.5 122, 163 129.5, 160 135.5 Z" fill="var(--t-leaf-tip)"/>' +
+          '<circle cx="145" cy="129.5" r="1.7" fill="#FFFFFF" opacity="0.88"/>' +
+          '<circle cx="174" cy="123" r="1.2" fill="#FFFFFF" opacity="0.78"/>' +
         '</g>' +
       '</g>'
     );
@@ -415,30 +450,24 @@
   function buildTreeStage2Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="2">' +
-        '<path d="M154 176 Q158 164 157 148 Q156 132 160 116 L164 116 Q162 133 163 149 Q164 165 167 176 Z" fill="var(--t-bark-mid)"/>' +
-        '<path d="M154 176 Q158 164 157 148 Q156 132 160 116 L161.5 116 Q159 133 160 149 Q160 165 159 176 Z" fill="var(--t-bark-dark)"/>' +
-        '<path d="M158 139 Q146 132 136 124" fill="none" stroke="var(--t-bark-dark)" stroke-width="2.6" stroke-linecap="round"/>' +
-        '<path d="M162 132 Q174 125 184 118" fill="none" stroke="var(--t-bark-mid)" stroke-width="2.4" stroke-linecap="round"/>' +
+        '<path d="M151.5 176 C155 171, 157.5 162, 157 148 C156.5 134, 157.5 122, 160 112 L164 112 C162.5 123, 162.5 135, 163 149 C163.5 163, 165.5 171, 169.5 176 Q160.5 178.5 151.5 176 Z" fill="var(--t-bark-mid)"/>' +
+        '<path d="M151.5 176 C155 171, 157.5 162, 157 148 C156.5 134, 157.5 122, 160 112 L161.6 112 C159.5 123, 159.5 135, 160 149 C160.2 162, 158.5 171, 156 176 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M161 167 C161.2 154, 160.8 140, 161.5 126" fill="none" stroke="var(--t-bark-light)" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>' +
+        '<path d="M158 140 Q146 133, 134 123" fill="none" stroke="var(--t-bark-dark)" stroke-width="2.8" stroke-linecap="round"/>' +
+        '<path d="M162 132 Q174 125, 186 117" fill="none" stroke="var(--t-bark-mid)" stroke-width="2.5" stroke-linecap="round"/>' +
         '<g class="terrarium-foliage">' +
-          '<g>' +
-            '<circle cx="134" cy="123" r="14" fill="var(--t-leaf-dark)"/>' +
-            '<circle cx="127" cy="119" r="10.5" fill="var(--t-leaf-mid)"/>' +
-            '<circle cx="138" cy="115" r="11" fill="var(--t-leaf-light)"/>' +
-            '<circle cx="134" cy="112" r="7" fill="var(--t-leaf-tip)" opacity="0.8"/>' +
-          '</g>' +
-          '<g>' +
-            '<circle cx="185" cy="117" r="13.5" fill="var(--t-leaf-dark)"/>' +
-            '<circle cx="191" cy="113" r="9.5" fill="var(--t-leaf-mid)"/>' +
-            '<circle cx="181" cy="109" r="10.5" fill="var(--t-leaf-light)"/>' +
-            '<circle cx="184" cy="106" r="6.5" fill="var(--t-leaf-tip)" opacity="0.82"/>' +
-          '</g>' +
-          '<g>' +
-            '<circle cx="161" cy="103" r="17" fill="var(--t-leaf-dark)"/>' +
-            '<circle cx="152" cy="99" r="12" fill="var(--t-leaf-mid)"/>' +
-            '<circle cx="168" cy="96" r="12.5" fill="var(--t-leaf-mid)"/>' +
-            '<circle cx="160" cy="92" r="12" fill="var(--t-leaf-light)"/>' +
-            '<circle cx="162" cy="88" r="7" fill="var(--t-leaf-tip)" opacity="0.85"/>' +
-          '</g>' +
+          '<path d="M114 126 C113 116, 122 108, 132 109.5 C140.5 108.5, 149 115, 147.5 125.5 C138 131, 122 131.5, 114 126 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M116.5 122.5 C117 113.5, 125 107.5, 133 109 C140 109, 145.5 114.5, 144.5 122 C136 126, 123.5 126, 116.5 122.5 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="131" cy="114.5" rx="10" ry="4.6" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="133" cy="111.5" rx="5.5" ry="2.4" fill="var(--t-leaf-tip)" opacity="0.82"/>' +
+          '<path d="M171 120 C170 111, 178 103.5, 187.5 104.5 C196.5 104, 204 111, 202.5 120.5 C193 125.5, 179 125.5, 171 120 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M173.5 117 C174 109, 181 103, 188.5 104 C195.5 104.5, 200.5 110, 199.5 117 C191.5 120.5, 180.5 120.5, 173.5 117 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="187" cy="109.5" rx="9.5" ry="4.4" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="188.5" cy="106.5" rx="5" ry="2.2" fill="var(--t-leaf-tip)" opacity="0.82"/>' +
+          '<path d="M137 104.5 C135.5 91, 146.5 81, 160.5 82.5 C175 81.5, 186 91, 184 104.5 C171.5 111, 149 111, 137 104.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M140 100.5 C140.5 89, 150.5 81.5, 161 83 C172.5 82.5, 181.5 90, 180.5 100.5 C169.5 105.5, 150.5 105.5, 140 100.5 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="160.5" cy="90" rx="14" ry="6.2" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="160" cy="86" rx="8" ry="3.2" fill="var(--t-leaf-tip)" opacity="0.88"/>' +
         '</g>' +
       '</g>'
     );
@@ -447,31 +476,33 @@
   function buildTreeStage3Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="3">' +
-        '<path d="M148 176 C154 170, 154 159, 150 148 C147 137, 158 124, 162 110 C163 102, 159 95, 156 89 L161 88 C166 96, 169 105, 167 115 C163 128, 156 138, 159 149 C162 160, 164 170, 171 176 Z" fill="var(--t-bark-mid)"/>' +
-        '<path d="M148 176 C154 170, 154 159, 150 148 C147 137, 158 124, 162 110 L164 111 C160 125, 152 138, 155 150 C158 161, 158 170, 154 176 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M145 176.5 C152 170.5, 153 159, 150 148 C147 137, 158 124, 162 110 C163 102, 159 95, 156 89 L161.5 88 C166.5 96, 169 105, 167 115 C163 128, 156 138, 159 149 C162 160, 165.5 170.5, 174 176.5 Q159.5 179.5 145 176.5 Z" fill="var(--t-bark-mid)"/>' +
+        '<path d="M145 176.5 C152 170.5, 153 159, 150 148 C147 137, 158 124, 162 110 L164 111 C160 125, 152 138, 155 150 C158 161, 158 170, 153 176.5 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M159.5 166 C159 154, 156.5 142, 160 128" fill="none" stroke="var(--t-bark-light)" stroke-width="1.3" stroke-linecap="round" opacity="0.62"/>' +
         '<path d="M153 134 C144 132, 134 129, 126 123" fill="none" stroke="var(--t-bark-dark)" stroke-width="3.2" stroke-linecap="round"/>' +
         '<path d="M164 123 C174 120, 184 117, 192 112" fill="none" stroke="var(--t-bark-mid)" stroke-width="2.8" stroke-linecap="round"/>' +
         '<path d="M160 144 C172 142, 182 138, 191 134" fill="none" stroke="var(--t-bark-dark)" stroke-width="2.6" stroke-linecap="round"/>' +
         '<g class="terrarium-foliage">' +
-          '<path d="M110 126 C110 116, 122 111, 132 114 C141 114, 146 121, 144 128 C134 131, 118 131, 110 126 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M113 123 C114 114, 125 110, 133 113 C140 114, 143 120, 141 124 C131 126, 120 126, 113 123 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="127" cy="117" rx="10" ry="4.5" fill="var(--t-leaf-light)"/>' +
-          '<path d="M174 136 C174 127, 184 123, 194 125 C202 126, 206 132, 204 138 C194 140, 182 140, 174 136 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M177 133 C178 125, 187 122, 195 124 C201 125, 203 130, 201 134 C192 136, 183 136, 177 133 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M108 126 C108 115, 120 110, 131 113 C140.5 113, 146 120.5, 144 128 C134 131.5, 117 131.5, 108 126 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M111.5 122.5 C113 113.5, 124 109.5, 132.5 112.5 C139.5 113.5, 143 119.5, 141 124 C131 126.5, 119 126.5, 111.5 122.5 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="126.5" cy="116.5" rx="10.5" ry="4.6" fill="var(--t-leaf-light)"/>' +
+          '<path d="M174 136.5 C174 127, 184 122.5, 194 125 C202.5 126, 207 132, 204.5 138.5 C194 141, 182 141, 174 136.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M177 133 C178 125, 187 122, 195 124 C201 125, 203.5 130, 201 134 C192 136.5, 183 136.5, 177 133 Z" fill="var(--t-leaf-mid)"/>' +
           '<ellipse cx="189" cy="128" rx="9" ry="4" fill="var(--t-leaf-light)"/>' +
-          '<path d="M174 114 C174 104, 184 99, 194 102 C202 103, 206 109, 204 115 C195 118, 183 118, 174 114 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M177 111 C178 103, 187 99, 195 101 C201 103, 203 108, 200 112 C192 114, 184 114, 177 111 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="189" cy="105" rx="8.5" ry="3.8" fill="var(--t-leaf-light)"/>' +
-          '<path d="M134 94 C134 80, 146 72, 160 74 C174 73, 184 82, 182 95 C168 99, 146 99, 134 94 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M137 90 C138 78, 150 71, 161 73 C173 73, 180 81, 178 90 C166 93, 148 93, 137 90 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="158" cy="80" rx="14" ry="6" fill="var(--t-leaf-light)"/>' +
-          '<ellipse cx="156" cy="77" rx="8" ry="3.2" fill="var(--t-leaf-tip)" opacity="0.8"/>' +
+          '<path d="M173.5 114 C173.5 103.5, 184 98.5, 194.5 101.5 C202.5 103, 206.5 109, 204.5 115.5 C195 118.5, 182.5 118.5, 173.5 114 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M176.5 111 C178 102.5, 187 99, 195 101 C201 103, 203 108, 200.5 112 C192 114.5, 183.5 114.5, 176.5 111 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="189" cy="105" rx="8.8" ry="3.8" fill="var(--t-leaf-light)"/>' +
+          '<path d="M132 94.5 C132 79.5, 145 71, 160 73 C175 72, 185 81.5, 183 95 C169 99.5, 145 99.5, 132 94.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M135.5 90 C137 78, 149 71, 161 73 C173 73, 180.5 81, 179 90 C166.5 93.5, 147.5 93.5, 135.5 90 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="158" cy="80" rx="14.5" ry="6" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="156" cy="76.5" rx="8" ry="3.2" fill="var(--t-leaf-tip)" opacity="0.85"/>' +
           '<g class="t-buds">' +
-            '<circle cx="122" cy="115" r="2.8" fill="var(--t-bloom-main)"/><circle cx="122" cy="114.5" r="1.1" fill="var(--t-bloom-core)"/>' +
-            '<circle cx="147" cy="79" r="3.0" fill="var(--t-bloom-main)"/><circle cx="147" cy="78.5" r="1.2" fill="var(--t-bloom-core)"/>' +
-            '<circle cx="166" cy="77" r="2.8" fill="var(--t-bloom-soft)"/><circle cx="166" cy="76.5" r="1.1" fill="var(--t-bloom-core)"/>' +
-            '<circle cx="192" cy="103" r="2.7" fill="var(--t-bloom-main)"/><circle cx="192" cy="102.5" r="1.0" fill="var(--t-bloom-core)"/>' +
-            '<circle cx="188" cy="127" r="2.7" fill="var(--t-bloom-soft)"/><circle cx="188" cy="126.5" r="1.0" fill="var(--t-bloom-core)"/>' +
+            buildFloralBudSvg(120, 115.5, -14, 'var(--t-bloom-main)', 'var(--t-bloom-soft)') +
+            buildFloralBudSvg(146, 78, -10, 'var(--t-bloom-main)', 'var(--t-bloom-soft)') +
+            buildFloralBudSvg(166, 75.5, 10, 'var(--t-bloom-soft)', '#FFFFFF') +
+            buildFloralBudSvg(156, 86, 0, 'var(--t-bloom-main)', 'var(--t-bloom-soft)') +
+            buildFloralBudSvg(192, 102.5, 16, 'var(--t-bloom-main)', 'var(--t-bloom-soft)') +
+            buildFloralBudSvg(189, 126.5, 12, 'var(--t-bloom-soft)', '#FFFFFF') +
           '</g>' +
         '</g>' +
       '</g>'
@@ -479,47 +510,56 @@
   }
 
   function blossomRosette(cx, cy, r) {
-    var d = r * 0.85;
-    return (
-      '<g>' +
-        '<circle cx="' + cx + '" cy="' + (cy - d) + '" r="' + r + '" fill="var(--t-bloom-soft)"/>' +
-        '<circle cx="' + (cx + d) + '" cy="' + (cy - d * 0.2) + '" r="' + r + '" fill="var(--t-bloom-main)"/>' +
-        '<circle cx="' + (cx - d) + '" cy="' + (cy - d * 0.2) + '" r="' + r + '" fill="var(--t-bloom-main)"/>' +
-        '<circle cx="' + (cx + d * 0.55) + '" cy="' + (cy + d * 0.75) + '" r="' + r + '" fill="var(--t-bloom-soft)"/>' +
-        '<circle cx="' + (cx - d * 0.55) + '" cy="' + (cy + d * 0.75) + '" r="' + r + '" fill="var(--t-bloom-soft)"/>' +
-        '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.55) + '" fill="var(--t-bloom-core)"/>' +
-      '</g>'
-    );
+    var out = '<g>';
+    out += '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 1.48).toFixed(2) + '" fill="var(--t-leaf-dark)" opacity="0.28"/>';
+    var petalAngles = [-90, -18, 54, 126, 198];
+    var dist = r * 0.72;
+    var prx = (r * 0.68).toFixed(2);
+    var pry = (r * 0.92).toFixed(2);
+    for (var i = 0; i < petalAngles.length; i++) {
+      var deg = petalAngles[i];
+      var rad = (deg * Math.PI) / 180;
+      var px = (cx + Math.cos(rad) * dist).toFixed(2);
+      var py = (cy + Math.sin(rad) * dist).toFixed(2);
+      var fill = (i % 2 === 0) ? 'var(--t-bloom-main)' : 'var(--t-bloom-soft)';
+      out += '<ellipse cx="' + px + '" cy="' + py + '" rx="' + prx + '" ry="' + pry + '" transform="rotate(' + (deg + 90) + ' ' + px + ' ' + py + ')" fill="' + fill + '"/>';
+    }
+    out += '<circle cx="' + cx + '" cy="' + cy + '" r="' + (r * 0.56).toFixed(2) + '" fill="var(--t-bloom-core)"/>';
+    out += '<circle cx="' + (cx - r * 0.14).toFixed(2) + '" cy="' + (cy - r * 0.14).toFixed(2) + '" r="' + Math.max(0.7, r * 0.2).toFixed(2) + '" fill="#FFFFFF" opacity="0.72"/>';
+    out += '</g>';
+    return out;
   }
 
   function buildTreeStage4Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="4">' +
-        '<path d="M144 176 C152 170, 152 157, 148 144 C144 131, 156 116, 161 100 C162 92, 159 86, 156 80 L163 79 C168 88, 170 98, 167 110 C162 125, 155 135, 159 148 C163 160, 167 170, 176 176 Z" fill="var(--t-bark-mid)"/>' +
-        '<path d="M144 176 C152 170, 152 157, 148 144 C144 131, 156 116, 161 100 L163 102 C159 117, 150 132, 154 146 C158 159, 157 170, 151 176 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M141 176.5 C150 170.5, 151.5 157, 148 144 C144 131, 156 116, 161 100 C162 92, 159 86, 156 80 L163 79 C168 88, 170 98, 167 110 C162 125, 155 135, 159 148 C163 160, 168 170.5, 178 176.5 Q159.5 180 141 176.5 Z" fill="var(--t-bark-mid)"/>' +
+        '<path d="M141 176.5 C150 170.5, 151.5 157, 148 144 C144 131, 156 116, 161 100 L163 102 C159 117, 150 132, 154 146 C158 159, 157 170.5, 150 176.5 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M159 166 C159.5 153, 157.5 140, 161 124" fill="none" stroke="var(--t-bark-light)" stroke-width="1.4" stroke-linecap="round" opacity="0.65"/>' +
         '<path d="M151 130 C140 128, 128 124, 118 117" fill="none" stroke="var(--t-bark-dark)" stroke-width="3.5" stroke-linecap="round"/>' +
         '<path d="M164 117 C176 114, 188 109, 198 102" fill="none" stroke="var(--t-bark-mid)" stroke-width="3.2" stroke-linecap="round"/>' +
         '<path d="M159 141 C172 138, 185 134, 195 128" fill="none" stroke="var(--t-bark-dark)" stroke-width="2.8" stroke-linecap="round"/>' +
         '<g class="terrarium-foliage">' +
-          '<path d="M104 120 C104 108, 116 102, 128 105 C139 105, 145 113, 142 122 C131 125, 114 125, 104 120 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M107 116 C109 107, 120 102, 130 105 C138 106, 141 113, 138 118 C128 120, 116 120, 107 116 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="123" cy="110" rx="11" ry="4.5" fill="var(--t-leaf-light)"/>' +
-          '<path d="M174 131 C174 121, 186 116, 197 119 C206 120, 211 127, 208 134 C197 137, 184 137, 174 131 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M177 128 C179 120, 189 116, 198 118 C204 120, 207 125, 204 130 C195 132, 185 132, 177 128 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M102 120 C102 107.5, 115 101.5, 128 104.5 C139 105, 145.5 113, 142.5 122 C131 125.5, 113 125.5, 102 120 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M106 116 C108 106.5, 120 101.5, 130 104.5 C138 106, 141 113, 138 118 C128 120.5, 115 120.5, 106 116 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="122.5" cy="110" rx="11.5" ry="4.5" fill="var(--t-leaf-light)"/>' +
+          '<path d="M174 131.5 C174 121, 186 116, 197.5 119 C206.5 120, 211.5 127, 208.5 134 C197 137.5, 184 137.5, 174 131.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M177 128 C179 120, 189 116, 198 118 C204 120, 207 125, 204 130 C195 132.5, 185 132.5, 177 128 Z" fill="var(--t-leaf-mid)"/>' +
           '<ellipse cx="191" cy="122" rx="10" ry="4" fill="var(--t-leaf-light)"/>' +
-          '<path d="M172 106 C172 95, 184 89, 196 92 C206 94, 211 101, 208 108 C197 111, 183 111, 172 106 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M175 103 C177 94, 188 89, 197 92 C204 94, 207 99, 204 104 C194 106, 184 106, 175 103 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M172 106.5 C172 95, 184 89, 196 92 C206 94, 211 101, 208 108.5 C197 111.5, 183 111.5, 172 106.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M175 103 C177 94, 188 89, 197 92 C204 94, 207 99, 204 104 C194 106.5, 184 106.5, 175 103 Z" fill="var(--t-leaf-mid)"/>' +
           '<ellipse cx="190" cy="97" rx="10" ry="4" fill="var(--t-leaf-light)"/>' +
-          '<path d="M128 86 C128 70, 144 61, 160 63 C176 62, 189 72, 187 87 C171 92, 143 92, 128 86 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M132 82 C133 69, 147 61, 161 63 C175 63, 184 72, 182 82 C168 86, 145 86, 132 82 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="158" cy="70" rx="16" ry="6.5" fill="var(--t-leaf-light)"/>' +
-          blossomRosette(145, 70, 3.2) +
-          blossomRosette(166, 67, 3.4) +
-          blossomRosette(176, 78, 2.9) +
-          blossomRosette(119, 111, 3.1) +
-          blossomRosette(132, 108, 2.7) +
+          '<path d="M127 86.5 C127 69.5, 144 60.5, 160 62.5 C176 61.5, 190 72, 188 87.5 C171.5 92.5, 142.5 92.5, 127 86.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M131 82 C132.5 68.5, 147 61, 161 63 C175 63, 184.5 72, 182.5 82.5 C168 86.5, 144.5 86.5, 131 82 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="158" cy="70" rx="16.5" ry="6.5" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="157" cy="66.5" rx="9" ry="3.2" fill="var(--t-leaf-tip)" opacity="0.8"/>' +
+          blossomRosette(144, 70, 3.3) +
+          blossomRosette(166, 67, 3.5) +
+          blossomRosette(176, 78.5, 2.9) +
+          blossomRosette(118, 111, 3.2) +
+          blossomRosette(131.5, 108, 2.7) +
           blossomRosette(190, 96, 3.2) +
-          blossomRosette(200, 102, 2.7) +
+          blossomRosette(200.5, 102, 2.7) +
           blossomRosette(192, 123, 3.0) +
         '</g>' +
         '<g class="t-petals" aria-hidden="true">' +
@@ -528,6 +568,8 @@
           '<ellipse class="t-petal t-petal-3" cx="144" cy="150" rx="2.5" ry="1.4" fill="var(--t-bloom-soft)"/>' +
           '<ellipse class="t-petal t-petal-4" cx="182" cy="148" rx="2.4" ry="1.4" fill="var(--t-bloom-main)"/>' +
         '</g>' +
+        '<ellipse cx="143" cy="178" rx="2.4" ry="1.3" fill="var(--t-bloom-soft)" opacity="0.9"/>' +
+        '<ellipse cx="179" cy="177.5" rx="2.2" ry="1.2" fill="var(--t-bloom-main)" opacity="0.9"/>' +
       '</g>'
     );
   }
@@ -535,38 +577,48 @@
   function buildTreeStage5Svg() {
     return (
       '<g class="terrarium-tree" data-tree-stage="5">' +
-        '<path d="M140 177 C149 171, 151 156, 149 140 C147 124, 152 106, 156 88 L167 88 C168 106, 171 124, 170 142 C169 158, 172 171, 181 177 Q160 181 140 177 Z" fill="var(--t-bark-mid)"/>' +
-        '<path d="M140 177 C149 171, 151 156, 149 140 C147 124, 152 106, 156 88 L160 88 C156 107, 154 125, 156 142 C157 158, 155 171, 148 177 Z" fill="var(--t-bark-dark)"/>' +
-        '<path d="M161 168 C162 150, 161 128, 162 106" fill="none" stroke="var(--t-bark-light)" stroke-width="2" stroke-linecap="round" opacity="0.65"/>' +
+        '<path d="M137 177.5 C147 171.5, 150.5 156, 148.5 140 C146.5 124, 152 106, 156 88 L167.5 88 C168 106, 171 124, 170 142 C169 158, 173 171.5, 183 177.5 Q160 181.5 137 177.5 Z" fill="var(--t-bark-mid)"/>' +
+        '<path d="M137 177.5 C147 171.5, 150.5 156, 148.5 140 C146.5 124, 152 106, 156 88 L160 88 C156 107, 154 125, 156 142 C157 158, 154.5 171.5, 146 177.5 Z" fill="var(--t-bark-dark)"/>' +
+        '<path d="M161 169 C162.5 151, 161 129, 162.5 106" fill="none" stroke="var(--t-bark-light)" stroke-width="2" stroke-linecap="round" opacity="0.68"/>' +
+        '<path d="M155 173 C152 167, 153 160, 152 153" fill="none" stroke="var(--t-bark-dark)" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>' +
+        '<path d="M166 173.5 C168 167, 166.5 160, 167 152" fill="none" stroke="var(--t-bark-dark)" stroke-width="1.2" stroke-linecap="round" opacity="0.5"/>' +
         '<path d="M153 122 C138 118, 124 112, 112 103" fill="none" stroke="var(--t-bark-dark)" stroke-width="4" stroke-linecap="round"/>' +
         '<path d="M166 116 C181 112, 194 106, 206 97" fill="none" stroke="var(--t-bark-mid)" stroke-width="3.8" stroke-linecap="round"/>' +
         '<path d="M155 102 C144 92, 136 84, 128 76" fill="none" stroke="var(--t-bark-dark)" stroke-width="3" stroke-linecap="round"/>' +
         '<path d="M165 100 C176 90, 184 82, 192 75" fill="none" stroke="var(--t-bark-mid)" stroke-width="3" stroke-linecap="round"/>' +
         '<g class="terrarium-foliage">' +
-          '<path d="M98 109 C98 94, 114 86, 128 90 C138 91, 146 99, 142 110 C128 114, 110 114, 98 109 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M102 105 C104 93, 118 87, 130 90 C138 92, 141 99, 138 106 C125 108, 112 108, 102 105 Z" fill="var(--t-leaf-mid)"/>' +
+          // Subtle deep rear foliage silhouette for layered botanical depth
+          '<path d="M110 88 C110 72, 134 61, 160 63 C186 61, 210 72, 208 88 C188 94, 130 94, 110 88 Z" fill="var(--t-leaf-dark)" opacity="0.72"/>' +
+          // Left lower pad
+          '<path d="M97 109.5 C97 94, 114 86, 128 90 C138.5 91, 146 99, 142 110 C128 114.5, 109.5 114.5, 97 109.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M101.5 105 C103.5 93, 118 87, 130 90 C138 92, 141 99, 138 106 C125 108.5, 111.5 108.5, 101.5 105 Z" fill="var(--t-leaf-mid)"/>' +
           '<ellipse cx="120" cy="97" rx="12" ry="5" fill="var(--t-leaf-light)"/>' +
-          '<path d="M178 106 C178 92, 192 84, 206 88 C216 90, 222 98, 218 108 C206 112, 190 112, 178 106 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M181 102 C184 91, 196 86, 206 88 C214 91, 217 97, 214 103 C203 106, 191 106, 181 102 Z" fill="var(--t-leaf-mid)"/>' +
+          // Right mid pad
+          '<path d="M177 106.5 C177 92, 192 84, 206 88 C216 90, 222.5 98, 218.5 108 C206 112.5, 189.5 112.5, 177 106.5 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M180.5 102 C183.5 91, 196 86, 206 88 C214 91, 217 97, 214 103 C203 106, 190.5 106, 180.5 102 Z" fill="var(--t-leaf-mid)"/>' +
           '<ellipse cx="199" cy="95" rx="12" ry="4.8" fill="var(--t-leaf-light)"/>' +
-          '<path d="M116 83 C116 64, 136 52, 160 54 C184 52, 204 64, 202 83 C184 89, 136 89, 116 83 Z" fill="var(--t-leaf-dark)"/>' +
-          '<path d="M120 79 C122 63, 140 53, 160 55 C180 54, 196 63, 196 79 C179 84, 139 84, 120 79 Z" fill="var(--t-leaf-mid)"/>' +
-          '<ellipse cx="159" cy="64" rx="22" ry="8.5" fill="var(--t-leaf-light)"/>' +
-          '<ellipse cx="158" cy="60" rx="12" ry="4.2" fill="var(--t-leaf-tip)" opacity="0.85"/>' +
-          blossomRosette(142, 62, 3.3) +
-          blossomRosette(162, 57, 3.6) +
-          blossomRosette(179, 66, 3.2) +
-          blossomRosette(130, 74, 3.0) +
+          // Upper-left crown cushion
+          '<path d="M114 85 C115 70, 128 63, 141 66 C150 67, 155 75, 152 84 C140 87.5, 124 87.5, 114 85 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M117.5 81.5 C119 69.5, 130 63.5, 141 66 C148 67.5, 151 74, 148.5 80.5 C138 83.5, 126 83.5, 117.5 81.5 Z" fill="var(--t-leaf-mid)"/>' +
+          // Grand central apex crown
+          '<path d="M120 79 C120 60, 139 49.5, 161 51.5 C183 50, 201 61, 199 79.5 C182 85.5, 139 85.5, 120 79 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M124 75 C126 59.5, 142.5 50.5, 161 52.5 C179.5 51.5, 194.5 60.5, 194 75 C178 80.5, 142 80.5, 124 75 Z" fill="var(--t-leaf-mid)"/>' +
+          '<ellipse cx="160" cy="61.5" rx="22" ry="8.5" fill="var(--t-leaf-light)"/>' +
+          '<ellipse cx="159" cy="57.5" rx="12" ry="4.2" fill="var(--t-leaf-tip)" opacity="0.88"/>' +
+          blossomRosette(142, 61, 3.3) +
+          blossomRosette(162, 56, 3.6) +
+          blossomRosette(180, 65, 3.2) +
+          blossomRosette(129, 73.5, 3.0) +
           blossomRosette(190, 76, 3.0) +
           blossomRosette(112, 97, 3.2) +
           blossomRosette(126, 94, 2.8) +
           blossomRosette(195, 95, 3.2) +
           blossomRosette(208, 98, 2.8) +
           '<g class="t-milestone-extras" aria-hidden="true">' +
-            blossomRosette(152, 74, 2.9) +
-            blossomRosette(171, 74, 2.9) +
-            '<circle cx="137" cy="99" r="2.6" fill="var(--t-bloom-core)"/>' +
-            '<circle cx="183" cy="97" r="2.6" fill="var(--t-bloom-core)"/>' +
+            blossomRosette(152, 72.5, 2.9) +
+            blossomRosette(171, 72.5, 2.9) +
+            '<circle cx="137" cy="99" r="2.5" fill="var(--t-bloom-core)"/>' +
+            '<circle cx="183" cy="97" r="2.5" fill="var(--t-bloom-core)"/>' +
           '</g>' +
         '</g>' +
         '<g class="t-petals" aria-hidden="true">' +
@@ -580,8 +632,9 @@
           '<circle class="t-firefly t-firefly-4" cx="184" cy="112" r="2.1" fill="var(--t-firefly)"/>' +
           '<circle class="t-firefly t-firefly-5" cx="158" cy="150" r="1.8" fill="var(--t-firefly)"/>' +
         '</g>' +
-        '<circle cx="138" cy="178" r="2.0" fill="var(--t-bloom-soft)"/>' +
-        '<circle cx="184" cy="178" r="2.0" fill="var(--t-bloom-main)"/>' +
+        '<ellipse cx="136" cy="178.5" rx="2.3" ry="1.2" fill="var(--t-bloom-soft)" opacity="0.92"/>' +
+        '<ellipse cx="184.5" cy="178" rx="2.4" ry="1.3" fill="var(--t-bloom-main)" opacity="0.92"/>' +
+        '<ellipse cx="174" cy="180" rx="1.9" ry="1.1" fill="var(--t-bloom-soft)" opacity="0.86"/>' +
       '</g>'
     );
   }
@@ -589,82 +642,122 @@
   function buildSceneSvg() {
     return (
       '<svg class="terrarium-svg" viewBox="0 0 320 220" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">' +
-        // 1. Outside Sky Window Backdrop (behind the sealed glass dome)
+        // 1. Outside Sky Window Backdrop (behind the sealed glass dome, bleeding seamlessly across wide companion cards)
         '<g class="t-backdrop">' +
-          '<rect x="-180" y="-20" width="680" height="260" fill="var(--t-sky-top)"/>' +
-          '<rect x="-180" y="70" width="680" height="84" fill="var(--t-sky-mid)"/>' +
-          '<rect x="-180" y="128" width="680" height="92" fill="var(--t-sky-low)"/>' +
+          '<rect x="-220" y="-60" width="760" height="340" fill="var(--t-sky-top)"/>' +
+          '<rect x="-220" y="66" width="760" height="72" fill="var(--t-sky-mid)"/>' +
+          '<rect x="-220" y="106" width="760" height="24" fill="var(--t-sky-low)" opacity="0.48"/>' +
+          '<rect x="-220" y="128" width="760" height="78" fill="var(--t-sky-low)"/>' +
 
-          // Sun (Dawn / Day / Dusk)
+          // Sun (Dawn / Day / Dusk - positioned via CSS translate on .t-sun-group)
           '<g class="t-sun-group">' +
-            '<circle cx="60" cy="48" r="26" fill="var(--t-sun-halo)" opacity="0.28"/>' +
-            '<circle cx="60" cy="48" r="18" fill="var(--t-sun-halo)" opacity="0.46"/>' +
-            '<circle cx="60" cy="48" r="12" fill="var(--t-sun)"/>' +
+            '<circle cx="60" cy="48" r="28" fill="var(--t-sun-halo)" opacity="0.22"/>' +
+            '<circle cx="60" cy="48" r="19" fill="var(--t-sun-halo)" opacity="0.44"/>' +
+            '<circle cx="60" cy="48" r="12.2" fill="var(--t-sun)"/>' +
+            '<path d="M53.2 44.5 A8.5 8.5 0 0 1 63.5 39.8" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.38"/>' +
           '</g>' +
 
-          // Crescent Moon & Stars (Night - positioned clear of horizon clouds)
+          // Crescent Moon & Stars (Night - clear of all cloud silhouettes & dome finial)
           '<g class="t-night-group">' +
-            '<circle cx="72" cy="30" r="18" fill="var(--t-moon)" opacity="0.14"/>' +
-            '<path d="M74 19 A11 11 0 1 0 83 36 A9.2 9.2 0 1 1 74 19 Z" fill="var(--t-moon)"/>' +
-            '<circle class="t-star t-star-1" cx="24" cy="24" r="1.5" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-2" cx="108" cy="20" r="1.3" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-3" cx="250" cy="24" r="1.6" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-1" cx="286" cy="20" r="1.4" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-2" cx="300" cy="54" r="1.2" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-3" cx="36" cy="76" r="1.2" fill="var(--t-star)"/>' +
-            '<circle class="t-star t-star-1" cx="272" cy="72" r="1.3" fill="var(--t-star)"/>' +
+            '<circle cx="72" cy="24" r="17" fill="var(--t-moon)" opacity="0.10"/>' +
+            '<circle cx="72" cy="24" r="12.5" fill="var(--t-moon)" opacity="0.16"/>' +
+            '<path d="M74 13.5 A10.5 10.5 0 1 0 82.5 30 A8.8 8.8 0 1 1 74 13.5 Z" fill="var(--t-moon)"/>' +
+            '<path class="t-star t-star-1" d="M24 16 L25.2 19.3 L28.5 20.5 L25.2 21.7 L24 25 L22.8 21.7 L19.5 20.5 L22.8 19.3 Z" fill="var(--t-star)"/>' +
+            '<path class="t-star t-star-2" d="M286 14 L287.1 17 L290 18.1 L287.1 19.2 L286 22.2 L284.9 19.2 L282 18.1 L284.9 17 Z" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-3" cx="-14" cy="34" r="1.4" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-2" cx="110" cy="18" r="1.3" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-1" cx="123" cy="43" r="1.1" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-3" cx="248" cy="22" r="1.5" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-2" cx="312" cy="46" r="1.3" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-1" cx="342" cy="28" r="1.4" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-3" cx="34" cy="76" r="1.2" fill="var(--t-star)"/>' +
+            '<circle class="t-star t-star-1" cx="274" cy="74" r="1.3" fill="var(--t-star)"/>' +
           '</g>' +
 
-          // Distant & Mid Rolling Horizon Hills
-          '<path d="M-180 166 Q30 132 160 156 T500 152 L500 240 L-180 240 Z" fill="var(--t-hill-far)"/>' +
-          '<path d="M-180 182 Q70 166 175 180 T500 174 L500 240 L-180 240 Z" fill="var(--t-hill-near)"/>' +
+          // Layered Distant Mountain Range + Atmospheric Ridge Depth + Near Rolling Horizon
+          '<path d="M-220 156 Q-75 130 48 148 Q125 160 198 152 Q305 136 420 148 L540 144 L540 240 L-220 240 Z" fill="var(--t-hill-far)" opacity="0.45"/>' +
+          '<path d="M-220 164 Q-40 136 62 152 Q122 162 175 158 Q250 144 334 150 Q425 142 540 154 L540 240 L-220 240 Z" fill="var(--t-hill-far)"/>' +
+          '<path d="M-220 182 Q-35 162 66 173 Q132 181 196 178 Q284 166 376 174 Q455 168 540 176 L540 240 L-220 240 Z" fill="var(--t-hill-near)"/>' +
+          '<path d="M-220 189 Q10 177 160 185 Q310 177 540 187 L540 240 L-220 240 Z" fill="var(--t-shadow)" opacity="0.06"/>' +
+          // Quiet distant horizon botanical ridge tufts framing left & right flanks
+          '<path d="M16 171 C16 165, 24 163, 29 166 C33 162, 41 163, 43 169 C48 167, 54 169, 55 174 L16 174 Z" fill="var(--t-hill-near)"/>' +
+          '<path d="M266 174 C267 168, 274 166, 279 169 C283 164, 292 165, 295 171 C299 169, 305 171, 306 176 L266 176 Z" fill="var(--t-hill-near)"/>' +
 
-          // Outside Clouds (partly_cloudy / cloudy / rain / storm)
+          // Sculpted Two-Tone Outside Clouds (partly_cloudy / cloudy / rain / storm)
           '<g class="t-clouds">' +
             '<g class="t-cloud-a">' +
-              '<path d="M18 54 H72 C77 54 80 50 80 46 C80 41 76 38 71 38 C69 31 62 27 54 27 C45 27 38 33 36 40 C30 39 24 43 24 49 C20 49 18 51 18 54 Z" fill="var(--t-cloud)"/>' +
+              '<path d="M6 60 H60 C65 60 68 56 68 52 C68 47 64 44 59 44 C57 37 50 33 42 33 C33 33 26 39 24 46 C18 45 12 49 12 55 C8 55 6 57 6 60 Z" fill="var(--t-cloud)"/>' +
+              '<path d="M8 60 H60 C64 60 67 57 67.5 54 C60 56.5 22 57 8 56 Z" fill="var(--t-cloud-alt)" opacity="0.65"/>' +
             '</g>' +
             '<g class="t-cloud-b">' +
-              '<path d="M236 62 H296 C301 62 305 58 305 53 C305 48 300 44 295 45 C292 37 284 32 275 32 C266 32 259 38 257 46 C250 45 244 49 243 55 C239 55 236 58 236 62 Z" fill="var(--t-cloud-alt)"/>' +
+              '<path d="M242 66 H302 C307 66 311 62 311 57 C311 52 306 48 301 49 C298 41 290 36 281 36 C272 36 265 42 263 50 C256 49 250 53 249 59 C245 59 242 62 242 66 Z" fill="var(--t-cloud-alt)"/>' +
+              '<path d="M244 63 H299 C304 63 308 60 309 56 C306 50 301 48 296 49 C293 41 286 37 279 37 C271 37 265 43 263 50 C257 49 251 53 250 58 Z" fill="var(--t-cloud)" opacity="0.82"/>' +
             '</g>' +
             '<g class="t-cloud-a t-cloud-extra">' +
-              '<path d="M210 38 H262 C266 38 269 35 269 31 C269 27 265 24 261 24 C259 18 253 15 246 15 C239 15 233 19 231 25 C225 25 220 28 219 33 C214 33 210 35 210 38 Z" fill="var(--t-cloud)"/>' +
+              '<path d="M210 39 H262 C266 39 269 36 269 32 C269 28 265 25 261 25 C259 19 253 16 246 16 C239 16 233 20 231 26 C225 26 220 29 219 34 C214 34 210 36 210 39 Z" fill="var(--t-cloud)"/>' +
+              '<path d="M212 39 H262 C265 39 268 37 268.5 34.5 C256 36.5 225 36.5 212 36 Z" fill="var(--t-cloud-alt)" opacity="0.58"/>' +
             '</g>' +
-            '<path class="t-storm-bolt" d="M52 57 L46 69 H53 L48 80" fill="none" stroke="var(--t-storm-bolt)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+            '<path class="t-storm-bolt" d="M40 62 L34 74 H41 L36 85" fill="none" stroke="var(--t-storm-bolt)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
           '</g>' +
 
           // Outside Mist Ribbons (fog)
           '<g class="t-fog" aria-hidden="true">' +
-            '<rect class="t-fog-band t-fog-a" x="-20" y="138" width="110" height="8" rx="4" fill="var(--t-fog)" opacity="0.55"/>' +
-            '<rect class="t-fog-band t-fog-b" x="216" y="146" width="124" height="8" rx="4" fill="var(--t-fog)" opacity="0.5"/>' +
-            '<rect class="t-fog-band t-fog-a" x="-10" y="160" width="96" height="7" rx="3.5" fill="var(--t-fog)" opacity="0.45"/>' +
+            '<rect class="t-fog-band t-fog-a" x="-34" y="138" width="122" height="7.5" rx="3.75" fill="var(--t-fog)" opacity="0.56"/>' +
+            '<rect class="t-fog-band t-fog-b" x="220" y="146" width="136" height="7.5" rx="3.75" fill="var(--t-fog)" opacity="0.52"/>' +
+            '<rect class="t-fog-band t-fog-a" x="-16" y="160" width="102" height="6.5" rx="3.25" fill="var(--t-fog)" opacity="0.46"/>' +
+            '<rect class="t-fog-band t-fog-b" x="234" y="166" width="104" height="6.5" rx="3.25" fill="var(--t-fog)" opacity="0.42"/>' +
           '</g>' +
 
           // Outside Rain & Snow
           buildRainLayerSvg() +
           buildSnowLayerSvg() +
 
-          // Grounded Table Ledge
-          '<rect x="-180" y="196" width="680" height="48" fill="var(--t-ledge)"/>' +
-          '<line x1="-180" y1="196" x2="500" y2="196" stroke="var(--t-ledge-line)" stroke-width="1.2"/>' +
+          // Architectural Windowsill / Study Desk Ledge
+          '<rect x="-220" y="196" width="760" height="84" fill="var(--t-ledge)"/>' +
+          '<rect x="-220" y="196" width="760" height="2" fill="#FFFFFF" opacity="0.34"/>' +
+          '<line x1="-220" y1="196" x2="540" y2="196" stroke="var(--t-ledge-line)" stroke-width="1.2"/>' +
+          '<rect x="-220" y="206" width="760" height="3.5" fill="var(--t-shadow)" opacity="0.07"/>' +
+          '<line x1="-220" y1="206" x2="540" y2="206" stroke="var(--t-ledge-line)" stroke-width="0.9" opacity="0.72"/>' +
         '</g>' +
 
-        // 2. Isometric Walnut Pedestal & Sculpted Moss Terrarium Base
+        // 2. Faceted Isometric Walnut Pedestal & Micro-Textured Moss Terrarium Base
         '<g class="terrarium-base">' +
-          '<ellipse cx="160" cy="204" rx="76" ry="8.5" fill="var(--t-shadow)" opacity="0.24"/>' +
-          '<path d="M90 190 L94 200 Q160 211 226 200 L230 190 Z" fill="var(--t-wood-dark)"/>' +
+          '<ellipse cx="160" cy="204.5" rx="80" ry="8.5" fill="var(--t-shadow)" opacity="0.15"/>' +
+          '<ellipse cx="160" cy="203.5" rx="66" ry="5.5" fill="var(--t-shadow)" opacity="0.22"/>' +
+          '<path d="M94 195 L98 202 Q160 212 222 202 L226 195 Z" fill="var(--t-wood-dark)"/>' +
+          '<path d="M90 189 L94 198 Q160 209 226 198 L230 189 Z" fill="var(--t-wood-mid)"/>' +
+          '<path d="M90 189 L94 198 Q126 205 156 205 L156 194 Q122 194 90 189 Z" fill="var(--t-wood-dark)" opacity="0.76"/>' +
+          '<path d="M174 194 Q205 193.5 230 189 L226 198 Q204 203.5 174 204.5 Z" fill="var(--t-wood-light)" opacity="0.26"/>' +
+          '<path d="M114 193 L115.5 200 M138 195.5 L139 203 M184 195.5 L183 203 M208 193 L206.5 200" fill="none" stroke="var(--t-wood-stroke)" stroke-width="1" stroke-linecap="round" opacity="0.45"/>' +
           '<path d="M88 186 Q160 197 232 186 L230 191 Q160 202 90 191 Z" fill="var(--t-wood-mid)"/>' +
-          '<ellipse cx="160" cy="185" rx="72" ry="13" fill="var(--t-wood-light)" stroke="var(--t-wood-stroke)" stroke-width="1.2"/>' +
-          '<ellipse cx="160" cy="184" rx="64" ry="10.5" fill="var(--t-soil-dark)"/>' +
+          '<path d="M89 187 Q122 193 152 194 L152 197 Q121 196 90 190 Z" fill="var(--t-wood-light)" opacity="0.34"/>' +
+          '<ellipse cx="160" cy="185" rx="73" ry="13" fill="var(--t-wood-light)" stroke="var(--t-wood-stroke)" stroke-width="1.2"/>' +
+          '<ellipse cx="160" cy="184.8" rx="67.5" ry="11.4" fill="none" stroke="var(--t-wood-dark)" stroke-width="1" opacity="0.52"/>' +
+          '<ellipse cx="160" cy="184" rx="64" ry="10.2" fill="var(--t-soil-dark)"/>' +
           '<path d="M97 183 Q160 194 223 183 Q160 189 97 183 Z" fill="var(--t-soil-mid)"/>' +
-          '<path d="M100 183 C112 169, 140 165, 162 167 C188 164, 210 170, 220 183 Q160 192 100 183 Z" fill="var(--t-moss-dark)"/>' +
-          '<path d="M106 184 C120 171, 146 168, 162 170 C182 168, 202 173, 214 184 Q160 191 106 184 Z" fill="var(--t-moss-mid)"/>' +
-          '<ellipse cx="144" cy="179" rx="22" ry="5.5" fill="var(--t-moss-light)" opacity="0.85"/>' +
-          '<ellipse cx="182" cy="180" rx="16" ry="4.5" fill="var(--t-moss-light)" opacity="0.72"/>' +
-          '<ellipse cx="120" cy="182" rx="6.2" ry="3.5" fill="var(--t-pebble-1)"/>' +
-          '<ellipse cx="129" cy="184" rx="4.0" ry="2.4" fill="var(--t-pebble-2)"/>' +
-          '<ellipse cx="199" cy="182" rx="5.8" ry="3.2" fill="var(--t-pebble-1)"/>' +
-          '<ellipse cx="191" cy="184.5" rx="3.4" ry="2.1" fill="var(--t-pebble-3)"/>' +
+          '<circle cx="111" cy="186" r="1.1" fill="var(--t-pebble-2)" opacity="0.55"/>' +
+          '<circle cx="152" cy="190" r="1.0" fill="var(--t-pebble-3)" opacity="0.6"/>' +
+          '<circle cx="169" cy="189.5" r="1.2" fill="var(--t-pebble-2)" opacity="0.55"/>' +
+          '<circle cx="209" cy="186" r="1.0" fill="var(--t-pebble-3)" opacity="0.55"/>' +
+          // Sculpted 3-tier botanical moss cushion
+          '<path d="M100 183 C110 171, 126 167.5, 138 168.5 C146 165, 160 165, 174 167.5 C192 164.5, 210 170, 220 183 Q160 192 100 183 Z" fill="var(--t-moss-dark)"/>' +
+          '<path d="M105 184 C117 172.5, 134 169.5, 148 171 C156 168.5, 169 169, 180 171 C196 170, 206 174.5, 215 184 Q160 191 105 184 Z" fill="var(--t-moss-mid)"/>' +
+          '<ellipse cx="143" cy="178.5" rx="21" ry="5.2" fill="var(--t-moss-light)" opacity="0.86"/>' +
+          '<ellipse cx="183" cy="179.5" rx="16" ry="4.4" fill="var(--t-moss-light)" opacity="0.74"/>' +
+          '<circle cx="136" cy="175" r="1.4" fill="var(--t-moss-light)" opacity="0.82"/>' +
+          '<circle cx="141" cy="174.2" r="1.1" fill="var(--t-moss-dark)" opacity="0.4"/>' +
+          '<circle cx="178" cy="175.5" r="1.3" fill="var(--t-moss-light)" opacity="0.78"/>' +
+          // Botanical micro-ferns & grass blades flanking the moss cushion
+          '<path d="M109 180 C106 175.5, 107.5 171.5, 110.5 170 C111.5 173.5, 110.5 177.5, 109 180 Z" fill="var(--t-leaf-dark)"/>' +
+          '<path d="M111 180.5 C112 175.5, 114.5 172.5, 117 172.5 C116 176, 113.5 179, 111 180.5 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M207 180 C205.5 176, 207 172.5, 209.5 171.5 C210.5 174.5, 209 178, 207 180 Z" fill="var(--t-leaf-mid)"/>' +
+          '<path d="M209.5 180.5 C211.5 176.5, 214 174.5, 216 175 C215 178, 212 180, 209.5 180.5 Z" fill="var(--t-leaf-light)"/>' +
+          // Faceted river pebbles
+          buildPebbleSvg(120, 182, 6.2, 3.5, 'var(--t-pebble-2)', 'var(--t-pebble-1)') +
+          buildPebbleSvg(129, 184.5, 4.0, 2.4, 'var(--t-pebble-3)', 'var(--t-pebble-2)') +
+          buildPebbleSvg(199, 182, 5.8, 3.2, 'var(--t-pebble-2)', 'var(--t-pebble-1)') +
+          buildPebbleSvg(190.5, 184.8, 3.5, 2.1, 'var(--t-pebble-3)', 'var(--t-pebble-2)') +
+          buildPebbleSvg(146, 185.5, 2.8, 1.7, 'var(--t-pebble-3)', 'var(--t-pebble-1)') +
         '</g>' +
 
         // 3. 6 Botanical Tree Stages
@@ -680,20 +773,27 @@
         // 3b. One-shot watering droplets
         '<g class="t-water-droplets" aria-hidden="true">' +
           '<path d="M138 118 C135 123, 136 127, 139 127 C142 127, 143 123, 138 118 Z" fill="var(--t-water)"/>' +
+          '<circle cx="137.8" cy="124" r="0.8" fill="#FFFFFF" opacity="0.85"/>' +
           '<path d="M161 104 C158 109, 159 113, 162 113 C165 113, 166 109, 161 104 Z" fill="var(--t-water)"/>' +
+          '<circle cx="160.8" cy="110" r="0.8" fill="#FFFFFF" opacity="0.85"/>' +
           '<path d="M183 120 C180 125, 181 129, 184 129 C187 129, 188 125, 183 120 Z" fill="var(--t-water)"/>' +
+          '<circle cx="182.8" cy="126" r="0.8" fill="#FFFFFF" opacity="0.85"/>' +
         '</g>' +
 
-        // 4. Crystal Glass Cloche Dome (zero gradients, crisp wall-hugging specular crescents)
+        // 4. Crystal Glass Cloche Dome (zero gradients, crisp dual wall-hugging specular highlights & sculpted crown knob)
         '<g class="terrarium-dome-group" aria-hidden="true">' +
           '<path d="M92 184 L92 114 C92 58, 120 34, 160 34 C200 34, 228 58, 228 114 L228 184 Q160 194 92 184 Z" fill="var(--t-glass-fill)"/>' +
-          '<path d="M99 168 L99 114 C99 70, 117 47, 141 40 C122 50, 106 74, 106 114 L106 168 Z" fill="#FFFFFF" opacity="0.24"/>' +
-          '<path d="M218 140 L218 113 C218 82, 205 58, 188 47 C201 60, 212 83, 212 113 L212 140 Z" fill="#FFFFFF" opacity="0.16"/>' +
+          '<path d="M98.5 144 L98.5 114 C98.5 70, 117 47, 140.5 40 C121.5 50, 105.5 74, 105.5 114 L105.5 144 Z" fill="#FFFFFF" opacity="0.25"/>' +
+          '<path d="M98.5 170 L98.5 152 L104.5 152 L104.5 170 Z" fill="#FFFFFF" opacity="0.20"/>' +
+          '<path d="M219 142 L219 113 C219 82, 206 58, 189 47 C202 60, 213 83, 213 113 L213 142 Z" fill="#FFFFFF" opacity="0.16"/>' +
+          '<path d="M118 187.8 Q160 193 202 187.8" fill="none" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" opacity="0.24"/>' +
           '<path d="M92 184 L92 114 C92 58, 120 34, 160 34 C200 34, 228 58, 228 114 L228 184" fill="none" stroke="var(--t-glass-stroke)" stroke-width="1.3"/>' +
           '<path d="M92 184 Q160 194 228 184" fill="none" stroke="var(--t-glass-rim)" stroke-width="1.3"/>' +
-          '<rect x="155" y="29" width="10" height="5.5" rx="2" fill="var(--t-glass-fill)" stroke="var(--t-glass-stroke)" stroke-width="1.2"/>' +
-          '<circle cx="160" cy="23.5" r="6.5" fill="var(--t-glass-fill)" stroke="var(--t-glass-stroke)" stroke-width="1.2"/>' +
-          '<path d="M156 21.5 A4.5 4.5 0 0 1 161 19" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" opacity="0.52"/>' +
+          '<ellipse cx="160" cy="34" rx="7.5" ry="2.1" fill="var(--t-glass-fill)" stroke="var(--t-glass-stroke)" stroke-width="1.15"/>' +
+          '<rect x="155.5" y="28.5" width="9" height="5.5" rx="2" fill="var(--t-glass-fill)" stroke="var(--t-glass-stroke)" stroke-width="1.2"/>' +
+          '<circle cx="160" cy="22.8" r="6.2" fill="var(--t-glass-fill)" stroke="var(--t-glass-stroke)" stroke-width="1.2"/>' +
+          '<path d="M156.2 21 A4.2 4.2 0 0 1 161 18.6" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" opacity="0.58"/>' +
+          '<circle cx="162.8" cy="20.2" r="0.85" fill="#FFFFFF" opacity="0.65"/>' +
         '</g>' +
       '</svg>'
     );

@@ -59,6 +59,7 @@
   var hasConceptCheckQuestion = false;
   var reviewMode = loadReviewMode();
   var deckRecallMode = 'word';
+  var vocabViewMode = 'deck';
   var lastActiveSrsSurface = '';
 
   var customMediaMap = {};
@@ -1427,8 +1428,8 @@
       var parkedCount = stateObj.parked || 0;
       var doneLine = 'Đã ôn xong ' + doneCount + ' thẻ' + (parkedCount > 0 ? (' · ' + parkedCount + ' thẻ tạm cất cho ngày mai') : '') + '.';
       stageEl.innerHTML = '<article class="srs-card"><div class="srs-card-front">' +
-        '<p class="meta-success">Hoàn thành ôn SRS</p>' +
-        '<p class="section-heading">' + esc(doneLine) + '</p>' +
+        '<h3 class="section-heading">Hoàn thành ôn SRS</h3>' +
+        '<p class="meta-success">' + esc(doneLine) + '</p>' +
       '</div></article>';
       return;
     }
@@ -2080,8 +2081,8 @@
     return modeBarHtml +
       '<article class="srs-card">' +
         '<div class="srs-card-front">' +
-          '<p class="meta-success">Hoàn thành bộ Flashcard</p>' +
-          '<p class="section-heading">' + esc(summaryLine) + '</p>' +
+          '<h3 class="section-heading">Hoàn thành bộ Flashcard</h3>' +
+          '<p class="meta-success">' + esc(summaryLine) + '</p>' +
           '<div class="q-action-row">' +
             '<button type="button" class="btn btn-primary btn-sm" data-next-tab="' + nextTabTarget + '">' + esc(nextTabText) + '</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-deck="restart">Ôn lại bộ thẻ</button>' +
@@ -2106,19 +2107,29 @@
     triggerCloudSyncSoon();
   }
 
+  function syncDeckRecallSlot(mode) {
+    var slot = $('vocab-recall-slot');
+    var showSlot = (vocabViewMode === 'deck') && VOCAB_ITEMS.length > 0;
+    if (!slot) {
+      return showSlot
+        ? ('<div class="subpanel-head">' + renderRecallModeSegHtml('data-deck-recall-mode', mode, 'Chế độ học flashcard') + '</div>')
+        : '';
+    }
+    slot.hidden = !showSlot;
+    slot.innerHTML = showSlot
+      ? renderRecallModeSegHtml('data-deck-recall-mode', mode, 'Chế độ học flashcard')
+      : '';
+    return '';
+  }
+
   function renderVocabDeck() {
     var deck = $('vocab-deck');
     if (!deck) return;
     syncAndDestroyDeckSwipe(false);
+    var mode = normalizeRecallMode(deckRecallMode, 'word');
+    var modeBarHtml = syncDeckRecallSlot(mode);
     if (!VOCAB_ITEMS.length) { deck.innerHTML = ''; return; }
     if (!deckState.queue.length && !deckState.completed) resetDeckSession();
-
-    var mode = normalizeRecallMode(deckRecallMode, 'word');
-    var modeBarHtml =
-      '<div class="subpanel-head">' +
-        '<span class="field-label">Chế độ thẻ:</span>' +
-        renderRecallModeSegHtml('data-deck-recall-mode', mode, 'Chế độ học flashcard') +
-      '</div>';
 
     if (deckState.completed || deckState.index >= deckState.queue.length) {
       deckState.completed = true;
@@ -2405,8 +2416,10 @@
 
   function setVocabMode(mode) {
     var isDeck = mode === 'deck';
+    vocabViewMode = isDeck ? 'deck' : 'grid';
     var grid = $('vocab-grid'), deck = $('vocab-deck');
     var listFoot = $('vocab-list-foot');
+    var recallSlot = $('vocab-recall-slot');
     var gb = $('vocab-mode-grid'), db = $('vocab-mode-deck');
     if (!isDeck && deckSwipeCtrl) {
       syncAndDestroyDeckSwipe(true);
@@ -2414,6 +2427,7 @@
     if (grid) grid.hidden = isDeck;
     if (deck) deck.hidden = !isDeck;
     if (listFoot) listFoot.hidden = isDeck || !VOCAB_ITEMS.length;
+    if (recallSlot) recallSlot.hidden = !isDeck || !VOCAB_ITEMS.length;
     if (gb) { gb.classList.toggle('is-active', !isDeck); gb.setAttribute('aria-pressed', !isDeck ? 'true' : 'false'); }
     if (db) { db.classList.toggle('is-active', isDeck); db.setAttribute('aria-pressed', isDeck ? 'true' : 'false'); }
     if (isDeck) {
@@ -2571,6 +2585,13 @@
         seedDayVocabOnce();
         persistLessonStep('vocab', { lastTab: activeTab });
         showLessonToast('Đã đánh dấu hoàn thành bước 1: Từ vựng.');
+      });
+    }
+
+    var recallSlot = $('vocab-recall-slot');
+    if (recallSlot) {
+      recallSlot.addEventListener('pointerdown', function () {
+        lastActiveSrsSurface = 'deck';
       });
     }
 
@@ -3124,10 +3145,19 @@
     notice.textContent = '';
   }
 
+  function isDesktopDialogueWorkbench() {
+    return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(min-width: 1060px)').matches);
+  }
+
   function setDialogueMode(mode) {
     dlgMode = mode;
     stopDialogue();
     if (mode !== 'record') resetRecorderUi();
+    var tabDlg = $('tab-dialogue');
+    if (tabDlg) {
+      tabDlg.classList.toggle('is-mode-record', mode === 'record');
+      tabDlg.setAttribute('data-dlg-mode-active', mode);
+    }
     var seg = $('dialogue-mode-seg');
     if (seg) {
       each(seg.querySelectorAll('[data-dlg-mode]'), function (b) {
@@ -3136,18 +3166,24 @@
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
+    var railEl = $('dialogue-rail');
     var toolbar = $('dialogue-toolbar');
     var listenTools = $('dialogue-listen-tools');
     var roleplayWrap = $('roleplay-wrap');
     var linesEl = $('dialogue-lines');
     var dictEl = $('dialogue-dictation');
     var recEl = $('dialogue-recorder');
+    var showScript = (mode === 'listen') || (mode === 'record' && isDesktopDialogueWorkbench());
+    if (railEl) railEl.hidden = !HAS_DIALOGUE;
     if (toolbar) toolbar.hidden = !HAS_DIALOGUE;
-    if (listenTools) listenTools.hidden = (mode !== 'listen');
-    if (roleplayWrap) roleplayWrap.hidden = (mode !== 'listen');
-    if (linesEl) linesEl.hidden = (mode !== 'listen');
-    if (dictEl) dictEl.hidden = (mode !== 'dictation');
-    if (recEl) recEl.hidden = (mode !== 'record');
+    if (listenTools) listenTools.hidden = !HAS_DIALOGUE || !showScript;
+    if (roleplayWrap) roleplayWrap.hidden = !HAS_DIALOGUE || !showScript;
+    if (linesEl) linesEl.hidden = !HAS_DIALOGUE || !showScript;
+    if (dictEl) dictEl.hidden = !HAS_DIALOGUE || (mode !== 'dictation');
+    if (recEl) {
+      recEl.classList.toggle('is-mode-record', mode === 'record');
+      recEl.hidden = !HAS_DIALOGUE;
+    }
   }
 
   function formatMmSs(totalSec) {
@@ -3160,8 +3196,12 @@
     if (!HAS_DIALOGUE) {
       var seg = $('dialogue-mode-seg');
       var tb = $('dialogue-toolbar');
+      var rail = $('dialogue-rail');
+      var recBox = $('dialogue-recorder');
       if (seg) seg.hidden = true;
       if (tb) tb.hidden = true;
+      if (rail) rail.hidden = true;
+      if (recBox) recBox.hidden = true;
       return;
     }
 
@@ -3215,10 +3255,34 @@
     }
 
     var box = $('dialogue-lines');
+    var recSel = $('recorder-line-select');
+    var recSample = $('recorder-sample-text');
+    var recPlayBtn = $('recorder-play-sample-btn');
+    var recPlayTakeBtn = $('recorder-play-take-btn');
+    var recToggleBtn = $('recorder-toggle-btn');
+    var recStatus = $('recorder-status');
+    var recAudio = $('recorder-audio');
+    var recTimer = $('recorder-timer');
+
+    function syncActiveRecorderLineHighlight(activeIdx) {
+      if (!box) return;
+      each(box.querySelectorAll('.dlg-line'), function (row, idx) {
+        row.classList.toggle('is-recorder-target', idx === activeIdx);
+      });
+    }
+
+    function selectRecorderLineIndex(lineIdx, shouldReset) {
+      if (!lines[lineIdx]) return;
+      if (recSel) recSel.value = String(lineIdx);
+      if (recSample) recSample.textContent = lines[lineIdx].en;
+      syncActiveRecorderLineHighlight(lineIdx);
+      if (shouldReset) resetRecorderUi();
+    }
+
     if (box) {
       box.innerHTML = lines.map(function (l, i) {
         var right = speakers.indexOf(l.speaker) % 2 === 1;
-        return '<div class="dlg-line' + (right ? ' is-right' : '') + '" data-i="' + i + '">' +
+        return '<div class="dlg-line' + (right ? ' is-right' : '') + (i === 0 ? ' is-recorder-target' : '') + '" data-i="' + i + '">' +
           '<span class="dlg-speaker" title="' + esc(l.speaker) + '">' + esc(String(l.speaker).charAt(0).toUpperCase()) + '</span>' +
           '<div class="dlg-bubble">' +
             '<span class="dlg-speaker-name">' + esc(l.speaker) + '</span>' +
@@ -3231,6 +3295,15 @@
 
       box.addEventListener('click', function (ev) {
         var b = closest(ev.target, '[data-speak-line]');
+        var row = closest(ev.target, '.dlg-line[data-i]');
+        var lineIdx = b ? parseInt(b.getAttribute('data-speak-line'), 10) : (row ? parseInt(row.getAttribute('data-i'), 10) : -1);
+        if (lineIdx >= 0 && lines[lineIdx]) {
+          var isRecBusy = RECORDER && typeof RECORDER.isRecording === 'function' && RECORDER.isRecording();
+          if (!isRecBusy) {
+            var changedLine = !!(recSel && String(recSel.value) !== String(lineIdx));
+            selectRecorderLineIndex(lineIdx, changedLine);
+          }
+        }
         if (!b) return;
         stopDialogue();
         var i = parseInt(b.getAttribute('data-speak-line'), 10);
@@ -3305,26 +3378,15 @@
       });
     }
 
-    var recSel = $('recorder-line-select');
-    var recSample = $('recorder-sample-text');
-    var recPlayBtn = $('recorder-play-sample-btn');
-    var recPlayTakeBtn = $('recorder-play-take-btn');
-    var recToggleBtn = $('recorder-toggle-btn');
-    var recStatus = $('recorder-status');
-    var recAudio = $('recorder-audio');
-    var recTimer = $('recorder-timer');
-
     if (recSel) {
       recSel.innerHTML = lines.map(function (l, i) {
         return '<option value="' + i + '">Câu ' + (i + 1) + ' (' + esc(l.speaker) + '): ' + esc(l.en.slice(0, 64)) + (l.en.length > 64 ? '…' : '') + '</option>';
       }).join('');
-      var updateSample = function (shouldReset) {
+      selectRecorderLineIndex(0, false);
+      recSel.addEventListener('change', function () {
         var idx = parseInt(recSel.value, 10) || 0;
-        if (recSample && lines[idx]) recSample.textContent = lines[idx].en;
-        if (shouldReset) resetRecorderUi();
-      };
-      updateSample(false);
-      recSel.addEventListener('change', function () { updateSample(true); });
+        selectRecorderLineIndex(idx, true);
+      });
     }
 
     if (recPlayBtn) {
@@ -3402,6 +3464,23 @@
         var b = closest(ev.target, '[data-dlg-mode]');
         if (b) setDialogueMode(b.getAttribute('data-dlg-mode'));
       });
+    }
+
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      var dlgMq = window.matchMedia('(min-width: 1060px)');
+      var onDlgMqChange = function () {
+        if (!HAS_DIALOGUE || dlgMode !== 'record') return;
+        var showScriptNow = isDesktopDialogueWorkbench();
+        var lTools = $('dialogue-listen-tools');
+        var rWrap = $('roleplay-wrap');
+        var lBox = $('dialogue-lines');
+        if (lTools) lTools.hidden = !showScriptNow;
+        if (rWrap) rWrap.hidden = !showScriptNow;
+        if (lBox) lBox.hidden = !showScriptNow;
+      };
+      if (dlgMq && typeof dlgMq.addEventListener === 'function') {
+        dlgMq.addEventListener('change', onDlgMqChange);
+      }
     }
 
     setDialogueMode(D.isPractice ? 'dictation' : 'listen');
@@ -3486,7 +3565,7 @@
     var qidStr = questionKey(type, i, q);
     var isFlagged = flagsSet.has(qidStr);
     return '<div class="q-tools">' +
-      '<button type="button" class="flag-btn' + (isFlagged ? ' is-flagged' : '') + '" data-flag-q="' + esc(qidStr) + '" aria-pressed="' + (isFlagged ? 'true' : 'false') + '"' + (practiceMode !== 'exam' ? ' hidden' : '') + '>' +
+      '<button type="button" class="flag-btn' + (isFlagged ? ' is-flagged' : '') + '" data-flag-q="' + esc(qidStr) + '" aria-pressed="' + (isFlagged ? 'true' : 'false') + '">' +
         icon('flag', 'icon-sm') + '<span>Cờ</span>' +
       '</button>' +
     '</div>';
@@ -3704,7 +3783,8 @@
     var pal = $('exam-palette');
     var grid = $('exam-palette-grid');
     if (!pal || !grid) return;
-    pal.hidden = (practiceMode !== 'exam');
+    var total = totalQuestions();
+    pal.hidden = (total <= 0);
     if (pal.hidden) return;
 
     var btns = [];
@@ -3720,8 +3800,9 @@
         if (ans) answeredCount++;
         if (flg) flaggedCount++;
         var cls = 'pal-btn';
+        var showGraded = submitted || (practiceMode === 'guided' && !!checkedMap[qidStr]);
         var graded = latestAttempt[qidStr] || firstAttempt[qidStr];
-        if (submitted && graded) {
+        if (showGraded && graded) {
           cls += graded.ok ? ' is-correct' : ' is-wrong';
         } else {
           if (flg) cls += ' is-flagged';
@@ -3741,7 +3822,7 @@
     setText('practice-progress-text', 'Đã trả lời ' + answered + ' trên ' + total + ' câu');
     var bar = $('practice-progress-bar');
     if (bar) bar.value = pct;
-    if (practiceMode === 'exam') renderExamPalette();
+    renderExamPalette();
   }
 
   function collectDraftAnswers() {
@@ -3802,6 +3883,8 @@
         }
         if (practiceMode === 'guided' && firstAttempt[qidStr]) {
           var res = gradeOne(t.key, i);
+          latestAttempt[qidStr] = { ok: !!res.ok, given: res.given };
+          checkedMap[qidStr] = true;
           showFeedback(t.key, i, res, true);
         }
       });
@@ -3908,10 +3991,13 @@
   function checkSingleGuided(type, i) {
     var q = EX[type][i];
     if (!q) return;
+    var qidStr = questionKey(type, i, q);
     var res = gradeOne(type, i);
     recordFirstAttemptOnce(type, i, res);
-    checkedMap[questionKey(type, i, q)] = true;
+    latestAttempt[qidStr] = { ok: !!res.ok, given: res.given };
+    checkedMap[qidStr] = true;
     showFeedback(type, i, res, false);
+    renderExamPalette();
     saveDraftDebounced();
   }
 
@@ -4085,6 +4171,12 @@
     lastWrong.forEach(function (w) {
       var el = qEl(w.type, w.i);
       if (!el) return;
+      var q = EX[w.type] && EX[w.type][w.i];
+      if (q) {
+        var qidStr = questionKey(w.type, w.i, q);
+        delete checkedMap[qidStr];
+        delete latestAttempt[qidStr];
+      }
       el.classList.remove('is-correct', 'is-wrong');
       var fb = el.querySelector('.q-feedback');
       if (fb) { fb.innerHTML = ''; fb.className = 'q-feedback'; }

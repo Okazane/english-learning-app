@@ -58,18 +58,18 @@
   };
 
   var CATEGORIES = {
-    grammar:      { key: 'grammar',      label: 'Ngữ pháp & Cấu trúc',   accentTone: 'slate',  iconKey: 'grammar' },
-    science:      { key: 'science',      label: 'Khoa học & Tự nhiên',   accentTone: 'teal',   iconKey: 'science' },
-    tech:         { key: 'tech',         label: 'Công nghệ & Dữ liệu',   accentTone: 'blue',   iconKey: 'tech' },
-    law:          { key: 'law',          label: 'Pháp luật & Chính sách',accentTone: 'indigo', iconKey: 'law' },
-    finance:      { key: 'finance',      label: 'Kinh tế & Quản trị',    accentTone: 'plum',   iconKey: 'finance' },
-    rhetoric:     { key: 'rhetoric',     label: 'Học thuật & Lập luận',  accentTone: 'violet', iconKey: 'rhetoric' },
-    mind:         { key: 'mind',         label: 'Tư duy & Tâm lý',       accentTone: 'violet', iconKey: 'mind' },
-    globe:        { key: 'globe',        label: 'Xã hội & Toàn cầu',     accentTone: 'indigo', iconKey: 'globe' },
-    culture:      { key: 'culture',      label: 'Văn hóa & Đời sống',    accentTone: 'plum',   iconKey: 'culture' },
-    action:       { key: 'action',       label: 'Hành động & Diễn đạt',  accentTone: 'blue',   iconKey: 'action' },
-    architecture: { key: 'architecture', label: 'Kiến trúc & Đô thị',    accentTone: 'teal',   iconKey: 'architecture' },
-    spark:        { key: 'spark',        label: 'Khái niệm Cốt lõi',     accentTone: 'slate',  iconKey: 'spark' }
+    grammar:      { key: 'grammar',      label: 'Ngữ pháp & cấu trúc',   accentTone: 'slate',  iconKey: 'grammar' },
+    science:      { key: 'science',      label: 'Khoa học & tự nhiên',   accentTone: 'teal',   iconKey: 'science' },
+    tech:         { key: 'tech',         label: 'Công nghệ & dữ liệu',   accentTone: 'blue',   iconKey: 'tech' },
+    law:          { key: 'law',          label: 'Pháp luật & chính sách',accentTone: 'indigo', iconKey: 'law' },
+    finance:      { key: 'finance',      label: 'Kinh tế & quản trị',    accentTone: 'plum',   iconKey: 'finance' },
+    rhetoric:     { key: 'rhetoric',     label: 'Học thuật & lập luận',  accentTone: 'violet', iconKey: 'rhetoric' },
+    mind:         { key: 'mind',         label: 'Tư duy & tâm lý',       accentTone: 'violet', iconKey: 'mind' },
+    globe:        { key: 'globe',        label: 'Xã hội & toàn cầu',     accentTone: 'indigo', iconKey: 'globe' },
+    culture:      { key: 'culture',      label: 'Văn hóa & đời sống',    accentTone: 'plum',   iconKey: 'culture' },
+    action:       { key: 'action',       label: 'Hành động & diễn đạt',  accentTone: 'blue',   iconKey: 'action' },
+    architecture: { key: 'architecture', label: 'Kiến trúc & đô thị',    accentTone: 'teal',   iconKey: 'architecture' },
+    spark:        { key: 'spark',        label: 'Khái niệm cốt lõi',     accentTone: 'slate',  iconKey: 'spark' }
   };
 
   var VALID_TONES = {
@@ -519,15 +519,15 @@
     opts = opts || {};
     var text = String(rawText == null ? '' : rawText).trim();
     var maxWidth = opts.maxWidth || 132;
-    var baseSize = opts.fontSize || 13.5;
-    var minSize = opts.minSize || 10.5;
+    var baseSize = opts.fontSize || 15;
+    var minSize = opts.minSize || 12;
     var maxLines = opts.maxLines !== undefined ? opts.maxLines : 2;
     var anchor = opts.anchor || 'middle';
     var weight = opts.fontWeight || '600';
     var fill = opts.fill || 'var(--ink, #0F172A)';
     var transformAttr = opts.transform ? (' transform="' + escapeXml(opts.transform) + '"') : '';
 
-    // Conservative width estimate for Inter semi-bold (~0.57 * fontSize per char)
+    // Conservative width estimate for Inter semi-bold (~0.59 * fontSize per char)
     function estWidth(str, size) {
       var wideCount = (str.match(/[MW@#%&]/g) || []).length;
       var narrowCount = (str.match(/[ilI1.,:;'|/! ]/g) || []).length;
@@ -542,11 +542,12 @@
       lines = [text];
       chosenSize = baseSize;
     } else if (maxLines >= 2 && /[\s\/-]/.test(text)) {
-      var maxChars = Math.max(8, Math.floor(maxWidth / (Math.min(baseSize, 12.2) * 0.58)));
+      var twoLineTarget = Math.min(baseSize, 13.4);
+      var maxChars = Math.max(8, Math.floor(maxWidth / (twoLineTarget * 0.58)));
       var split = splitLabelIntoTwoLines(text, maxChars);
       if (split.length === 2) {
         lines = split;
-        chosenSize = Math.min(baseSize, 12.2);
+        chosenSize = twoLineTarget;
         var widest = Math.max(estWidth(lines[0], chosenSize), estWidth(lines[1], chosenSize));
         if (widest > maxWidth) {
           chosenSize = Math.max(minSize, Math.floor((chosenSize * (maxWidth / widest)) * 10) / 10);
@@ -627,11 +628,14 @@
     return '<g aria-hidden="true">' + dots.join('') + '</g>';
   }
 
-  function renderCanvasChrome() {
+  function renderCanvasChrome(isStandalone) {
+    var bgRect = isStandalone
+      ? '<rect x="1" y="1" width="478" height="318" rx="10" fill="var(--surface, #E7ECF2)" stroke="var(--border, #D8E0EA)" stroke-width="1.25"/>'
+      : '<rect x="0" y="0" width="480" height="320" fill="var(--surface, #E7ECF2)"/>';
     return (
-      '<rect x="1" y="1" width="478" height="318" rx="12" fill="var(--surface, #F1F4F7)" stroke="var(--border, #E2E8F0)" stroke-width="1.25"/>' +
+      bgRect +
       renderDotGrid() +
-      '<g stroke="var(--border, #E2E8F0)" stroke-width="1.25" fill="none" stroke-linecap="square" aria-hidden="true">' +
+      '<g stroke="var(--border-strong, #75869C)" stroke-width="1.25" fill="none" stroke-linecap="square" opacity="0.38" aria-hidden="true">' +
         '<path d="M16 26V16h10M454 16h10v10M16 294v10h10M454 304h10v-10"/>' +
       '</g>'
     );
@@ -640,20 +644,21 @@
   function renderContrastArrows(spec) {
     return (
       // Center vertical architectural split rule
-      '<line x1="240" y1="54" x2="240" y2="266" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
+      '<line x1="240" y1="54" x2="240" y2="266" stroke="var(--border, #D8E0EA)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
       // Left pillar card (widened to 154px)
-      '<rect x="28" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="28" y="92" width="154" height="6" rx="3" fill="var(--accent, #1D4ED8)"/>' +
-      '<circle cx="105" cy="138" r="14" fill="var(--surface-elevated, #FFFFFF)"/>' +
-      '<circle cx="105" cy="138" r="14" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      '<path d="M99 138h12M107 133l5 5-5 5" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      renderSvgText(spec.leftLabel, 105, 190, { maxWidth: 136, fontSize: 13.5, maxLines: 2 }) +
+      '<rect x="28" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.5"/>' +
+      '<rect x="38" y="100" width="134" height="4" rx="2" fill="var(--accent, #1D4ED8)"/>' +
+      '<circle cx="105" cy="140" r="14" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<circle cx="105" cy="140" r="14" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
+      '<path d="M99 140h12M107 135l5 5-5 5" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
+      renderSvgText(spec.leftLabel, 105, 192, { maxWidth: 136, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Right pillar card (widened to 154px)
-      '<rect x="298" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="298" y="92" width="154" height="6" rx="3" fill="var(--warn, #B45309)"/>' +
-      '<circle cx="375" cy="138" r="14" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
-      '<path d="M381 138h-12M373 133l-5 5 5 5" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      renderSvgText(spec.rightLabel, 375, 190, { maxWidth: 136, fontSize: 13.5, maxLines: 2 }) +
+      '<rect x="298" y="92" width="154" height="136" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.5"/>' +
+      '<rect x="308" y="100" width="134" height="4" rx="2" fill="var(--warn, #B45309)"/>' +
+      '<circle cx="375" cy="140" r="14" fill="var(--surface-elevated, #FFFFFF)"/>' +
+      '<circle cx="375" cy="140" r="14" fill="var(--warn-soft, #FFFBEB)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
+      '<path d="M381 140h-12M373 135l-5 5 5 5" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
+      renderSvgText(spec.rightLabel, 375, 192, { maxWidth: 136, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Upper rightward arrow & lower opposing leftward arrow
       '<path d="M190 128h94" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
       '<path d="M277 121l9 7-9 7" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
@@ -678,7 +683,7 @@
       '<line x1="48" y1="176" x2="424" y2="176" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round"/>' +
       '<path d="M416 169l10 7-10 7" fill="none" stroke="var(--ink, #0F172A)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Calibrated tick marks
-      '<g stroke="var(--border, #E2E8F0)" stroke-width="1.5">' +
+      '<g stroke="var(--border-strong, #75869C)" stroke-width="1.5" opacity="0.55">' +
         '<line x1="88" y1="168" x2="88" y2="184"/>' +
         '<line x1="186" y1="168" x2="186" y2="184"/>' +
         '<line x1="294" y1="168" x2="294" y2="184"/>' +
@@ -688,19 +693,19 @@
       (spanLeft !== spanRight
         ? '<line x1="' + spanLeft + '" y1="176" x2="' + spanRight + '" y2="176" stroke="var(--accent, #1D4ED8)" stroke-width="4" stroke-linecap="round"/>'
         : '<line x1="128" y1="176" x2="352" y2="176" stroke="var(--accent, #1D4ED8)" stroke-width="3.5" stroke-linecap="round"/>') +
-      // Node 1 (Earlier) — widened pill box 164x48
+      // Node 1 (Earlier): widened pill box 164x48
       '<circle cx="128" cy="176" r="10" fill="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
-      '<line x1="128" y1="160" x2="128" y2="124" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="46" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
-      renderSvgText(spec.leftLabel, 128, 105, { maxWidth: 146, fontSize: 13.5, maxLines: 2 }) +
+      '<line x1="128" y1="160" x2="128" y2="124" stroke="var(--border-strong, #75869C)" stroke-width="1.5" opacity="0.55"/>' +
+      '<rect x="46" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightPast ? 'var(--accent, #1D4ED8)' : 'var(--border, #D8E0EA)') + '" stroke-width="1.5"/>' +
+      renderSvgText(spec.leftLabel, 128, 105, { maxWidth: 146, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Center reference node (Now)
       '<circle cx="240" cy="176" r="7" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="2"/>' +
-      '<text x="240" y="212" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="13" font-weight="500" fill="var(--ink-muted, #475569)">Now</text>' +
-      // Node 3 (Later) — widened pill box 164x48
-      '<circle cx="352" cy="176" r="10" fill="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="var(--success, #0F766E)" stroke-width="2.25"/>' +
-      '<line x1="352" y1="160" x2="352" y2="124" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      '<rect x="270" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)') + '" stroke-width="1.5"/>' +
-      renderSvgText(spec.rightLabel, 352, 105, { maxWidth: 146, fontSize: 13.5, maxLines: 2 }) +
+      '<text x="240" y="213" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14.5" font-weight="600" fill="var(--ink-muted, #475569)">Now</text>' +
+      // Node 3 (Later): widened pill box 164x48
+      '<circle cx="352" cy="176" r="10" fill="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--surface-elevated, #FFFFFF)') + '" stroke="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--success, #0F766E)') + '" stroke-width="2.25"/>' +
+      '<line x1="352" y1="160" x2="352" y2="124" stroke="var(--border-strong, #75869C)" stroke-width="1.5" opacity="0.55"/>' +
+      '<rect x="270" y="76" width="164" height="48" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (highlightFuture ? 'var(--accent, #1D4ED8)' : 'var(--border, #D8E0EA)') + '" stroke-width="1.5"/>' +
+      renderSvgText(spec.rightLabel, 352, 105, { maxWidth: 146, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Outer focus ring on active node
       '<circle cx="' + activeX + '" cy="176" r="18" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
       // Directional arc below showing order
@@ -734,8 +739,8 @@
       var isOn = i < filledCount;
       segs.push(
         '<rect x="' + x + '" y="124" width="' + segW + '" height="64" rx="5" fill="' +
-        (isOn ? fillColor : 'var(--surface, #F1F4F7)') +
-        '" stroke="' + (isOn ? fillColor : 'var(--border, #E2E8F0)') +
+        (isOn ? fillColor : 'var(--surface, #E7ECF2)') +
+        '" stroke="' + (isOn ? fillColor : 'var(--border, #D8E0EA)') +
         '" stroke-width="1.5"/>'
       );
     }
@@ -744,19 +749,19 @@
 
     return (
       // Outer calibrated meter housing
-      '<rect x="52" y="110" width="376" height="92" rx="12" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<rect x="52" y="110" width="376" height="92" rx="12" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.5"/>' +
       segs.join('') +
       // Calibrated pointer triangle above filled level
       '<polygon points="' + pointerX + ',102 ' + (pointerX - 7) + ',90 ' + (pointerX + 7) + ',90" fill="' + fillColor + '"/>' +
       '<line x1="' + pointerX + '" y1="90" x2="' + pointerX + '" y2="70" stroke="' + fillColor + '" stroke-width="1.5" stroke-dasharray="3 3"/>' +
       // Scale baseline ticks
-      '<line x1="56" y1="224" x2="424" y2="224" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
+      '<line x1="56" y1="224" x2="424" y2="224" stroke="var(--border-strong, #75869C)" stroke-width="1.5" opacity="0.5"/>' +
       '<line x1="56" y1="218" x2="56" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
       '<line x1="240" y1="218" x2="240" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
       '<line x1="424" y1="218" x2="424" y2="230" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
       // Labels with safe non-overlapping widths
-      renderSvgText(spec.leftLabel, 56, 256, { anchor: 'start', maxWidth: 168, fontSize: 13.5, maxLines: 2 }) +
-      renderSvgText(spec.rightLabel, 424, 256, { anchor: 'end', maxWidth: 168, fontSize: 13.5, maxLines: 2 })
+      renderSvgText(spec.leftLabel, 56, 256, { anchor: 'start', maxWidth: 168, fontSize: 15, minSize: 12, maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 424, 256, { anchor: 'end', maxWidth: 168, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
@@ -765,20 +770,20 @@
       // Left Cause card (widened to 156px)
       '<rect x="30" y="102" width="156" height="116" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
       '<circle cx="56" cy="128" r="6" fill="var(--accent, #1D4ED8)"/>' +
-      '<line x1="72" y1="128" x2="164" y2="128" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      renderSvgText(spec.leftLabel, 108, 176, { maxWidth: 138, fontSize: 14, maxLines: 2 }) +
+      '<line x1="72" y1="128" x2="164" y2="128" stroke="var(--border, #D8E0EA)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.leftLabel, 108, 176, { maxWidth: 138, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Architectural flow connector with solid backing under translucent accent-soft node
       '<line x1="186" y1="160" x2="278" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
       '<polygon points="288,160 272,151 272,169" fill="var(--accent, #1D4ED8)"/>' +
       '<circle cx="234" cy="160" r="10" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<circle cx="234" cy="160" r="10" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
       '<circle cx="234" cy="160" r="3" fill="var(--accent, #1D4ED8)"/>' +
-      // Right Effect card (widened to 156px) with emerald outcome bar
+      // Right Effect card (widened to 156px) with inset emerald outcome bar
       '<rect x="294" y="102" width="156" height="116" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<rect x="442" y="102" width="8" height="116" rx="4" fill="var(--success, #0F766E)"/>' +
+      '<rect x="439" y="111" width="4.5" height="98" rx="2.25" fill="var(--success, #0F766E)"/>' +
       '<path d="M312 128l5 5 11-11" fill="none" stroke="var(--success, #0F766E)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      '<line x1="336" y1="128" x2="424" y2="128" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      renderSvgText(spec.rightLabel, 368, 176, { maxWidth: 134, fontSize: 14, maxLines: 2 })
+      '<line x1="336" y1="128" x2="424" y2="128" stroke="var(--border, #D8E0EA)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.rightLabel, 368, 176, { maxWidth: 132, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
@@ -797,16 +802,16 @@
       // Orthogonal lower branch (amber)
       '<path d="M180 160 H212 V224 H254" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 4"/>' +
       '<path d="M248 218l8 6-8 6" fill="none" stroke="var(--warn, #B45309)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      // Upper outcome node (widened to 192x60 with dedicated icon gutter so text NEVER collides with checkmark)
+      // Upper outcome node (widened to 192x60 with dedicated icon gutter)
       '<rect x="262" y="66" width="192" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<circle cx="286" cy="96" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.5"/>' +
+      '<circle cx="286" cy="96" r="10" fill="var(--surface, #E7ECF2)" stroke="var(--success, #0F766E)" stroke-width="1.5"/>' +
       '<path d="M281 96l3.5 3.5 6.5-7" fill="none" stroke="var(--success, #0F766E)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>' +
-      renderSvgText(spec.leftLabel, 376, 101, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
+      renderSvgText(spec.leftLabel, 376, 101, { maxWidth: 142, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Lower outcome node (widened to 192x60 with dedicated icon gutter)
       '<rect x="262" y="194" width="192" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--warn, #B45309)" stroke-width="1.75"/>' +
-      '<circle cx="286" cy="224" r="10" fill="var(--surface, #F1F4F7)" stroke="var(--warn, #B45309)" stroke-width="1.5"/>' +
+      '<circle cx="286" cy="224" r="10" fill="var(--surface, #E7ECF2)" stroke="var(--warn, #B45309)" stroke-width="1.5"/>' +
       '<path d="M282 220l8 8M290 220l-8 8" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.75" stroke-linecap="round"/>' +
-      renderSvgText(spec.rightLabel, 376, 229, { maxWidth: 142, fontSize: 13.5, maxLines: 2 })
+      renderSvgText(spec.rightLabel, 376, 229, { maxWidth: 142, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
@@ -837,7 +842,7 @@
       var active = b.idx === level;
       var under = b.idx < level;
       var fill = active ? activeColor : (under ? 'var(--accent-soft, #EFF6FF)' : 'var(--surface-elevated, #FFFFFF)');
-      var stroke = active ? activeColor : (under ? 'var(--accent, #1D4ED8)' : 'var(--border, #E2E8F0)');
+      var stroke = active ? activeColor : (under ? 'var(--accent, #1D4ED8)' : 'var(--border, #D8E0EA)');
       var backing = under
         ? '<rect x="' + b.x + '" y="' + b.y + '" width="52" height="' + b.h + '" rx="7" fill="var(--surface-elevated, #FFFFFF)"/>'
         : '';
@@ -853,15 +858,15 @@
     return (
       '<line x1="56" y1="236" x2="424" y2="236" stroke="var(--ink, #0F172A)" stroke-width="1.75" stroke-linecap="round"/>' +
       barMarkup +
-      renderSvgText(spec.leftLabel, 56, 266, { anchor: 'start', maxWidth: 168, fontSize: 13.5, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
-      renderSvgText(spec.rightLabel, 424, 266, { anchor: 'end', maxWidth: 168, fontSize: 13.5, maxLines: 2 })
+      renderSvgText(spec.leftLabel, 56, 266, { anchor: 'start', maxWidth: 168, fontSize: 15, minSize: 12, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 424, 266, { anchor: 'end', maxWidth: 168, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
   function renderCycleHabit(spec) {
     return (
       // Outer architectural stadium track
-      '<rect x="128" y="84" width="224" height="152" rx="76" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-dasharray="5 5"/>' +
+      '<rect x="128" y="84" width="224" height="152" rx="76" fill="none" stroke="var(--border-strong, #75869C)" stroke-width="2" stroke-dasharray="5 5" opacity="0.45"/>' +
       // Top cobalt clockwise arc
       '<path d="M168 84 H312 A76 76 0 0 1 344 128" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
       '<path d="M335 123l10 8 4-12" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>' +
@@ -870,10 +875,10 @@
       '<path d="M145 197l-10-8-4 12" fill="none" stroke="var(--success, #0F766E)" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Left phase card (widened to 156x60)
       '<rect x="30" y="130" width="156" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      renderSvgText(spec.leftLabel, 108, 165, { maxWidth: 138, fontSize: 13.5, maxLines: 2 }) +
+      renderSvgText(spec.leftLabel, 108, 165, { maxWidth: 138, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Right phase card (widened to 156x60)
       '<rect x="294" y="130" width="156" height="60" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      renderSvgText(spec.rightLabel, 372, 165, { maxWidth: 138, fontSize: 13.5, maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 372, 165, { maxWidth: 138, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Center repeat emblem with solid elevated backing under translucent accent-soft fill
       '<circle cx="240" cy="160" r="18" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<circle cx="240" cy="160" r="18" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
@@ -885,12 +890,12 @@
     return (
       // Left clause block (widened to 160x88)
       '<rect x="28" y="144" width="160" height="88" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<line x1="48" y1="170" x2="168" y2="170" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      renderSvgText(spec.leftLabel, 108, 204, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
+      '<line x1="48" y1="170" x2="168" y2="170" stroke="var(--border, #D8E0EA)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.leftLabel, 108, 204, { maxWidth: 142, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Right clause block (widened to 160x88)
       '<rect x="292" y="144" width="160" height="88" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<line x1="312" y1="170" x2="432" y2="170" stroke="var(--border, #E2E8F0)" stroke-width="2" stroke-linecap="round"/>' +
-      renderSvgText(spec.rightLabel, 372, 204, { maxWidth: 142, fontSize: 13.5, maxLines: 2 }) +
+      '<line x1="312" y1="170" x2="432" y2="170" stroke="var(--border, #D8E0EA)" stroke-width="2" stroke-linecap="round"/>' +
+      renderSvgText(spec.rightLabel, 372, 204, { maxWidth: 142, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Structural arch bridge
       '<path d="M108 144 V116 Q108 88 136 88 H344 Q372 88 372 116 V144" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2.5" stroke-linecap="round"/>' +
       // Bridge piers
@@ -898,9 +903,9 @@
       '<circle cx="372" cy="144" r="6" fill="var(--accent, #1D4ED8)"/>' +
       // Keystone clasp at crown
       '<rect x="206" y="70" width="68" height="36" rx="8" fill="var(--accent, #1D4ED8)"/>' +
-      '<path d="M226 88h28M240 79v18" stroke="var(--surface-elevated, #FFFFFF)" stroke-width="2.25" stroke-linecap="round"/>' +
+      '<path d="M226 88h28M240 79v18" stroke="var(--accent-ink, #FFFFFF)" stroke-width="2.25" stroke-linecap="round"/>' +
       // Baseline connecting dashed line
-      '<line x1="188" y1="188" x2="292" y2="188" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>'
+      '<line x1="188" y1="188" x2="292" y2="188" stroke="var(--border-strong, #75869C)" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.5"/>'
     );
   }
 
@@ -916,7 +921,7 @@
 
     return (
       // Calibrated arc above fulcrum
-      '<path d="M204 102 A44 44 0 0 1 276 102" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="3 3"/>' +
+      '<path d="M204 102 A44 44 0 0 1 276 102" fill="none" stroke="var(--border-strong, #75869C)" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.5"/>' +
       '<line x1="240" y1="86" x2="240" y2="104" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round"/>' +
       // Central stand & triangular fulcrum
       '<line x1="240" y1="130" x2="240" y2="240" stroke="var(--ink, #0F172A)" stroke-width="2.25"/>' +
@@ -928,20 +933,20 @@
       // Left pan & hanger (widened to 156x52)
       '<line x1="104" y1="' + ly + '" x2="104" y2="' + (ly + 38) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
       '<rect x="26" y="' + (ly + 38) + '" width="156" height="52" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.5"/>' +
-      renderSvgText(spec.leftLabel, 104, ly + 69, { maxWidth: 140, fontSize: 13.5, maxLines: 2 }) +
+      renderSvgText(spec.leftLabel, 104, ly + 69, { maxWidth: 140, fontSize: 15, minSize: 12, maxLines: 2 }) +
       // Right pan & hanger (widened to 156x52)
       '<line x1="376" y1="' + ry + '" x2="376" y2="' + (ry + 38) + '" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
       '<rect x="298" y="' + (ry + 38) + '" width="156" height="52" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="' + (tilt ? 'var(--accent, #1D4ED8)' : 'var(--success, #0F766E)') + '" stroke-width="1.5"/>' +
-      renderSvgText(spec.rightLabel, 376, ry + 69, { maxWidth: 140, fontSize: 13.5, maxLines: 2 })
+      renderSvgText(spec.rightLabel, 376, ry + 69, { maxWidth: 140, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
   function renderDataVariable(spec) {
     return (
       // Chart plot container
-      '<rect x="96" y="50" width="324" height="196" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.25"/>' +
+      '<rect x="96" y="50" width="324" height="196" rx="8" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.25"/>' +
       // Subtle horizontal reference gridlines
-      '<g stroke="var(--border, #E2E8F0)" stroke-width="1" stroke-dasharray="3 4">' +
+      '<g stroke="var(--border, #D8E0EA)" stroke-width="1" stroke-dasharray="3 4">' +
         '<line x1="96" y1="100" x2="420" y2="100"/>' +
         '<line x1="96" y1="148" x2="420" y2="148"/>' +
         '<line x1="96" y1="196" x2="420" y2="196"/>' +
@@ -963,22 +968,22 @@
       '<circle cx="272" cy="92" r="5.5" fill="var(--warn, #B45309)"/>' +
       '<circle cx="272" cy="92" r="11" fill="none" stroke="var(--warn, #B45309)" stroke-width="1.25" stroke-dasharray="2 2"/>' +
       // Axis labels with adaptive sizing
-      renderSvgText(spec.leftLabel, 258, 280, { maxWidth: 290, fontSize: 13.5, maxLines: 1 }) +
-      renderSvgText(spec.rightLabel, 66, 148, { maxWidth: 186, fontSize: 13, fill: 'var(--ink-muted, #475569)', maxLines: 1, transform: 'rotate(-90 66 148)' })
+      renderSvgText(spec.leftLabel, 258, 280, { maxWidth: 290, fontSize: 15, minSize: 12, maxLines: 1 }) +
+      renderSvgText(spec.rightLabel, 66, 148, { maxWidth: 186, fontSize: 14.5, minSize: 12, fill: 'var(--ink-muted, #475569)', maxLines: 1, transform: 'rotate(-90 66 148)' })
     );
   }
 
   function renderFocusLens(spec) {
     return (
       // Peripheral context nodes
-      '<g fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5">' +
+      '<g fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.5">' +
         '<circle cx="174" cy="96" r="8"/>' +
         '<circle cx="306" cy="96" r="8"/>' +
         '<circle cx="174" cy="224" r="8"/>' +
         '<circle cx="306" cy="224" r="8"/>' +
       '</g>' +
-      // Concentric architectural aperture rings (solid backing under accent-soft circle!)
-      '<circle cx="240" cy="160" r="68" fill="none" stroke="var(--border, #E2E8F0)" stroke-width="1.5" stroke-dasharray="4 4"/>' +
+      // Concentric architectural aperture rings (solid backing under accent-soft circle)
+      '<circle cx="240" cy="160" r="68" fill="none" stroke="var(--border-strong, #75869C)" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.45"/>' +
       '<circle cx="240" cy="160" r="44" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<circle cx="240" cy="160" r="44" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
       '<circle cx="240" cy="160" r="19" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="2.25"/>' +
@@ -992,12 +997,12 @@
       '</g>' +
       // Left callout (widened to 142x50, x=16..158)
       '<line x1="172" y1="160" x2="158" y2="160" stroke="var(--ink-muted, #475569)" stroke-width="1.5"/>' +
-      '<rect x="16" y="135" width="142" height="50" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #E2E8F0)" stroke-width="1.5"/>' +
-      renderSvgText(spec.leftLabel, 87, 165, { maxWidth: 126, fontSize: 13, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      '<rect x="16" y="135" width="142" height="50" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--border, #D8E0EA)" stroke-width="1.5"/>' +
+      renderSvgText(spec.leftLabel, 87, 165, { maxWidth: 126, fontSize: 14.5, minSize: 11.5, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
       // Right callout (widened to 142x50, x=322..464)
       '<line x1="308" y1="160" x2="322" y2="160" stroke="var(--accent, #1D4ED8)" stroke-width="1.5"/>' +
       '<rect x="322" y="135" width="142" height="50" rx="9" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--accent, #1D4ED8)" stroke-width="1.75"/>' +
-      renderSvgText(spec.rightLabel, 393, 165, { maxWidth: 126, fontSize: 13, maxLines: 2 })
+      renderSvgText(spec.rightLabel, 393, 165, { maxWidth: 126, fontSize: 14.5, minSize: 11.5, maxLines: 2 })
     );
   }
 
@@ -1010,20 +1015,20 @@
       '<path d="M316 136l8 6-8 6" fill="none" stroke="var(--accent, #1D4ED8)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
       // Step 1 (Completed emerald)
       '<rect x="64" y="102" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<circle cx="108" cy="142" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
-      '<text x="108" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--success, #0F766E)">1</text>' +
-      // Step 2 (Active cobalt with solid backing under translucent accent-soft fill!)
+      '<circle cx="108" cy="142" r="16" fill="var(--surface, #E7ECF2)" stroke="var(--success, #0F766E)" stroke-width="1.75"/>' +
+      '<text x="108" y="147.5" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="15" font-weight="700" fill="var(--success, #0F766E)">1</text>' +
+      // Step 2 (Active cobalt with solid backing under translucent accent-soft fill)
       '<rect x="196" y="94" width="88" height="96" rx="10" fill="var(--surface-elevated, #FFFFFF)"/>' +
       '<rect x="196" y="94" width="88" height="96" rx="10" fill="var(--accent-soft, #EFF6FF)" stroke="var(--accent, #1D4ED8)" stroke-width="2"/>' +
       '<circle cx="240" cy="142" r="18" fill="var(--accent, #1D4ED8)"/>' +
-      '<text x="240" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--surface-elevated, #FFFFFF)">2</text>' +
+      '<text x="240" y="147.5" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="15" font-weight="700" fill="var(--accent-ink, #FFFFFF)">2</text>' +
       // Step 3 (Outcome)
       '<rect x="328" y="102" width="88" height="80" rx="10" fill="var(--surface-elevated, #FFFFFF)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<circle cx="372" cy="142" r="16" fill="var(--surface, #F1F4F7)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
-      '<text x="372" y="147" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="14" font-weight="700" fill="var(--ink, #0F172A)">3</text>' +
+      '<circle cx="372" cy="142" r="16" fill="var(--surface, #E7ECF2)" stroke="var(--ink, #0F172A)" stroke-width="1.75"/>' +
+      '<text x="372" y="147.5" text-anchor="middle" font-family="' + SVG_FONT + '" font-size="15" font-weight="700" fill="var(--ink, #0F172A)">3</text>' +
       // Bottom anchor labels with clean width & 2-line wrap
-      renderSvgText(spec.leftLabel, 108, 224, { maxWidth: 168, fontSize: 13.5, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
-      renderSvgText(spec.rightLabel, 372, 224, { maxWidth: 168, fontSize: 13.5, maxLines: 2 })
+      renderSvgText(spec.leftLabel, 108, 224, { maxWidth: 168, fontSize: 15, minSize: 12, fill: 'var(--ink-muted, #475569)', maxLines: 2 }) +
+      renderSvgText(spec.rightLabel, 372, 224, { maxWidth: 168, fontSize: 15, minSize: 12, maxLines: 2 })
     );
   }
 
@@ -1074,7 +1079,7 @@
       ariaAttrs +
       ' data-archetype="' + escapeXml(spec.archetype) + '"' +
       (spec.hideWord ? ' data-masked="1"' : '') + '>' +
-        renderCanvasChrome() +
+        renderCanvasChrome(isStandalone) +
         body +
       '</svg>'
     );
@@ -1149,7 +1154,7 @@
           '<div class="vocab-concept-term">' + primaryDisplay + '</div>' +
           (secondaryDisplay ? '<div class="vocab-concept-clue">' + secondaryDisplay + '</div>' : '') +
         '</div>' +
-        (isFallback ? '<div class="vocab-concept-foot"><span class="vocab-concept-offline-tag">Offline · Thẻ khái niệm</span></div>' : '') +
+        (isFallback ? '<div class="vocab-concept-foot"><span class="vocab-concept-offline-tag">Ngoại tuyến · Thẻ khái niệm</span></div>' : '') +
       '</div>';
 
     return html;

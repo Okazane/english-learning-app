@@ -1616,20 +1616,20 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
 
     const days = curriculum.days;
     const stages = curriculum.stages;
-    const today = '2026-12-10';
 
-    // State 1: NEW
+    // State 1: NEW (computed dynamically via EngDB local calendar helpers so clock rollovers never break assertions)
     const dbNew = makeIsolatedDb();
-    const sNew = dbNew.resolveTodayState(days, stages, today);
+    const todayStr = dbNew.dateKey();
+    const sNew = dbNew.resolveTodayState(days, stages, todayStr);
     assert(sNew && sNew.state === 'NEW' && sNew.day && sNew.day.day === 1, `resolveTodayState fresh profile -> NEW Day 1 (got ${sNew && sNew.state} day=${sNew && sNew.day && sNew.day.day})`);
 
     // State 2: RESUME beats WARMUP when draft has progress
     const dbRes = makeIsolatedDb();
     dbRes.markLessonStep(1, 'vocab', { lastTab: 'dialogue' });
-    dbRes.reviewVocabCard({ word: 'leisure activity', en: 'leisure activity', vi: 'hoạt động rảnh rỗi', day: 1 }, 1);
+    dbRes.reviewVocabCard({ word: 'leisure activity', en: 'leisure activity', vi: 'hoạt động rảnh rỗi', day: 1 }, 1, { today: todayStr });
     const prog1 = dbRes.getLessonProgress(1);
     assert(prog1 && prog1.hasProgress && prog1.steps.vocab === true && prog1.lastTab === 'dialogue', `getLessonProgress tracks steps.vocab & lastTab=dialogue`);
-    const sRes = dbRes.resolveTodayState(days, stages, today);
+    const sRes = dbRes.resolveTodayState(days, stages, todayStr);
     assert(sRes && sRes.state === 'RESUME' && sRes.day && sRes.day.day === 1, `resolveTodayState with draft + due vocab -> RESUME beats WARMUP (got ${sRes && sRes.state})`);
 
     // State 3: DONE_TODAY after first pass today (immutable completedAt/completedDate)
@@ -1637,20 +1637,24 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
     dbDone.recordDayScore(1, 9, 10, { isPractice: false });
     const score1 = dbDone.getDayScoresMap()[1];
     assert(score1 && typeof score1.completedAt === 'string' && typeof score1.completedDate === 'string', `recordDayScore persists completedAt & completedDate on first pass`);
-    const sDone = dbDone.resolveTodayState(days, stages, score1.completedDate);
+    const passDateStr = score1.completedDate;
+    const tomorrowStr = dbDone.addLocalDays(passDateStr, 1);
+    const yesterdayStr = dbDone.addLocalDays(passDateStr, -1);
+    assert(yesterdayStr < passDateStr && passDateStr < tomorrowStr, `Dynamic local date helpers order yesterday (${yesterdayStr}) < today (${passDateStr}) < tomorrow (${tomorrowStr})`);
+    const sDone = dbDone.resolveTodayState(days, stages, passDateStr);
     assert(sDone && sDone.state === 'DONE_TODAY' && sDone.completedTodayDay === 1 && sDone.day && sDone.day.day === 1, `resolveTodayState on pass day -> DONE_TODAY Day 1 (got ${sDone && sDone.state}, completedTodayDay=${sDone && sDone.completedTodayDay})`);
 
     // State 4: WARMUP on next calendar day when due SRS > 0
-    const sWarm = dbDone.resolveTodayState(days, stages, '2026-12-11');
+    const sWarm = dbDone.resolveTodayState(days, stages, tomorrowStr);
     assert(sWarm && sWarm.state === 'READY' && sWarm.day && sWarm.day.day === 2, `resolveTodayState next day with 0 due -> READY Day 2 (got ${sWarm && sWarm.state} day=${sWarm && sWarm.day && sWarm.day.day})`);
-    dbDone.reviewVocabCard({ word: 'craft kit', en: 'craft kit', vi: 'bộ làm thủ công', day: 1 }, 1);
-    const sWarm2 = dbDone.resolveTodayState(days, stages, '2026-12-11');
+    dbDone.reviewVocabCard({ word: 'craft kit', en: 'craft kit', vi: 'bộ làm thủ công', day: 1 }, 1, { today: passDateStr });
+    const sWarm2 = dbDone.resolveTodayState(days, stages, tomorrowStr);
     assert(sWarm2 && sWarm2.state === 'WARMUP' && sWarm2.dueSummary && sWarm2.dueSummary.totalDue >= 1, `resolveTodayState next day with due cards -> WARMUP (got ${sWarm2 && sWarm2.state})`);
 
     // Telemetry: getVocabBoxDistribution & getWeeklyCadence & backup round-trip
     const distBox = dbDone.getVocabBoxDistribution();
     assert(distBox && Array.isArray(distBox.counts) && distBox.counts.length === 5 && distBox.totalTracked === 1, `getVocabBoxDistribution returns 5-box counts (totalTracked=${distBox && distBox.totalTracked})`);
-    const week = dbDone.getWeeklyCadence('2026-12-10');
+    const week = dbDone.getWeeklyCadence(passDateStr);
     assert(Array.isArray(week) && week.length === 7 && week[0].label === 'T2' && week[6].label === 'CN', `getWeeklyCadence returns 7 Mon-Sun entries T2..CN`);
 
     // Backup validator accepts steps/lastTab on drafts and completedAt/completedDate on dayScores
@@ -2074,6 +2078,91 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
         const leakedCity = forbiddenCities.some(c => lbl.toLowerCase().includes(c.toLowerCase()));
         assert(!leakedCity && lbl.length > 0, `formatWeatherLabel never outputs city name ("${lbl}")`);
       }
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * 11. v8 DeepMind Frontend Design & Multi-Column Study Workbenches
+   * -------------------------------------------------------------------------- */
+  section('11. v8 DeepMind Frontend Design & Multi-Column Study Workbenches');
+
+  {
+    const indexSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const lessonSrc = fs.readFileSync(path.join(ROOT, 'lesson.html'), 'utf8');
+    const styleRaw = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
+    const styleClean = styleRaw.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // 11.1 #view-today Asymmetric Bento Grid & Zero Pre-Heading Eyebrow above h1#today-title
+    const viewTodayMatch = indexSrc.match(/<section[^>]*\bid="view-today"[^>]*>([\s\S]*?)<\/section>\s*<!--\s*TAB 2/i);
+    const viewTodayHtml = viewTodayMatch ? viewTodayMatch[1] : indexSrc;
+    assert(/\bclass="[^"]*\btoday-bento-grid\b/.test(viewTodayHtml), '#view-today contains .today-bento-grid');
+    assert(/\bclass="[^"]*\btoday-primary-col\b/.test(viewTodayHtml), '#view-today contains .today-primary-col');
+    assert(/\bclass="[^"]*\btoday-companion-col\b/.test(viewTodayHtml), '#view-today contains .today-companion-col');
+    assert(/\bclass="[^"]*\bstage-submeta-row\b/.test(viewTodayHtml), '#view-today contains post-heading .stage-submeta-row');
+
+    const headingBlockMatch = viewTodayHtml.match(/<div\s+class="stage-heading-block">([\s\S]*?)<\/div>/i);
+    const headingBlockHtml = headingBlockMatch ? headingBlockMatch[1] : '';
+    const h1Pos = headingBlockHtml.search(/<h1[^>]*\bid="today-title"/i);
+    const submetaPos = headingBlockHtml.search(/\bstage-submeta-row\b/i);
+    const beforeH1 = h1Pos >= 0 ? headingBlockHtml.slice(0, h1Pos) : viewTodayHtml;
+    assert(
+      !/stage-panel-eyebrow/.test(viewTodayHtml) && !/eyebrow|kicker/i.test(beforeH1) && h1Pos >= 0 && submetaPos > h1Pos,
+      '#view-today has ZERO .stage-panel-eyebrow above h1#today-title and places .stage-submeta-row after <h1>'
+    );
+
+    // 11.2 lesson.html Unified Step 1 Control Bar & 2-Column Step 3 / Step 4 Workbenches
+    assert(/\bclass="[^"]*\bvocab-workbench-bar\b/.test(lessonSrc), 'lesson.html contains .vocab-workbench-bar');
+    assert(/\bid="vocab-recall-slot"/.test(lessonSrc), 'lesson.html contains #vocab-recall-slot');
+    assert(/\bclass="[^"]*\bdialogue-workbench\b/.test(lessonSrc), 'lesson.html contains .dialogue-workbench');
+    assert(/\bclass="[^"]*\bdialogue-rail\b/.test(lessonSrc), 'lesson.html contains .dialogue-rail');
+    assert(/\bclass="[^"]*\bpractice-workbench\b/.test(lessonSrc), 'lesson.html contains .practice-workbench');
+    assert(/\bclass="[^"]*\bpractice-rail\b/.test(lessonSrc), 'lesson.html contains .practice-rail');
+
+    // 11.3 assets/style.css DeepMind Surface Tokens, Container Scale & Anti-Clutter Invariants
+    const rootBlockMatch = styleClean.match(/:root\s*\{([\s\S]*?)\}/);
+    const darkBlockMatch = styleClean.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\}/);
+    const rootCss = rootBlockMatch ? rootBlockMatch[1] : '';
+    const darkCss = darkBlockMatch ? darkBlockMatch[1] : '';
+
+    assert(/--bg\s*:\s*#F2F5F8\b/i.test(rootCss), 'assets/style.css :root enforces Architectural Stone --bg: #F2F5F8');
+    assert(/--bg\s*:\s*#0A111F\b/i.test(darkCss), 'assets/style.css [data-theme="dark"] enforces Deep Marine Ink --bg: #0A111F');
+    assert(/--container\s*:\s*1360px\b/i.test(rootCss), 'assets/style.css :root enforces --container: 1360px');
+
+    const gradientHits = styleClean.match(/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi) || [];
+    assert(gradientHits.length === 0, `assets/style.css enforces 0 CSS gradients (found ${gradientHits.length})`);
+
+    const backdropHits = styleClean.match(/(?:-webkit-)?backdrop-filter\s*:/gi) || [];
+    assert(backdropHits.length === 0, `assets/style.css enforces 0 backdrop-filter declarations (found ${backdropHits.length})`);
+
+    const transitionAllHits = styleClean.match(/transition\s*:\s*all\b/gi) || [];
+    assert(transitionAllHits.length === 0, `assets/style.css enforces 0 transition: all declarations (found ${transitionAllHits.length})`);
+
+    const uppercaseHits = styleClean.match(/text-transform\s*:\s*uppercase\b/gi) || [];
+    assert(uppercaseHits.length === 0, `assets/style.css enforces 0 text-transform: uppercase declarations (found ${uppercaseHits.length})`);
+
+    const fontSizeDecls = [...styleClean.matchAll(/font-size\s*:\s*([^;}]+)/gi)].map(m => m[1].trim());
+    const sub13pxFontDecls = [];
+    for (const decl of fontSizeDecls) {
+      for (const rm of decl.matchAll(/([0-9]*\.?[0-9]+)\s*rem\b/gi)) {
+        if (parseFloat(rm[1]) < 0.8125) sub13pxFontDecls.push(decl);
+      }
+      for (const pm of decl.matchAll(/([0-9]*\.?[0-9]+)\s*px\b/gi)) {
+        if (parseFloat(pm[1]) < 13) sub13pxFontDecls.push(decl);
+      }
+    }
+    assert(
+      fontSizeDecls.length > 0 && sub13pxFontDecls.length === 0,
+      `assets/style.css enforces 0 font-size declarations < 0.8125rem / 13px (checked ${fontSizeDecls.length}, violations: ${sub13pxFontDecls.join(', ') || 'none'})`
+    );
+
+    // 11.4 Copy hygiene: 0 em-dashes or spaced en-dashes across v8 HTML/JS surfaces
+    for (const rel of ['index.html', 'lesson.html', 'assets/app.js', 'assets/lesson.js', 'assets/terrarium.js', 'assets/vocab-concepts.js']) {
+      const raw = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const stripped = rel.endsWith('.html')
+        ? raw.replace(/<!--[\s\S]*?-->/g, '')
+        : raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      assert(!/\u2014/.test(stripped), `${rel} contains 0 em-dashes in UI markup/code`);
+      assert(!/\s\u2013\s/.test(stripped), `${rel} contains 0 spaced en-dashes in UI markup/code`);
     }
   }
 
