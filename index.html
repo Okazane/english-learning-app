@@ -50,6 +50,8 @@
   <symbol id="i-stage-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5c-2.2-1.4-5.2-1.8-8.5-1.3v12.8c3.3-.5 6.3 0 8.5 1.4 2.2-1.4 5.2-1.9 8.5-1.4V5.2c-3.3-.5-6.3-.1-8.5 1.3ZM12 6.5v12.9"/><path d="M15.5 5.6v5.9l1.5-1.2 1.5 1.2V5.3"/></symbol>
   <symbol id="i-stage-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19 10 6.5 14.5 14l2.5-4L21 19H3Z"/><path d="M8.5 19l2.8-3.2-1.8-2.2 2-2.8"/></symbol>
   <symbol id="i-stage-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 19 6.5v5.5c0 4.4-3 7.8-7 9-4-1.2-7-4.6-7-9V6.5l7-3Z"/><path d="m12 8.5 2.5 3.5-2.5 3.5-2.5-3.5L12 8.5Z"/></symbol>
+  <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 0 1 13-5l2-2v6h-6l2.3-2.3A5 5 0 0 0 7 12M19.5 12a7.5 7.5 0 0 1-13 5l-2 2v-6h6l-2.3 2.3A5 5 0 0 0 17 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <a class="skip-link" href="#main">Chuyển đến nội dung chính</a>
@@ -231,20 +233,23 @@
       </article>
 
       <article class="rhythm-card" id="today-rhythm-card" aria-labelledby="rhythm-heading">
-        <div class="rhythm-head">
-          <div class="rhythm-streak-block">
-            <span class="rhythm-streak-num tabular-num" id="rhythm-streak-num">0</span>
-            <span class="rhythm-streak-label" id="rhythm-heading">ngày liên tiếp</span>
+        <div class="terrarium-stage" id="today-terrarium" data-stage="0" data-vitality="fresh" data-sky="day" data-weather="clear"></div>
+        <div class="rhythm-stats-wrap" id="rhythm-stats-wrap">
+          <div class="rhythm-head">
+            <div class="rhythm-streak-block">
+              <span class="rhythm-streak-num tabular-num" id="rhythm-streak-num">0</span>
+              <span class="rhythm-streak-label" id="rhythm-heading">ngày liên tiếp</span>
+            </div>
+            <div class="rhythm-shields" id="rhythm-shields" aria-label="Khiên bảo vệ chuỗi"></div>
           </div>
-          <div class="rhythm-shields" id="rhythm-shields" aria-label="Khiên bảo vệ chuỗi"></div>
-        </div>
-        <div class="rhythm-week" id="rhythm-week-bars" role="img" aria-label="Tiến độ 7 ngày trong tuần"></div>
-        <div class="rhythm-goal-row">
-          <div class="rhythm-goal-meta">
-            <span id="rhythm-goal-text">Hôm nay 0 / 25 phút</span>
-            <span class="tabular-num" id="rhythm-cards-text">0 thẻ đã ôn</span>
+          <div class="rhythm-week" id="rhythm-week-bars" role="img" aria-label="Tiến độ 7 ngày trong tuần"></div>
+          <div class="rhythm-goal-row">
+            <div class="rhythm-goal-meta">
+              <span id="rhythm-goal-text">Hôm nay 0 / 25 phút</span>
+              <span class="tabular-num" id="rhythm-cards-text">0 thẻ đã ôn</span>
+            </div>
+            <div class="rhythm-goal-track"><i class="rhythm-goal-fill" id="rhythm-goal-fill"></i></div>
           </div>
-          <div class="rhythm-goal-track"><i class="rhythm-goal-fill" id="rhythm-goal-fill"></i></div>
         </div>
       </article>
     </div>
@@ -673,6 +678,7 @@
         </details>
       </section>
     </div>
+    <p class="meta-text profile-attribution">Dữ liệu thời tiết: Open-Meteo (chỉ dùng tọa độ gần đúng ở biên mạng, không lưu vị trí).</p>
   </section>
 </main>
 
@@ -987,6 +993,8 @@
 <script src="assets/cloud-sync.js"></script>
 <script src="assets/audio.js"></script>
 <script src="assets/vocab-concepts.js"></script>
+<script src="assets/swipe-deck.js"></script>
+<script src="assets/terrarium.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

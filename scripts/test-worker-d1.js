@@ -208,7 +208,7 @@ function killProcessTree(child) {
   });
 }
 
-async function startWranglerDev({ port, persistDir, protocol = 'http', testScheduled = true }) {
+async function startWranglerDev({ port, persistDir, protocol = 'http', testScheduled = true, vars = {} }) {
   const args = [
     WRANGLER_BIN,
     'dev',
@@ -228,6 +228,9 @@ async function startWranglerDev({ port, persistDir, protocol = 'http', testSched
   }
   if (!fs.existsSync(path.join(ROOT, '.dev.vars'))) {
     args.push('--var', 'AUTH_PEPPER:test_pepper_at_least_32_characters_long_0123456789');
+  }
+  for (const [k, v] of Object.entries(vars)) {
+    args.push('--var', `${k}:${v}`);
   }
 
   const child = spawn(process.execPath, args, {
@@ -270,6 +273,9 @@ async function main() {
   const persistDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ela-worker-d1-test-'));
   let httpServer = null;
   let httpsServer = null;
+  let weatherServer = null;
+  let weatherStub = null;
+  const stubTimers = new Set();
 
   try {
     /* ----------------------------------------------------------------------
@@ -1022,9 +1028,417 @@ async function main() {
       httpsRejectDevCookie.status === 200 && httpsRejectDevCookie.json?.authenticated === false,
       'HTTPS strictly ignores plain ela_sid cookie (requires __Host-ela_sid)'
     );
+
+    await killProcessTree(httpsServer.child);
+    httpsServer = null;
+
+    /* ----------------------------------------------------------------------
+     * 12. Edge Weather Proxy (/api/weather)
+     * ---------------------------------------------------------------------- */
+    section('12. Edge Weather Proxy (/api/weather)');
+    const stubRequests = [];
+    let stubMode = 'rain';
+
+    weatherStub = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      stubRequests.push({
+        pathname: u.pathname,
+        latitude: u.searchParams.get('latitude'),
+        longitude: u.searchParams.get('longitude'),
+        current: u.searchParams.get('current'),
+      });
+
+      if (stubMode === 'timeout') {
+        const timer = setTimeout(() => {
+          stubTimers.delete(timer);
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ current: { temperature_2m: 20, weather_code: 0, is_day: 1 } }));
+          }
+        }, 5000);
+        stubTimers.add(timer);
+        const cleanup = () => {
+          clearTimeout(timer);
+          stubTimers.delete(timer);
+        };
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        return;
+      }
+
+      if (stubMode === 'rate-limit-429') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: true, reason: 'Too many requests' }));
+        return;
+      }
+
+      if (stubMode === 'non-json') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><body>502 Upstream Gateway</body></html>');
+        return;
+      }
+
+      if (stubMode === 'bad-json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{broken_json');
+        return;
+      }
+
+      if (stubMode === 'out-of-range') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ current: { temperature_2m: 99.5, weather_code: 61, is_day: 1 } }));
+        return;
+      }
+
+      const modePayloads = {
+        rain: { temperature_2m: 24.6, weather_code: 61, is_day: 1 },
+        clear: { temperature_2m: 31.2, weather_code: 0, is_day: 1 },
+        partly_cloudy: { temperature_2m: 27.0, weather_code: 2, is_day: 1 },
+        cloudy: { temperature_2m: 22.4, weather_code: 3, is_day: 1 },
+        fog: { temperature_2m: 16.0, weather_code: 48, is_day: 0 },
+        snow: { temperature_2m: -2.4, weather_code: 73, is_day: 0 },
+        storm_night: { temperature_2m: 19.2, weather_code: 95, is_day: 0 },
+      };
+      const current = modePayloads[stubMode] || modePayloads.rain;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ current }));
+    });
+
+    await new Promise((resolve, reject) => {
+      weatherStub.once('error', reject);
+      weatherStub.listen(0, '127.0.0.1', () => resolve());
+    });
+    const stubPort = weatherStub.address().port;
+
+    const weatherPort = await getFreePort();
+    weatherServer = await startWranglerDev({
+      port: weatherPort,
+      persistDir,
+      protocol: 'http',
+      testScheduled: false,
+      vars: {
+        WEATHER_UPSTREAM: `http://127.0.0.1:${stubPort}/forecast`,
+      },
+    });
+    const WEATHER_ORIGIN = weatherServer.baseUrl;
+
+    async function weatherPost(opts = {}) {
+      const headers = Object.assign(
+        {
+          'Content-Type': 'application/json',
+          Origin: WEATHER_ORIGIN,
+          'CF-Connecting-IP': opts.ip || '198.51.100.210',
+        },
+        opts.headers || {}
+      );
+      if (opts.omitOrigin) delete headers.Origin;
+      return rawRequest(`${WEATHER_ORIGIN}/api/weather`, {
+        method: 'POST',
+        headers,
+        body: opts.body !== undefined ? opts.body : {},
+      });
+    }
+
+    // 12a. GET /api/weather -> 405 Allow: POST
+    const weatherGet = await rawRequest(`${WEATHER_ORIGIN}/api/weather`, { method: 'GET' });
+    assert(
+      weatherGet.status === 405 &&
+        weatherGet.headers.allow === 'POST' &&
+        weatherGet.json?.error === 'method_not_allowed',
+      'GET /api/weather returns 405 Allow: POST'
+    );
+    checkSecurityHeaders(weatherGet, 'GET /api/weather (405)');
+
+    // 12b. Missing Origin -> 403 csrf_blocked
+    const weatherNoOrigin = await weatherPost({ omitOrigin: true, ip: '198.51.100.211' });
+    assert(
+      weatherNoOrigin.status === 403 && weatherNoOrigin.json?.error === 'csrf_blocked',
+      'POST /api/weather without Origin returns 403 csrf_blocked'
+    );
+    checkSecurityHeaders(weatherNoOrigin, 'POST /api/weather (CSRF missing origin)');
+
+    const weatherBadOrigin = await weatherPost({
+      ip: '198.51.100.211',
+      headers: { Origin: 'https://evil.attacker.example' },
+    });
+    assert(
+      weatherBadOrigin.status === 403 && weatherBadOrigin.json?.error === 'csrf_blocked',
+      'POST /api/weather with cross-origin Origin returns 403 csrf_blocked'
+    );
+
+    // 12c. Missing / invalid cf geo -> 200 fallback nogeo, NO city, zero upstream call
+    const weatherNoGeo = await weatherPost({
+      ip: '198.51.100.212',
+      headers: { 'X-Test-Geo': 'none' },
+    });
+    assert(
+      weatherNoGeo.status === 200 &&
+        weatherNoGeo.json?.ok === true &&
+        weatherNoGeo.json?.condition === 'clear' &&
+        weatherNoGeo.json?.tempC === null &&
+        weatherNoGeo.json?.isDay === null &&
+        typeof weatherNoGeo.json?.updatedAt === 'string' &&
+        weatherNoGeo.json?.fallback === true &&
+        weatherNoGeo.json?.reason === 'nogeo' &&
+        !('city' in (weatherNoGeo.json || {})) &&
+        weatherNoGeo.headers['cache-control'] === 'no-store' &&
+        stubRequests.length === 0,
+      'Missing cf geo returns 200 fallback nogeo, Cache-Control: no-store, NO city field, zero upstream fetch'
+    );
+    checkSecurityHeaders(weatherNoGeo, 'POST /api/weather (nogeo)');
+
+    const weatherBadGeo = await weatherPost({
+      ip: '198.51.100.213',
+      headers: { 'X-Test-Geo': '91.5,10.0' },
+    });
+    assert(
+      weatherBadGeo.status === 200 &&
+        weatherBadGeo.json?.fallback === true &&
+        weatherBadGeo.json?.reason === 'nogeo' &&
+        stubRequests.length === 0,
+      'Out-of-range coordinates return 200 fallback nogeo without upstream fetch'
+    );
+
+    // 12d. Valid local HTTP stub: WMO rain (61 -> 'rain'), rounded 0.1° coords, NO city
+    stubMode = 'rain';
+    const weatherRain = await weatherPost({
+      ip: '198.51.100.214',
+      headers: { 'X-Test-Geo': '10.8231,106.6789' },
+    });
+    const rainStubReq = stubRequests[stubRequests.length - 1];
+    assert(
+      weatherRain.status === 200 &&
+        weatherRain.json?.ok === true &&
+        weatherRain.json?.condition === 'rain' &&
+        weatherRain.json?.tempC === 25 &&
+        weatherRain.json?.isDay === true &&
+        weatherRain.json?.fallback === false &&
+        typeof weatherRain.json?.updatedAt === 'string' &&
+        !('city' in (weatherRain.json || {})) &&
+        rainStubReq?.pathname === '/forecast' &&
+        rainStubReq?.latitude === '10.8' &&
+        rainStubReq?.longitude === '106.7' &&
+        rainStubReq?.current === 'temperature_2m,weather_code,is_day',
+      'Valid stub maps WMO 61->rain, tempC=25, isDay=true, fallback=false, NO city, rounds coords to 0.1 deg (10.8, 106.7)'
+    );
+    checkSecurityHeaders(weatherRain, 'POST /api/weather (valid rain)');
+
+    // Verify negative coord rounding (30.27130, -97.74260 -> 30.3, -97.7) + WMO storm night (95 -> 'storm')
+    stubMode = 'storm_night';
+    const weatherStorm = await weatherPost({
+      ip: '198.51.100.215',
+      headers: { 'X-Test-Geo': '30.27130,-97.74260' },
+    });
+    const stormStubReq = stubRequests[stubRequests.length - 1];
+    assert(
+      weatherStorm.status === 200 &&
+        weatherStorm.json?.ok === true &&
+        weatherStorm.json?.condition === 'storm' &&
+        weatherStorm.json?.tempC === 19 &&
+        weatherStorm.json?.isDay === false &&
+        weatherStorm.json?.fallback === false &&
+        !('city' in (weatherStorm.json || {})) &&
+        stormStubReq?.latitude === '30.3' &&
+        stormStubReq?.longitude === '-97.7',
+      'Negative longitude rounds to 0.1 deg (30.3, -97.7) and maps WMO 95->storm, tempC=19, isDay=false'
+    );
+
+    // Also verify default request.cf path (no X-Test-Geo header) works cleanly in both online & offline dev
+    const stubCountBeforeCf = stubRequests.length;
+    const weatherCfDefault = await weatherPost({ ip: '198.51.100.221' });
+    const cfRoundedRe = /^-?\d+(?:\.\d)?$/;
+    const cfUsedStub = stubRequests.length > stubCountBeforeCf;
+    const cfStubReq = cfUsedStub ? stubRequests[stubRequests.length - 1] : null;
+    const cfDefaultOk =
+      weatherCfDefault.status === 200 &&
+      weatherCfDefault.json?.ok === true &&
+      !('city' in (weatherCfDefault.json || {})) &&
+      (weatherCfDefault.json?.fallback === false
+        ? weatherCfDefault.json?.condition === 'storm' &&
+          weatherCfDefault.json?.tempC === 19 &&
+          weatherCfDefault.json?.isDay === false &&
+          cfUsedStub &&
+          cfRoundedRe.test(cfStubReq?.latitude || '') &&
+          cfRoundedRe.test(cfStubReq?.longitude || '')
+        : weatherCfDefault.json?.fallback === true &&
+          weatherCfDefault.json?.reason === 'nogeo' &&
+          weatherCfDefault.json?.tempC === null &&
+          weatherCfDefault.json?.isDay === null &&
+          !cfUsedStub);
+    assert(
+      cfDefaultOk,
+      `Default request.cf path (no X-Test-Geo) cleanly returns ${weatherCfDefault.json?.fallback ? 'nogeo fallback' : '0.1-deg rounded upstream weather'} with NO city`
+    );
+
+    // Verify additional WMO groups (clear, partly_cloudy, cloudy, fog, snow)
+    const wmoChecks = [
+      ['clear', 'clear', 31, true],
+      ['partly_cloudy', 'partly_cloudy', 27, true],
+      ['cloudy', 'cloudy', 22, true],
+      ['fog', 'fog', 16, false],
+      ['snow', 'snow', -2, false],
+    ];
+    let wmoAllOk = true;
+    for (let i = 0; i < wmoChecks.length; i++) {
+      const [mode, expectedCond, expectedTemp, expectedDay] = wmoChecks[i];
+      stubMode = mode;
+      const r = await weatherPost({
+        ip: `198.51.100.${216 + i}`,
+        headers: { 'X-Test-Geo': '21.0285,105.8542' },
+      });
+      if (
+        r.status !== 200 ||
+        r.json?.condition !== expectedCond ||
+        r.json?.tempC !== expectedTemp ||
+        r.json?.isDay !== expectedDay ||
+        r.json?.fallback !== false ||
+        'city' in (r.json || {})
+      ) {
+        wmoAllOk = false;
+      }
+    }
+    assert(wmoAllOk, 'WMO weather_code helper maps clear/partly_cloudy/cloudy/fog/snow accurately with rounded tempC');
+
+    // 12e. Upstream 429, non-JSON, malformed JSON, out-of-range, timeout -> 200 fallback (NEVER 5xx!)
+    stubMode = 'rate-limit-429';
+    const weather429 = await weatherPost({
+      ip: '198.51.100.222',
+      headers: { 'X-Test-Geo': '10.8,106.7' },
+    });
+    assert(
+      weather429.status === 200 &&
+        weather429.json?.ok === true &&
+        weather429.json?.condition === 'clear' &&
+        weather429.json?.tempC === null &&
+        weather429.json?.isDay === null &&
+        weather429.json?.fallback === true &&
+        weather429.json?.reason === 'upstream' &&
+        !('city' in (weather429.json || {})),
+      'Upstream 429 returns 200 fallback reason=upstream (never 5xx)'
+    );
+    checkSecurityHeaders(weather429, 'POST /api/weather (upstream 429 fallback)');
+
+    stubMode = 'non-json';
+    const weatherNonJson = await weatherPost({
+      ip: '198.51.100.223',
+      headers: { 'X-Test-Geo': '10.8,106.7' },
+    });
+    assert(
+      weatherNonJson.status === 200 &&
+        weatherNonJson.json?.ok === true &&
+        weatherNonJson.json?.fallback === true &&
+        weatherNonJson.json?.reason === 'upstream',
+      'Upstream non-JSON content-type returns 200 fallback reason=upstream'
+    );
+
+    stubMode = 'bad-json';
+    const weatherBadJson = await weatherPost({
+      ip: '198.51.100.224',
+      headers: { 'X-Test-Geo': '10.8,106.7' },
+    });
+    assert(
+      weatherBadJson.status === 200 &&
+        weatherBadJson.json?.ok === true &&
+        weatherBadJson.json?.fallback === true &&
+        weatherBadJson.json?.reason === 'upstream',
+      'Upstream malformed JSON body returns 200 fallback reason=upstream'
+    );
+
+    stubMode = 'out-of-range';
+    const weatherBadRange = await weatherPost({
+      ip: '198.51.100.225',
+      headers: { 'X-Test-Geo': '10.8,106.7' },
+    });
+    assert(
+      weatherBadRange.status === 200 &&
+        weatherBadRange.json?.ok === true &&
+        weatherBadRange.json?.fallback === true &&
+        weatherBadRange.json?.reason === 'upstream',
+      'Upstream out-of-range temperature_2m returns 200 fallback reason=upstream'
+    );
+
+    stubMode = 'timeout';
+    const weatherTimeout = await weatherPost({
+      ip: '198.51.100.226',
+      headers: { 'X-Test-Geo': '10.8,106.7' },
+    });
+    assert(
+      weatherTimeout.status === 200 &&
+        weatherTimeout.json?.ok === true &&
+        weatherTimeout.json?.condition === 'clear' &&
+        weatherTimeout.json?.tempC === null &&
+        weatherTimeout.json?.isDay === null &&
+        weatherTimeout.json?.fallback === true &&
+        weatherTimeout.json?.reason === 'timeout' &&
+        !('city' in (weatherTimeout.json || {})),
+      'Upstream timeout (>3500ms) aborts cleanly and returns 200 fallback reason=timeout (never 5xx)'
+    );
+    checkSecurityHeaders(weatherTimeout, 'POST /api/weather (timeout fallback)');
+
+    // 12f. WEATHER_IP_LIMITER burst > 6 requests -> 429 rate_limited BEFORE upstream fetch
+    stubMode = 'rain';
+    const weatherBurstIp = '198.51.100.240';
+    const stubCountBeforeBurst = stubRequests.length;
+    const weatherBurstStatuses = [];
+    for (let i = 1; i <= 7; i++) {
+      const r = await weatherPost({
+        ip: weatherBurstIp,
+        headers: { 'X-Test-Geo': '10.8,106.7' },
+      });
+      weatherBurstStatuses.push(r.status);
+      if (i === 7) {
+        assert(
+          r.status === 429 &&
+            r.json?.error === 'rate_limited' &&
+            r.json?.retryAfterSec === 60 &&
+            r.headers['retry-after'] === '60' &&
+            stubRequests.length - stubCountBeforeBurst === 6,
+          `WEATHER_IP_LIMITER blocks 7th request with 429 rate_limited before upstream fetch (statuses: ${weatherBurstStatuses.join(',')})`
+        );
+        checkSecurityHeaders(r, 'WEATHER_IP_LIMITER 429');
+      }
+    }
+
+    // 12g. Structured logs audit: ZERO PII / IP / geo / city / upstream URL
+    const weatherLogLines = weatherServer
+      .getLogs()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('{') && line.includes('"event":"weather"'));
+    const allowedLogKeys = new Set(['level', 'ts', 'event', 'status', 'fallback', 'reason', 'durationMs']);
+    const logsPiiClean =
+      weatherLogLines.length > 0 &&
+      weatherLogLines.every((line) => {
+        if (
+          line.includes('198.51.100') ||
+          line.includes('10.8') ||
+          line.includes('106.7') ||
+          line.includes('30.27') ||
+          line.includes('127.0.0.1') ||
+          line.includes('city')
+        ) {
+          return false;
+        }
+        try {
+          const parsed = JSON.parse(line);
+          return Object.keys(parsed).every((k) => allowedLogKeys.has(k));
+        } catch {
+          return false;
+        }
+      });
+    assert(
+      logsPiiClean,
+      `Weather logs emit only {event,status,fallback,reason,durationMs} with ZERO PII/IP/geo/URL (${weatherLogLines.length} lines checked)`
+    );
   } finally {
+    for (const t of stubTimers) clearTimeout(t);
+    stubTimers.clear();
     if (httpServer) await killProcessTree(httpServer.child);
     if (httpsServer) await killProcessTree(httpsServer.child);
+    if (weatherServer) await killProcessTree(weatherServer.child);
+    if (weatherStub) {
+      await new Promise((resolve) => weatherStub.close(() => resolve()));
+    }
     // Clean up isolated temp D1 directory
     try {
       fs.rmSync(persistDir, { recursive: true, force: true });

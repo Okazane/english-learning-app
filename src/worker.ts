@@ -22,6 +22,16 @@ const MAX_AUTH_BODY_BYTES = 8 * 1024; // 8 KB
 const MAX_PUSH_BODY_BYTES = 380 * 1024; // 380 KB JSON wrapper
 const MAX_GZIP_BLOB_BYTES = 256 * 1024; // 256 KB decoded gzip BLOB
 const RATE_LIMIT_RETRY_SEC = 60;
+const DEFAULT_WEATHER_UPSTREAM = 'https://api.open-meteo.com/v1/forecast';
+const WEATHER_TIMEOUT_MS = 3500;
+const LOCAL_STUB_UPSTREAM_RE = /^http:\/\/127\.0\.0\.1(?::\d+)?(\/|$)/;
+
+declare global {
+  interface Env {
+    WEATHER_IP_LIMITER: RateLimit;
+    WEATHER_UPSTREAM?: string;
+  }
+}
 
 const COOKIE_NAME_PROD = '__Host-ela_sid';
 const COOKIE_NAME_DEV = 'ela_sid';
@@ -47,6 +57,7 @@ const API_ROUTES = new Set<string>([
   '/api/account/delete',
   '/api/sync/pull',
   '/api/sync/push',
+  '/api/weather',
 ]);
 
 interface UserDto {
@@ -1378,6 +1389,217 @@ async function handleSyncPush(
   );
 }
 
+type WeatherCondition =
+  | 'clear'
+  | 'partly_cloudy'
+  | 'cloudy'
+  | 'fog'
+  | 'rain'
+  | 'snow'
+  | 'storm';
+
+type WeatherFallbackReason = 'nogeo' | 'timeout' | 'upstream';
+
+function mapWmoWeatherCode(code: number): WeatherCondition {
+  if (code === 0) return 'clear';
+  if (code === 1 || code === 2) return 'partly_cloudy';
+  if (code === 3) return 'cloudy';
+  if (code === 45 || code === 48) return 'fog';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+  if ((code >= 71 && code <= 77) || (code >= 85 && code <= 86)) return 'snow';
+  if (code >= 95 && code <= 99) return 'storm';
+  return 'partly_cloudy';
+}
+
+function parseCoordinate(raw: unknown, min: number, max: number): number | null {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    num = Number(trimmed);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return num;
+}
+
+function roundCoordTenth(value: number): number {
+  const rounded = Math.round(value * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+async function handleWeather(
+  request: Request,
+  _url: URL,
+  env: Env
+): Promise<Response> {
+  const startedAt = Date.now();
+  const ip = getClientIp(request);
+  const ipLimit = await env.WEATHER_IP_LIMITER.limit({ key: ip });
+  if (!ipLimit.success) {
+    logJson('warn', {
+      event: 'weather',
+      status: 429,
+      fallback: false,
+      reason: 'rate_limited',
+      durationMs: Date.now() - startedAt,
+    });
+    return apiJson({ error: 'rate_limited', retryAfterSec: RATE_LIMIT_RETRY_SEC }, 429, {
+      'Retry-After': String(RATE_LIMIT_RETRY_SEC),
+    });
+  }
+
+  const weatherFallback = (reason: WeatherFallbackReason): Response => {
+    logJson('info', {
+      event: 'weather',
+      status: 200,
+      fallback: true,
+      reason,
+      durationMs: Date.now() - startedAt,
+    });
+    return apiJson(
+      {
+        ok: true,
+        condition: 'clear',
+        tempC: null,
+        isDay: null,
+        updatedAt: new Date().toISOString(),
+        fallback: true,
+        reason,
+      },
+      200
+    );
+  };
+
+  const configuredUpstream =
+    typeof env.WEATHER_UPSTREAM === 'string' ? env.WEATHER_UPSTREAM.trim() : '';
+  const isLocalTestStub = LOCAL_STUB_UPSTREAM_RE.test(configuredUpstream);
+  const upstreamBase = configuredUpstream || DEFAULT_WEATHER_UPSTREAM;
+
+  const cf = request.cf as { latitude?: unknown; longitude?: unknown } | undefined;
+  let rawLat: unknown = cf?.latitude;
+  let rawLon: unknown = cf?.longitude;
+
+  // Test-only geo override strictly gated on local 127.0.0.1 stub upstream.
+  // In production (WEATHER_UPSTREAM unset), ONLY request.cf.latitude/longitude are ever read.
+  if (isLocalTestStub && request.headers.has('X-Test-Geo')) {
+    const testGeo = (request.headers.get('X-Test-Geo') ?? '').trim();
+    if (!testGeo || testGeo.toLowerCase() === 'none') {
+      rawLat = undefined;
+      rawLon = undefined;
+    } else {
+      const parts = testGeo.split(',');
+      if (parts.length === 2) {
+        rawLat = parts[0];
+        rawLon = parts[1];
+      } else {
+        rawLat = undefined;
+        rawLon = undefined;
+      }
+    }
+  }
+
+  const lat = parseCoordinate(rawLat, -90, 90);
+  const lon = parseCoordinate(rawLon, -180, 180);
+  if (lat === null || lon === null) {
+    return weatherFallback('nogeo');
+  }
+
+  const rLat = roundCoordTenth(lat);
+  const rLon = roundCoordTenth(lon);
+  const upstreamUrl = `${upstreamBase}?latitude=${rLat}&longitude=${rLon}&current=temperature_2m,weather_code,is_day`;
+
+  const signal = AbortSignal.timeout(WEATHER_TIMEOUT_MS);
+  let parsed: unknown;
+  try {
+    const res = await fetch(upstreamUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return weatherFallback('upstream');
+    }
+
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.toLowerCase().includes('application/json')) {
+      await res.body?.cancel().catch(() => undefined);
+      return weatherFallback('upstream');
+    }
+
+    parsed = await res.json();
+  } catch (err) {
+    const isTimeout =
+      signal.aborted ||
+      (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'));
+    return weatherFallback(isTimeout ? 'timeout' : 'upstream');
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return weatherFallback('upstream');
+  }
+  const current = (parsed as Record<string, unknown>).current;
+  if (typeof current !== 'object' || current === null || Array.isArray(current)) {
+    return weatherFallback('upstream');
+  }
+
+  const curObj = current as Record<string, unknown>;
+  const rawTemp = curObj.temperature_2m;
+  const rawCode = curObj.weather_code;
+  const rawIsDay = curObj.is_day;
+
+  if (
+    typeof rawTemp !== 'number' ||
+    !Number.isFinite(rawTemp) ||
+    rawTemp < -60 ||
+    rawTemp > 60
+  ) {
+    return weatherFallback('upstream');
+  }
+  if (
+    typeof rawCode !== 'number' ||
+    !Number.isInteger(rawCode) ||
+    rawCode < 0 ||
+    rawCode > 99
+  ) {
+    return weatherFallback('upstream');
+  }
+  if (rawIsDay !== 0 && rawIsDay !== 1) {
+    return weatherFallback('upstream');
+  }
+
+  const roundedTemp = Math.round(rawTemp);
+  const tempC = Object.is(roundedTemp, -0) ? 0 : roundedTemp;
+  const isDay = rawIsDay === 1;
+  const condition = mapWmoWeatherCode(rawCode);
+  const nowIso = new Date().toISOString();
+
+  logJson('info', {
+    event: 'weather',
+    status: 200,
+    fallback: false,
+    reason: null,
+    durationMs: Date.now() - startedAt,
+  });
+
+  return apiJson(
+    {
+      ok: true,
+      condition,
+      tempC,
+      isDay,
+      updatedAt: nowIso,
+      fallback: false,
+    },
+    200
+  );
+}
+
 /* --------------------------------------------------------------------------
  * Worker Entrypoint (fetch + scheduled cron)
  * -------------------------------------------------------------------------- */
@@ -1440,16 +1662,21 @@ export default {
         case '/api/sync/push':
           response = await handleSyncPush(request, url, env, ctx);
           break;
+        case '/api/weather':
+          response = await handleWeather(request, url, env);
+          break;
         default:
           response = apiJson({ error: 'not_found' }, 404);
       }
 
-      logJson('info', {
-        event: 'api_request',
-        route: pathname,
-        status: response.status,
-        durationMs: Date.now() - startedAt,
-      });
+      if (pathname !== '/api/weather') {
+        logJson('info', {
+          event: 'api_request',
+          route: pathname,
+          status: response.status,
+          durationMs: Date.now() - startedAt,
+        });
+      }
 
       return response;
     } catch (err) {

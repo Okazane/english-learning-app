@@ -474,6 +474,8 @@ const codeFiles = [
   'assets/audio.js',
   'assets/recorder.js',
   'assets/vocab-concepts.js',
+  'assets/swipe-deck.js',
+  'assets/terrarium.js',
   'assets/app.js',
   'assets/lesson.js'
 ];
@@ -525,7 +527,7 @@ const styleCss = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
 assert(!/(?:linear|radial|conic)-gradient\s*\(/i.test(styleCss), 'assets/style.css has zero CSS gradients (anti-slop)');
 assert(!/backdrop-filter\s*:/i.test(styleCss), 'assets/style.css has zero backdrop-filter/glassmorphism (anti-slop)');
 const SLOP_EMOJI_RE = /[✨🚀🔥💡🎯🎉⭐🏆📚💪🧠⚡🌟💯👏🙌]/u;
-for (const uiRel of ['index.html', 'lesson.html', '404.html', 'assets/app.js', 'assets/lesson.js']) {
+for (const uiRel of ['index.html', 'lesson.html', '404.html', 'assets/app.js', 'assets/lesson.js', 'assets/swipe-deck.js', 'assets/terrarium.js']) {
   const uiTxt = fs.readFileSync(path.join(ROOT, uiRel), 'utf8');
   assert(!SLOP_EMOJI_RE.test(uiTxt), `${uiRel} has zero decorative AI-slop emojis`);
 }
@@ -1656,6 +1658,423 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
     const bk = dbDone.buildBackupObject();
     const vRes = dbDone.validateBackupObject(bk);
     assert(vRes && vRes.ok, `validateBackupObject accepts v6 drafts.steps/lastTab & dayScores.completedAt/completedDate (${vRes && vRes.error || 'ok'})`);
+  }
+
+  /* --------------------------------------------------------------------------
+   * 10. v7 Swipe Deck, Sync-Safe Pending Buffer & Living Botanical Terrarium
+   * -------------------------------------------------------------------------- */
+  section('10. v7 Swipe Deck, Sync-Safe Pending Buffer & Living Botanical Terrarium');
+
+  const EngSwipeDeck = require(path.join(ROOT, 'assets/swipe-deck.js'));
+  const EngTerrarium = require(path.join(ROOT, 'assets/terrarium.js'));
+
+  // 10.1 EngSwipeDeck.mapSwipe Truth Table
+  {
+    const introLeft1 = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: true, isNewWord: true, lapsedThisSession: false, leftCountThisSession: 0 });
+    assert(
+      introLeft1.rating === null && introLeft1.requeue === true && introLeft1.park === false && introLeft1.shouldLogCard === false,
+      `mapSwipe intro-left (1st): no DB write & requeue (got ${JSON.stringify(introLeft1)})`
+    );
+
+    const introLeft2 = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: true, isNewWord: true, lapsedThisSession: false, leftCountThisSession: 1 });
+    assert(
+      introLeft2.rating === null && introLeft2.requeue === true && introLeft2.park === false && introLeft2.shouldLogCard === false,
+      `mapSwipe intro-left (2nd): no DB write & requeue (got ${JSON.stringify(introLeft2)})`
+    );
+
+    const introLeft3 = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: true, isNewWord: true, lapsedThisSession: false, leftCountThisSession: 2 });
+    assert(
+      introLeft3.rating === null && introLeft3.requeue === false && introLeft3.park === true && introLeft3.shouldLogCard === false,
+      `mapSwipe intro-left (3rd): parks card for tomorrow with 0 DB write & no requeue (got ${JSON.stringify(introLeft3)})`
+    );
+
+    const introRight = EngSwipeDeck.mapSwipe({ dir: 'right', isIntro: true, isNewWord: true, lapsedThisSession: false, leftCountThisSession: 0 });
+    assert(
+      introRight.rating === 3 && introRight.requeue === false && introRight.park === false && introRight.shouldLogCard === true,
+      `mapSwipe intro-right: rating 3 Good + log card (got ${JSON.stringify(introRight)})`
+    );
+
+    const revFirstLeft = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: false, isNewWord: false, lapsedThisSession: false, leftCountThisSession: 0 });
+    assert(
+      revFirstLeft.rating === 1 && revFirstLeft.requeue === true && revFirstLeft.park === false && revFirstLeft.shouldLogCard === true,
+      `mapSwipe review 1st left: rating 1 Again + requeue + log card (got ${JSON.stringify(revFirstLeft)})`
+    );
+
+    const revSecondLeft = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: false, isNewWord: false, lapsedThisSession: true, leftCountThisSession: 1 });
+    assert(
+      revSecondLeft.rating === null && revSecondLeft.requeue === true && revSecondLeft.park === false && revSecondLeft.shouldLogCard === false,
+      `mapSwipe review 2nd left (already lapsed): requeue without duplicate lapse DB write (got ${JSON.stringify(revSecondLeft)})`
+    );
+
+    const revThirdLeft = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: false, isNewWord: false, lapsedThisSession: true, leftCountThisSession: 2 });
+    assert(
+      revThirdLeft.rating === null && revThirdLeft.requeue === false && revThirdLeft.park === true && revThirdLeft.shouldLogCard === false,
+      `mapSwipe review 3rd left: parks card ("Để dành ngày mai") with no further requeue (got ${JSON.stringify(revThirdLeft)})`
+    );
+
+    const revRightAfterLapse = EngSwipeDeck.mapSwipe({ dir: 'right', isIntro: false, isNewWord: false, lapsedThisSession: true, leftCountThisSession: 1 });
+    assert(
+      revRightAfterLapse.rating === 2 && revRightAfterLapse.requeue === false && revRightAfterLapse.park === false && revRightAfterLapse.shouldLogCard === false,
+      `mapSwipe review right after lapse: rating 2 Hard + shouldLogCard=false / skipCardLog=true (got ${JSON.stringify(revRightAfterLapse)})`
+    );
+
+    const revNormalRight = EngSwipeDeck.mapSwipe({ dir: 'right', isIntro: false, isNewWord: false, lapsedThisSession: false, leftCountThisSession: 0 });
+    assert(
+      revNormalRight.rating === 3 && revNormalRight.requeue === false && revNormalRight.park === false && revNormalRight.shouldLogCard === true,
+      `mapSwipe normal review right: rating 3 Good + log card (got ${JSON.stringify(revNormalRight)})`
+    );
+  }
+
+  // 10.2 Sync-Safe Pending-Commit Buffer Undo Test & Single Card-Log Per Session
+  {
+    const dbSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
+    const store = {};
+    const undoCtx = {
+      console, setTimeout, clearTimeout, queueMicrotask,
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
+      document: { documentElement: { setAttribute() {}, getAttribute() { return 'light'; } } },
+      navigator: {},
+      location: { protocol: 'https:', search: '', hash: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {},
+      localStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: k => { delete store[k]; }
+      }
+    };
+    undoCtx.window = undoCtx; undoCtx.self = undoCtx; undoCtx.globalThis = undoCtx;
+    vm.createContext(undoCtx);
+    vm.runInContext(dbSrc, undoCtx);
+    await undoCtx.EngDB.ready;
+    undoCtx.EngDB.registerCoreVocab(allCoreVocab);
+
+    const today = '2026-12-10';
+    const seedDay = '2026-12-09';
+    const sampleWords = allCoreVocab.slice(0, 4);
+    undoCtx.EngDB.seedVocabForDay(sampleWords, 1, 'A1', { today: seedDay });
+
+    const snapState = () => {
+      const bk = undoCtx.EngDB.buildBackupObject();
+      const sm = undoCtx.EngDB.getSyncMeta();
+      return {
+        vocabSrs: JSON.stringify(bk.vocabSrs),
+        studyLogs: JSON.stringify(bk.studyLogs),
+        changeSeq: sm.changeSeq,
+        lastHlc: sm.lastHlc
+      };
+    };
+
+    const liveAnnouncements = [];
+    const mockContainer = {
+      innerHTML: '',
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) {
+        if (sel === '.swipe-live') {
+          return {
+            set textContent(v) { if (v) liveAnnouncements.push(String(v)); },
+            get textContent() { return liveAnnouncements[liveAnnouncements.length - 1] || ''; }
+          };
+        }
+        return null;
+      }
+    };
+
+    let dbCommitCalls = 0;
+    const ctrl = EngSwipeDeck.createController({
+      container: mockContainer,
+      items: sampleWords,
+      isIntro: false,
+      isNewWord: () => false,
+      getBox: () => 1,
+      animate: false,
+      pendingDelayMs: 60000,
+      flashRevealMs: 0,
+      dwellMs: 0,
+      onCommit: (card, decision) => {
+        if (decision && decision.rating != null) {
+          dbCommitCalls++;
+          undoCtx.EngDB.reviewVocabCard(card, decision.rating, {
+            today,
+            skipCardLog: !decision.shouldLogCard
+          });
+        }
+      }
+    });
+
+    const beforeSwipe = snapState();
+    assert(ctrl.swipe('right') === true, 'ctrl.swipe("right") succeeds on Card 1');
+    assert(ctrl.getState().hasPending === true && dbCommitCalls === 0, 'Pending-Commit Buffer holds swipe without touching EngDB');
+    assert(ctrl.undo() === true, 'ctrl.undo() cancels buffered swipe');
+    const afterUndo = snapState();
+    assert(
+      dbCommitCalls === 0 &&
+      afterUndo.vocabSrs === beforeSwipe.vocabSrs &&
+      afterUndo.studyLogs === beforeSwipe.studyLogs &&
+      afterUndo.changeSeq === beforeSwipe.changeSeq &&
+      afterUndo.lastHlc === beforeSwipe.lastHlc,
+      'Swipe -> Undo leaves vocabSrs, studyLogs, syncMeta.changeSeq, and lastHlc 100% byte-identical (0 DB writes)'
+    );
+
+    // Swipe Card 1 -> Swipe Card 2 flushes Card 1 with exactly 1 DB write
+    ctrl.swipe('right');
+    assert(dbCommitCalls === 0, 'Card 1 buffered before Card 2 swipe');
+    ctrl.swipe('right');
+    const afterSecondSwipe = snapState();
+    assert(
+      dbCommitCalls === 1 && afterSecondSwipe.changeSeq === beforeSwipe.changeSeq + 1,
+      `Swiping next card flushes previous card with exactly 1 DB write (dbCommitCalls=${dbCommitCalls}, seqDelta=${afterSecondSwipe.changeSeq - beforeSwipe.changeSeq})`
+    );
+
+    // Card 3 lapses (left -> rating 1 + log 1), requeues, lapses 2nd time (left -> rating null, 0 write), then recovers later (right -> rating 2 + skipCardLog: true)
+    // Card 4 parks on 3rd left ("Để dành ngày mai")
+    ctrl.swipe('left'); // Card 3: 1st left (flushes Card 2 -> dbCommitCalls=2; stages Card 3 rating=1, shouldLogCard=true)
+    ctrl.swipe('left'); // Card 4: 1st left (flushes Card 3 -> dbCommitCalls=3; stages Card 4 rating=1, shouldLogCard=true)
+    ctrl.swipe('left'); // Card 3: 2nd left (flushes Card 4 -> dbCommitCalls=4; stages Card 3 rating=null, shouldLogCard=false)
+    ctrl.swipe('left'); // Card 4: 2nd left (flushes Card 3 no-op -> dbCommitCalls=4; stages Card 4 rating=null)
+    ctrl.swipe('right'); // Card 3: recovery right! (flushes Card 4 no-op -> stages Card 3 rating=2 Hard, shouldLogCard=false)
+    ctrl.swipe('left'); // Card 4: 3rd left -> parks "Để dành ngày mai"! (flushes Card 3 Hard -> dbCommitCalls=5; session finishes & flushes!)
+
+    const finalLog = undoCtx.EngDB.getTodayStudyLog(today);
+    const card3Rec = undoCtx.EngDB.getVocabSrsRecord(sampleWords[2].en);
+    const finalState = ctrl.getState();
+    assert(
+      finalLog.cardsReviewed === 4,
+      `logReviewedCards increments exactly once per unique card (4 cards => 4, even after lapse + requeue + Hard recovery; got ${finalLog.cardsReviewed})`
+    );
+    assert(
+      card3Rec && card3Rec.lapses === 1 && card3Rec.intervalDays >= 1,
+      `Lapsed + recovered Card 3 recorded 1 lapse and Hard recovery schedule (got ${JSON.stringify(card3Rec)})`
+    );
+    assert(
+      finalState.completed === true && finalState.parkedCount === 1 && liveAnnouncements.some(a => a.includes('Để dành ngày mai') || a.includes('Hoàn thành')),
+      `3rd left swipe parks card cleanly without infinite loop (parkedCount=${finalState.parkedCount}, completed=${finalState.completed})`
+    );
+    ctrl.destroy();
+  }
+
+  // 10.3 Second 60-Day SRS Simulation (Swipe-Only Rating Distribution: 1 Again, 2 Hard recovery, 3 Good — ZERO Rating 4 Easy)
+  {
+    const dbSrc = fs.readFileSync(path.join(ROOT, 'assets/db.js'), 'utf8');
+    const swipeSimCtx = {
+      console, setTimeout, clearTimeout, queueMicrotask,
+      Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, URL, TextEncoder,
+      document: { documentElement: { setAttribute() {}, getAttribute() { return 'light'; } } },
+      navigator: {},
+      location: { protocol: 'https:', search: '', hash: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {}
+    };
+    swipeSimCtx.window = swipeSimCtx; swipeSimCtx.self = swipeSimCtx; swipeSimCtx.globalThis = swipeSimCtx;
+    vm.createContext(swipeSimCtx);
+    vm.runInContext(dbSrc, swipeSimCtx);
+    await swipeSimCtx.EngDB.ready;
+    swipeSimCtx.EngDB.registerCoreVocab(allCoreVocab);
+
+    const startDate = '2026-03-01';
+    let seed = 424242;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    let maxDailyDue = 0;
+    let easyRatingCalls = 0;
+    const ratingsUsed = { 1: 0, 2: 0, 3: 0, 4: 0 };
+
+    for (let dayIdx = 0; dayIdx < 60; dayIdx++) {
+      const today = swipeSimCtx.EngDB.addLocalDays(startDate, dayIdx);
+      const curDay = curriculum.days[dayIdx];
+
+      // Step 1 Intro swipe on odd days: new words introduced via swipe deck (intro-left has 0 DB write, intro-right commits rating 3 Good)
+      if (!curDay.isPractice && Array.isArray(curDay.vocab) && curDay.vocab.length) {
+        for (const v of curDay.vocab) {
+          const introDecision = EngSwipeDeck.mapSwipe({
+            dir: 'right',
+            isIntro: true,
+            isNewWord: true,
+            lapsedThisSession: false,
+            leftCountThisSession: 0
+          });
+          if (introDecision.rating === 4) easyRatingCalls++;
+          ratingsUsed[introDecision.rating]++;
+          swipeSimCtx.EngDB.reviewVocabCard({ ...v, day: curDay.day, cefr: curDay.cefr }, introDecision.rating, {
+            today,
+            skipCardLog: !introDecision.shouldLogCard
+          });
+        }
+      }
+
+      // Daily SRS review queue (cap 40) graded strictly with swipe outcomes (left -> 1 Again + same-session recovery right -> 2 Hard; or direct right -> 3 Good)
+      const q = swipeSimCtx.EngDB.getUnifiedReviewQueue({ cap: 40, catchUp: true, today });
+      if (q.items.length > maxDailyDue) maxDailyDue = q.items.length;
+
+      for (const item of q.items) {
+        const recalledFirstTry = rand() >= 0.16;
+        if (recalledFirstTry) {
+          const dRight = EngSwipeDeck.mapSwipe({ dir: 'right', isIntro: false, isNewWord: false, lapsedThisSession: false, leftCountThisSession: 0 });
+          if (dRight.rating === 4) easyRatingCalls++;
+          ratingsUsed[dRight.rating]++;
+          swipeSimCtx.EngDB.reviewVocabCard(item.record, dRight.rating, { today, skipCardLog: !dRight.shouldLogCard });
+        } else {
+          // 1st swipe left -> Again (rating 1)
+          const dLeft = EngSwipeDeck.mapSwipe({ dir: 'left', isIntro: false, isNewWord: false, lapsedThisSession: false, leftCountThisSession: 0 });
+          ratingsUsed[dLeft.rating]++;
+          swipeSimCtx.EngDB.reviewVocabCard(item.record, dLeft.rating, { today, skipCardLog: !dLeft.shouldLogCard });
+
+          // Requeued in same session: 85% recover with right -> Hard (rating 2, skipCardLog: true), 15% park after 3rd left
+          if (rand() < 0.85) {
+            const dRecover = EngSwipeDeck.mapSwipe({ dir: 'right', isIntro: false, isNewWord: false, lapsedThisSession: true, leftCountThisSession: 1 });
+            if (dRecover.rating === 4) easyRatingCalls++;
+            ratingsUsed[dRecover.rating]++;
+            swipeSimCtx.EngDB.reviewVocabCard(item.record, dRecover.rating, { today, skipCardLog: !dRecover.shouldLogCard });
+          }
+        }
+      }
+      swipeSimCtx.EngDB.logStudyMinutes(18, { sessionComplete: true, today });
+    }
+
+    const boxDist = swipeSimCtx.EngDB.getVocabBoxDistribution();
+    const box1Count = boxDist.counts[0];
+    const graduatedCount = boxDist.counts[1] + boxDist.counts[2] + boxDist.counts[3] + boxDist.counts[4];
+    const box3PlusCount = boxDist.counts[2] + boxDist.counts[3] + boxDist.counts[4];
+    assert(easyRatingCalls === 0 && ratingsUsed[4] === 0, `Swipe 60-day SRS simulation uses ZERO rating-4 Easy calls (ratings=${JSON.stringify(ratingsUsed)})`);
+    assert(maxDailyDue <= 40, `Swipe 60-day SRS simulation keeps maxDailyDue <= 40 without Easy button (maxDailyDue=${maxDailyDue})`);
+    assert(
+      graduatedCount > box1Count && box3PlusCount >= 120,
+      `Swipe 60-day SRS simulation graduates cards steadily out of Box 1 with no Box-1 trap (boxes=${JSON.stringify(boxDist.counts)})`
+    );
+    console.log(`  60-Day Swipe-Only SRS Simulation: maxDailyDue=${maxDailyDue}/40, boxes=${JSON.stringify(boxDist.counts)}, ratings=${JSON.stringify(ratingsUsed)}`);
+  }
+
+  // 10.4 Static CSP & Anti-Slop Checks on assets/swipe-deck.js and assets/terrarium.js
+  for (const v7Rel of ['assets/swipe-deck.js', 'assets/terrarium.js']) {
+    const v7Path = path.join(ROOT, v7Rel);
+    assert(fs.existsSync(v7Path), `${v7Rel} exists on disk`);
+    const src = fs.readFileSync(v7Path, 'utf8');
+    assert(!/setAttribute\s*\(\s*['"]style['"]/i.test(src), `${v7Rel} has 0 setAttribute('style', ...)`);
+    assert(!/\.style\.cssText\b/.test(src), `${v7Rel} has 0 .style.cssText`);
+    assert(!/\.style\.transform\b/.test(src), `${v7Rel} has 0 .style.transform`);
+    assert(!/\.style\.width\b/.test(src), `${v7Rel} has 0 .style.width`);
+    assert(!/<linearGradient\b/i.test(src), `${v7Rel} has 0 <linearGradient`);
+    assert(!/<radialGradient\b/i.test(src), `${v7Rel} has 0 <radialGradient`);
+    assert(!/\bcreateLinearGradient\b/.test(src), `${v7Rel} has 0 createLinearGradient`);
+    assert(!/\bcreateRadialGradient\b/.test(src), `${v7Rel} has 0 createRadialGradient`);
+    assert(!/backdrop-filter/i.test(src), `${v7Rel} has 0 backdrop-filter`);
+    assert(!SLOP_EMOJI_RE.test(src), `${v7Rel} has 0 banned AI-slop emojis`);
+    assert(!/<[a-z][^>]*\b(?:style|on[a-z]+)\s*=/i.test(src), `${v7Rel} has 0 inline style= or on*= attributes in HTML templates`);
+  }
+
+  // 10.5 Build & Service Worker Precache Check for swipe-deck.<hash>.js and terrarium.<hash>.js
+  {
+    const distAssetNames = fs.readdirSync(path.join(DIST, 'assets'));
+    const hashedSwipe = distAssetNames.find(f => /^swipe-deck\.[a-f0-9]{8}\.js$/.test(f));
+    const hashedTerrarium = distAssetNames.find(f => /^terrarium\.[a-f0-9]{8}\.js$/.test(f));
+    assert(!!hashedSwipe, `dist/assets/ emits content-hashed swipe-deck.<hash>.js (${hashedSwipe || 'missing'})`);
+    assert(!!hashedTerrarium, `dist/assets/ emits content-hashed terrarium.<hash>.js (${hashedTerrarium || 'missing'})`);
+    assert(hashedSwipe && distCoreAssets.includes('assets/' + hashedSwipe), `dist/sw.js CORE_ASSETS includes assets/${hashedSwipe}`);
+    assert(hashedTerrarium && distCoreAssets.includes('assets/' + hashedTerrarium), `dist/sw.js CORE_ASSETS includes assets/${hashedTerrarium}`);
+    assert(hashedSwipe && distIndexHtml.includes('assets/' + hashedSwipe) && distLessonHtml.includes('assets/' + hashedSwipe), 'Both dist/index.html and dist/lesson.html load hashed swipe-deck.js');
+    assert(hashedTerrarium && distIndexHtml.includes('assets/' + hashedTerrarium), 'dist/index.html loads hashed terrarium.js');
+  }
+
+  // 10.6 EngTerrarium Decoupled Growth & Privacy Checks
+  {
+    // Exact monotonic mapping: 0 -> 0, 1-2 -> 1, 3-6 -> 2, 7-13 -> 3, 14-29 -> 4, 30+ -> 5
+    const expectedPairs = [
+      [0, 0], [1, 1], [2, 1], [3, 2], [6, 2],
+      [7, 3], [13, 3], [14, 4], [29, 4], [30, 5], [90, 5], [180, 5]
+    ];
+    for (const [days, expStage] of expectedPairs) {
+      assert(EngTerrarium.stageForDays(days) === expStage, `EngTerrarium.stageForDays(${days}) === ${expStage} (got ${EngTerrarium.stageForDays(days)})`);
+    }
+    let monotonicOk = true;
+    for (let d = 0; d <= 200; d++) {
+      if (EngTerrarium.stageForDays(d) > EngTerrarium.stageForDays(d + 1)) monotonicOk = false;
+    }
+    assert(monotonicOk, 'EngTerrarium.stageForDays(d) is strictly non-decreasing (tree NEVER shrinks)');
+
+    // 30-day cumulative learner who lapses 3 days (streak = 0) stays Stage 5 with vitality = 'dry'
+    const makeTerrariumDomEl = () => {
+      const attrs = {};
+      const childrenBySel = {
+        '.terrarium-scene': { setAttribute(k, v) { this[k] = v; }, querySelector() { return null; } },
+        '.terrarium-stage-label': { textContent: '' },
+        '.terrarium-hint': { textContent: '', classList: { add() {}, remove() {} } },
+        '.terrarium-svg': {}
+      };
+      return {
+        className: 'terrarium-stage',
+        innerHTML: '',
+        isConnected: true,
+        classList: { add() {}, remove() {}, toggle() {} },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        querySelector(sel) { return childrenBySel[sel] || null; },
+        _attrs: attrs,
+        _children: childrenBySel
+      };
+    };
+
+    const terrEl = makeTerrariumDomEl();
+    EngTerrarium.mount(terrEl, {
+      cumulativeDays: 30,
+      streak: 0,
+      freezes: 0,
+      lapsedDays: 3,
+      protectedByFreeze: false,
+      sky: 'day',
+      skipWeatherFetch: true
+    });
+    assert(
+      terrEl.getAttribute('data-stage') === '5' && terrEl.getAttribute('data-vitality') === 'dry',
+      `30-day cumulative learner after 3-day lapse (streak=0) stays Stage 5 with vitality="dry" (stage=${terrEl.getAttribute('data-stage')}, vitality=${terrEl.getAttribute('data-vitality')})`
+    );
+    assert(
+      terrEl._children['.terrarium-hint'].textContent.includes('tưới xanh lại cây'),
+      `Dry terrarium displays gentle watering prompt ("${terrEl._children['.terrarium-hint'].textContent}")`
+    );
+
+    // Completing 1 lesson immediately restores vitality="fresh" at Stage 5
+    EngTerrarium.update(terrEl, {
+      cumulativeDays: 31,
+      streak: 1,
+      freezes: 0,
+      lapsedDays: 0,
+      sky: 'night',
+      skipWeatherFetch: true
+    });
+    assert(
+      terrEl.getAttribute('data-stage') === '5' && terrEl.getAttribute('data-vitality') === 'fresh' && terrEl.getAttribute('data-sky') === 'night',
+      'Completing 1 lesson immediately restores Stage 5 terrarium to vitality="fresh"'
+    );
+
+    // DB.getCumulativeStudyDays() counts distinct active days accurately
+    const cumDaysCount = EngDB.getCumulativeStudyDays({
+      '2026-11-01': { minutes: 20, sessions: 1, cardsReviewed: 10 },
+      '2026-11-02': { minutes: 0, sessions: 0, cardsReviewed: 0 }, // inactive row -> ignored
+      '2026-11-05': { minutes: 0, sessions: 0, cardsReviewed: 6 }, // SRS review only -> active
+      '2026-11-12': { minutes: 15, sessions: 0, cardsReviewed: 0 }, // study minutes -> active
+      '2026-11-20': { minutes: 0, sessions: 1, cardsReviewed: 0 }  // completed session -> active
+    });
+    assert(cumDaysCount === 4, `EngDB.getCumulativeStudyDays counts 4 distinct active study days and ignores zero-activity rows (got ${cumDaysCount})`);
+
+    // formatWeatherLabel NEVER outputs any city/location name even if injected into payload
+    const forbiddenCities = ['Hà Nội', 'Hanoi', 'Ho Chi Minh', 'Saigon', 'Da Nang', 'Can Tho'];
+    const weatherCases = [
+      { ok: true, fallback: false, condition: 'rain', tempC: 27, isDay: true, city: 'Hà Nội', location: 'Hanoi' },
+      { ok: true, fallback: false, condition: 'clear', tempC: 24, isDay: false, city: 'Ho Chi Minh' },
+      { ok: true, fallback: true, condition: 'clear', tempC: null, isDay: null, city: 'Da Nang' }
+    ];
+    for (const wc of weatherCases) {
+      for (const sky of ['dawn', 'day', 'dusk', 'night']) {
+        const lbl = EngTerrarium.formatWeatherLabel(wc, sky);
+        const leakedCity = forbiddenCities.some(c => lbl.toLowerCase().includes(c.toLowerCase()));
+        assert(!leakedCity && lbl.length > 0, `formatWeatherLabel never outputs city name ("${lbl}")`);
+      }
+    }
   }
 
   console.log('\n==================================================');

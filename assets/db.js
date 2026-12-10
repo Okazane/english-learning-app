@@ -3943,7 +3943,7 @@
     if (!isReady) dirtyBeforeReady.vocabSrs[wk] = rec;
     if (db) db.vocabSrs.put(rec).catch(handleWriteError);
 
-    if (!(opts && opts.skipLog)) {
+    if (!(opts && (opts.skipLog || opts.skipCardLog))) {
       logReviewedCards(1, todayStr);
     }
     markLocalChange();
@@ -4159,7 +4159,7 @@
     state.mistakes[id] = rec;
     if (!isReady) dirtyBeforeReady.mistakes[id] = rec;
     if (db) db.mistakes.put(rec).catch(handleWriteError);
-    if (!(opts && opts.skipLog)) {
+    if (!(opts && (opts.skipLog || opts.skipCardLog))) {
       logReviewedCards(1, todayStr);
     }
     markLocalChange();
@@ -4210,7 +4210,7 @@
     state.mistakes[id] = rec;
     if (!isReady) dirtyBeforeReady.mistakes[id] = rec;
     if (db) db.mistakes.put(rec).catch(handleWriteError);
-    if (!(opts && opts.skipLog)) {
+    if (!(opts && (opts.skipLog || opts.skipCardLog))) {
       logReviewedCards(1, todayStr);
     }
     markLocalChange();
@@ -4772,6 +4772,22 @@
       keys = keys.filter(function (k) { return k >= cutoff; });
     }
     return keys.map(function (k) { return JSON.parse(JSON.stringify(normalizeStudyLog(state.studyLogs[k], k))); });
+  }
+
+  function getCumulativeStudyDays(logsMap) {
+    var logs = (logsMap && typeof logsMap === 'object') ? logsMap : state.studyLogs;
+    var count = 0;
+    var keys = Object.keys(logs);
+    for (var i = 0; i < keys.length; i++) {
+      var dk = keys[i];
+      var raw = logs[dk];
+      if (!raw) continue;
+      var lg = normalizeStudyLog(raw, dk);
+      if ((lg.minutes || 0) > 0 || (lg.sessions || 0) > 0 || (lg.cardsReviewed || lg.reviewedCards || 0) > 0) {
+        count++;
+      }
+    }
+    return count;
   }
 
   function logStudyMinutes(minutesDelta, opts) {
@@ -7317,6 +7333,7 @@
     getStudyLog: getStudyLog,
     getTodayStudyLog: getTodayStudyLog,
     getStudyLogs: getStudyLogs,
+    getCumulativeStudyDays: getCumulativeStudyDays,
     logStudyMinutes: logStudyMinutes,
     logReviewedCards: logReviewedCards,
     getHeatmapData: getHeatmapData,

@@ -38,6 +38,7 @@
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 8v4l2.8 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><path d="m20.5 15.5-4.5-4.5-6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4m0 0-4 4m4-4 4 4M4.5 19.5h15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <a class="skip-link" href="#main">Chuyển đến nội dung chính</a>
@@ -143,13 +144,13 @@
             <button class="seg is-active" type="button" data-speed="1" aria-pressed="true">1.0×</button>
           </div>
           <div class="segmented" id="vocab-mode-seg" role="group" aria-label="Chế độ học từ vựng">
-            <button class="seg is-active" type="button" id="vocab-mode-grid" aria-pressed="true">
-              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-grid"/></svg>
-              <span>Lưới thẻ</span>
-            </button>
-            <button class="seg" type="button" id="vocab-mode-deck" aria-pressed="false">
+            <button class="seg is-active" type="button" id="vocab-mode-deck" aria-pressed="true">
               <svg class="icon icon-sm" aria-hidden="true"><use href="#i-deck"/></svg>
               <span>Flashcard</span>
+            </button>
+            <button class="seg" type="button" id="vocab-mode-grid" aria-pressed="false">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-grid"/></svg>
+              <span>Danh sách từ</span>
             </button>
           </div>
         </div>
@@ -175,8 +176,9 @@
         <div class="even-hub-divider" id="even-review-vocab-head" hidden>
           <h3 class="section-heading" id="even-review-vocab-title">Ôn lại từ vựng lõi ngày hôm trước</h3>
         </div>
-        <div class="vocab-grid" id="vocab-grid"></div>
-        <div class="vocab-deck" id="vocab-deck" hidden></div>
+        <div class="vocab-deck" id="vocab-deck"></div>
+        <div class="vocab-grid" id="vocab-grid" hidden></div>
+        <div class="vocab-list-foot" id="vocab-list-foot" hidden><button class="btn btn-ghost btn-sm" id="vocab-list-done-btn" type="button">Đã xem hết danh sách từ</button></div>
       </div>
 
       <div class="panel-foot">
@@ -453,6 +455,8 @@
   </div>
 </dialog>
 
+<div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+
 <script src="assets/vendor/dexie.min.js"></script>
 <script src="assets/data-loader.js"></script>
 <script src="assets/db.js"></script>
@@ -460,6 +464,7 @@
 <script src="assets/audio.js"></script>
 <script src="assets/recorder.js"></script>
 <script src="assets/vocab-concepts.js"></script>
+<script src="assets/swipe-deck.js"></script>
 <script src="assets/lesson.js"></script>
 </body>
 </html>

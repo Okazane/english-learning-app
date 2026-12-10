@@ -69,18 +69,22 @@
   var busyFlags = { warmup: false, evenSrs: false, practice: false };
 
   var warmupState = {
-    queue: [], index: 0, open: false, revealed: false, feedback: null,
-    done: 0, initialCount: 0, streakBumped: false, typingInput: ''
+    queue: [], index: 0, open: false, revealed: false, feedback: null, pendingDecision: null,
+    done: 0, parked: 0, initialCount: 0, streakBumped: false, typingInput: '', swipeRunEnd: 0
   };
   var evenSrsState = {
-    queue: [], index: 0, revealed: false, feedback: null,
-    done: 0, initialCount: 0, streakBumped: false, typingInput: '', meta: null
+    queue: [], index: 0, revealed: false, feedback: null, pendingDecision: null,
+    done: 0, parked: 0, initialCount: 0, streakBumped: false, typingInput: '', meta: null, swipeRunEnd: 0
   };
 
   var deckState = {
     queue: [], index: 0, flipped: false, completed: false,
-    done: 0, initialCount: 0, typingFeedback: null, typingInput: ''
+    done: 0, parked: 0, initialCount: 0, typingFeedback: null, typingInput: '', pendingDecision: null
   };
+  var deckSwipeCtrl = null;
+  var warmupSwipeCtrl = null;
+  var evenSwipeCtrl = null;
+  var lessonToastTimer = null;
   var dayVocabSeeded = false;
 
   var dlgMode = 'listen';
@@ -182,6 +186,32 @@
     if (!text) return;
     stopDialogue();
     if (AUDIO && typeof AUDIO.speak === 'function') AUDIO.speak(stripHtml(text));
+  }
+
+  function getSwipeDeck() {
+    return (window.EngSwipeDeck && typeof window.EngSwipeDeck.createController === 'function')
+      ? window.EngSwipeDeck
+      : null;
+  }
+
+  function showLessonToast(msg, kind) {
+    if (!msg) return;
+    var region = $('toast-region');
+    if (!region && document && document.body && typeof document.createElement === 'function') {
+      region = document.createElement('div');
+      region.id = 'toast-region';
+      region.className = 'toast-region';
+      region.setAttribute('aria-live', 'polite');
+      region.setAttribute('aria-atomic', 'true');
+      document.body.appendChild(region);
+    }
+    if (!region) return;
+    if (lessonToastTimer) clearTimeout(lessonToastTimer);
+    region.innerHTML = '<div class="inline-toast' + (kind === 'error' ? ' is-error' : ' is-ok') + '">' + esc(msg) + '</div>';
+    lessonToastTimer = setTimeout(function () {
+      lessonToastTimer = null;
+      if (region) region.innerHTML = '';
+    }, 2800);
   }
 
   /* ---------- Cloud Sync Lifecycle Helpers ---------- */
@@ -539,11 +569,29 @@
   function refreshLessonMediaViews() {
     renderVocabGrid();
     var deck = $('vocab-deck');
-    if (deck && !deck.hidden) renderVocabDeck();
+    if (deck && !deck.hidden) {
+      if (deckSwipeCtrl && typeof deckSwipeCtrl.refreshCurrentCard === 'function') {
+        deckSwipeCtrl.refreshCurrentCard();
+      } else {
+        renderVocabDeck();
+      }
+    }
     var evenStage = $('even-srs-stage');
-    if (evenStage && D && D.isPractice) renderInlineSrsStage(evenStage, evenSrsState, 'even');
+    if (evenStage && D && D.isPractice) {
+      if (evenSwipeCtrl && typeof evenSwipeCtrl.refreshCurrentCard === 'function') {
+        evenSwipeCtrl.refreshCurrentCard();
+      } else {
+        renderInlineSrsStage(evenStage, evenSrsState, 'even');
+      }
+    }
     var warmStage = $('odd-warmup-stage');
-    if (warmStage && warmupState.open) renderInlineSrsStage(warmStage, warmupState, 'warmup');
+    if (warmStage && warmupState.open) {
+      if (warmupSwipeCtrl && typeof warmupSwipeCtrl.refreshCurrentCard === 'function') {
+        warmupSwipeCtrl.refreshCurrentCard();
+      } else {
+        renderInlineSrsStage(warmStage, warmupState, 'warmup');
+      }
+    }
   }
 
   function handleCustomImageFile(fileOrBlob) {
@@ -1051,6 +1099,10 @@
       updateStepperCheckmarks();
     }
 
+    if (name !== 'vocab') {
+      if (deckSwipeCtrl && typeof deckSwipeCtrl.flush === 'function') deckSwipeCtrl.flush();
+      if (evenSwipeCtrl && typeof evenSwipeCtrl.flush === 'function') evenSwipeCtrl.flush();
+    }
     if (name !== 'dialogue') {
       stopDialogue();
       resetRecorderUi();
@@ -1206,50 +1258,6 @@
     return '<span class="memory-strength" role="img" aria-label="Mức độ ghi nhớ ' + level + ' trên 5" title="Mức độ ghi nhớ: ' + level + '/5">' + segs + '</span>';
   }
 
-  function getIntervalPreviews(cardOrRecord) {
-    var fallback = {
-      1: { label: 'Hôm nay' },
-      2: { label: '1 ngày' },
-      3: { label: '3 ngày' },
-      4: { label: '7 ngày' }
-    };
-    if (!DB || typeof DB.previewNextIntervals !== 'function') return fallback;
-    try {
-      var res = DB.previewNextIntervals(cardOrRecord);
-      if (res && res[1] && res[2] && res[3] && res[4]) return res;
-    } catch (e) {}
-    return fallback;
-  }
-
-  function formatSrsIntervalHint(rawLabel, isAgain) {
-    if (isAgain) return 'Hỏi lại ngay';
-    var txt = String(rawLabel || '').trim();
-    if (!txt || txt === 'Hôm nay') return 'Ôn lại hôm nay';
-    if (/^\d+\s+ngày/i.test(txt) || /^\d+\s+tháng/i.test(txt)) return 'Ôn sau ' + txt;
-    return txt;
-  }
-
-  function renderSrsRatingGridHtml(cardRecord, dataAttr, valPrefix) {
-    var previews = getIntervalPreviews(cardRecord);
-    var pfx = valPrefix || '';
-    var btns = [
-      { rating: 1, cls: 'rate-again', label: 'Chưa nhớ', next: formatSrsIntervalHint(previews[1].label, true) },
-      { rating: 2, cls: 'rate-hard', label: 'Nhớ mơ hồ', next: formatSrsIntervalHint(previews[2].label || '2 ngày', false) },
-      { rating: 3, cls: 'rate-good', label: 'Nhớ rõ', next: formatSrsIntervalHint(previews[3].label || '3 ngày', false) },
-      { rating: 4, cls: 'rate-easy', label: 'Thuộc lòng', next: formatSrsIntervalHint(previews[4].label || '7 ngày', false) }
-    ];
-    return '<div class="srs-rating-wrap">' +
-      '<p class="srs-rate-prompt">Bạn nhớ từ này đến mức nào? Chọn để hệ thống hẹn ngày ôn lại:</p>' +
-      '<div class="srs-rating-grid" role="group" aria-label="Chọn mức độ ghi nhớ để hẹn lịch ôn lại">' + btns.map(function (b) {
-        return '<button type="button" class="srs-rate-btn ' + b.cls + '" ' + dataAttr + '="' + esc(pfx + b.rating) + '">' +
-          '<kbd class="srs-rate-kbd" aria-hidden="true">' + b.rating + '</kbd>' +
-          '<span class="srs-rate-label">' + b.label + '</span>' +
-          '<span class="srs-rate-next">' + esc(b.next) + '</span>' +
-        '</button>';
-      }).join('') + '</div>' +
-    '</div>';
-  }
-
   function renderRecallModeSegHtml(dataAttr, activeMode, ariaLabel) {
     var modes = [
       { key: 'visual', label: 'Ảnh → Từ' },
@@ -1306,6 +1314,91 @@
     };
   }
 
+  function getInlineSwipeCtrl(scopeKey) {
+    return scopeKey === 'warmup' ? warmupSwipeCtrl : evenSwipeCtrl;
+  }
+
+  function setInlineSwipeCtrl(scopeKey, ctrl) {
+    if (scopeKey === 'warmup') warmupSwipeCtrl = ctrl;
+    else evenSwipeCtrl = ctrl;
+  }
+
+  function mapSwipeFallback(params) {
+    var api = getSwipeDeck();
+    if (api && typeof api.mapSwipe === 'function') return api.mapSwipe(params);
+    if (params.dir === 'left') {
+      if (params.isIntro && params.isNewWord) {
+        return { rating: null, requeue: true, park: false, shouldLogCard: false };
+      }
+      if (!params.lapsedThisSession) return { rating: 1, requeue: true, park: false, shouldLogCard: true };
+      if ((params.leftCountThisSession || 0) >= 2) return { rating: null, requeue: false, park: true, shouldLogCard: false };
+      return { rating: null, requeue: true, park: false, shouldLogCard: false };
+    }
+    return params.lapsedThisSession
+      ? { rating: 2, requeue: false, park: false, shouldLogCard: false }
+      : { rating: 3, requeue: false, park: false, shouldLogCard: true };
+  }
+
+  function syncAndDestroyInlineSwipe(stateObj, scopeKey, syncRemaining) {
+    var ctrl = getInlineSwipeCtrl(scopeKey);
+    if (!ctrl) return;
+    setInlineSwipeCtrl(scopeKey, null);
+    if (syncRemaining && typeof ctrl.flush === 'function') {
+      ctrl.flush();
+      var st = typeof ctrl.getState === 'function' ? ctrl.getState() : null;
+      var remEntries = typeof ctrl.getRemainingEntries === 'function' ? ctrl.getRemainingEntries() : [];
+      var runEnd = Math.max(stateObj.index, Math.min(stateObj.queue.length, stateObj.swipeRunEnd || stateObj.index));
+      var mappedRem = remEntries.map(function (ent) {
+        var orig = ent.card;
+        orig._swipeMeta = {
+          lapsedThisSession: !!ent.lapsedThisSession,
+          leftCountThisSession: ent.leftCountThisSession || 0,
+          requeuedCount: ent.requeuedCount || 0,
+          cardLogged: !!ent.cardLogged
+        };
+        return orig;
+      });
+      stateObj.queue.splice(stateObj.index, runEnd - stateObj.index);
+      for (var ri = 0; ri < mappedRem.length; ri++) {
+        stateObj.queue.splice(stateObj.index + ri, 0, mappedRem[ri]);
+      }
+      if (st) {
+        stateObj.done += st.doneCount || 0;
+        stateObj.parked = (stateObj.parked || 0) + (st.parkedCount || 0);
+      }
+      stateObj.swipeRunEnd = stateObj.index + mappedRem.length;
+    }
+    if (typeof ctrl.destroy === 'function') ctrl.destroy();
+  }
+
+  function syncAndDestroyDeckSwipe(syncRemaining) {
+    if (!deckSwipeCtrl) return;
+    var ctrl = deckSwipeCtrl;
+    deckSwipeCtrl = null;
+    if (syncRemaining && typeof ctrl.flush === 'function') {
+      ctrl.flush();
+      var st = typeof ctrl.getState === 'function' ? ctrl.getState() : null;
+      var remEntries = typeof ctrl.getRemainingEntries === 'function' ? ctrl.getRemainingEntries() : [];
+      deckState.queue = remEntries.map(function (ent) {
+        var orig = ent.card;
+        orig._swipeMeta = {
+          lapsedThisSession: !!ent.lapsedThisSession,
+          leftCountThisSession: ent.leftCountThisSession || 0,
+          requeuedCount: ent.requeuedCount || 0,
+          cardLogged: !!ent.cardLogged
+        };
+        return orig;
+      });
+      deckState.index = 0;
+      if (st) {
+        deckState.done += st.doneCount || 0;
+        deckState.parked = (deckState.parked || 0) + (st.parkedCount || 0);
+        if (st.completed) deckState.completed = true;
+      }
+    }
+    if (typeof ctrl.destroy === 'function') ctrl.destroy();
+  }
+
   function finishInlineSrsSession(stateObj, scopeKey) {
     if (!stateObj.streakBumped && stateObj.done > 0) {
       stateObj.streakBumped = true;
@@ -1314,7 +1407,7 @@
       }
       renderScoreBadge();
     }
-    if (scopeKey === 'even' && stateObj.done > 0) {
+    if (scopeKey === 'even' && (stateObj.done > 0 || (stateObj.parked || 0) > 0)) {
       persistLessonStep('vocab', { lastTab: activeTab });
     }
     setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', false);
@@ -1323,73 +1416,222 @@
 
   function renderInlineSrsStage(stageEl, stateObj, scopeKey) {
     if (!stageEl) return;
+    syncAndDestroyInlineSwipe(stateObj, scopeKey, false);
+
     if (!stateObj.queue.length) {
       stageEl.innerHTML = '<p class="empty">Không có thẻ SRS nào đến hạn lúc này. Hãy ôn từ lõi bên dưới hoặc sang bước 2.</p>';
       return;
     }
     if (stateObj.index >= stateObj.queue.length) {
-      var doneCount = stateObj.done || stateObj.initialCount || stateObj.queue.length;
+      var doneCount = stateObj.done || 0;
+      var parkedCount = stateObj.parked || 0;
+      var doneLine = 'Đã ôn xong ' + doneCount + ' thẻ' + (parkedCount > 0 ? (' · ' + parkedCount + ' thẻ tạm cất cho ngày mai') : '') + '.';
       stageEl.innerHTML = '<article class="srs-card"><div class="srs-card-front">' +
         '<p class="meta-success">Hoàn thành ôn SRS</p>' +
-        '<p class="section-heading">Đã hoàn thành ' + doneCount + ' thẻ ôn tập.</p>' +
+        '<p class="section-heading">' + esc(doneLine) + '</p>' +
       '</div></article>';
       return;
     }
 
     var item = stateObj.queue[stateObj.index];
-    var pct = Math.round((stateObj.index / stateObj.queue.length) * 100);
+    var totalTarget = Math.max(1, stateObj.initialCount || stateObj.queue.length);
+    var pct = Math.min(100, Math.round(((stateObj.done + (stateObj.parked || 0)) / totalTarget) * 100));
     var mode = normalizeRecallMode(reviewMode, 'visual');
     var warmupSegHtml = scopeKey === 'warmup'
       ? '<div class="subpanel-head"><span class="field-label">Chế độ ôn từ:</span>' + renderRecallModeSegHtml('data-warmup-review-mode', mode, 'Chế độ khởi động SRS') + '</div>'
       : '';
 
+    if (item.kind === 'vocab' && mode !== 'typing') {
+      var swipeApi = getSwipeDeck();
+      if (swipeApi) {
+        var runEnd = stateObj.index;
+        while (runEnd < stateObj.queue.length && stateObj.queue[runEnd] && stateObj.queue[runEnd].kind === 'vocab') {
+          runEnd++;
+        }
+        stateObj.swipeRunEnd = runEnd;
+        var batchItems = stateObj.queue.slice(stateObj.index, runEnd).map(function (it) {
+          var meta = it._swipeMeta || null;
+          var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(it.record && (it.record.word || it.record.en)) : null;
+          return {
+            __swipeEntry: true,
+            card: it,
+            id: it.id || (it.record && (it.record.vid || it.record.word)) || '',
+            isNewWord: false,
+            box: (rec && typeof rec.box === 'number') ? rec.box : (it.box || 1),
+            lapsedThisSession: !!(meta && meta.lapsedThisSession),
+            leftCountThisSession: (meta && meta.leftCountThisSession) || 0,
+            requeuedCount: (meta && meta.requeuedCount) || 0,
+            cardLogged: !!(meta && meta.cardLogged)
+          };
+        });
+
+        stageEl.innerHTML = warmupSegHtml + '<div class="inline-swipe-mount"></div>';
+        var mountEl = stageEl.querySelector('.inline-swipe-mount');
+        var afterRunCount = stateObj.queue.length - runEnd;
+
+        var ctrl = swipeApi.createController({
+          container: mountEl,
+          items: batchItems,
+          isIntro: false,
+          autoAudio: false,
+          isNewWord: function () { return false; },
+          getBox: function (it) {
+            var vEn = it && it.record ? (it.record.word || it.record.en) : '';
+            var rec = (DB && typeof DB.getVocabSrsRecord === 'function' && vEn) ? DB.getVocabSrsRecord(vEn) : null;
+            return (rec && typeof rec.box === 'number') ? rec.box : ((it && it.box) || 1);
+          },
+          getSpeakText: function (it) {
+            var v = enrichVocabRecord(it.record);
+            return v.en || '';
+          },
+          shouldAutoSpeakFront: function () {
+            // Never auto-speak on review fronts
+            return false;
+          },
+          speak: speakText,
+          renderProgress: function (st) {
+            var remAll = st.remaining + afterRunCount;
+            var doneAll = stateObj.done + st.doneCount;
+            var parkedAll = (stateObj.parked || 0) + st.parkedCount;
+            return 'Còn ' + remAll + ' thẻ · Đã nhớ ' + doneAll + (parkedAll > 0 ? (' · Tạm cất ' + parkedAll) : '') + ' · ' + recallModeLabel(mode);
+          },
+          renderFront: function (it) {
+            var v = enrichVocabRecord(it.record);
+            var liveRec = (DB && typeof DB.getVocabSrsRecord === 'function' ? DB.getVocabSrsRecord(v.en) : null) || it.record;
+            var cardBox = (liveRec && liveRec.box) || it.box || 1;
+            var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+            var head = '<div class="srs-card-head">' +
+              '<span class="meta-text">Ngày ' + pad2(v.day) + ' · ' + esc(v.cefr) + ' · Hộp ' + cardBox + '</span>' +
+              renderMemoryStrengthHtml(cardBox) +
+            '</div>';
+            if (mode === 'word') {
+              return head +
+                '<div class="srs-card-front">' +
+                  '<p class="srs-word">' + esc(v.en) + '</p>' +
+                  (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+                  '<div class="swipe-face-actions">' +
+                    '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+                    '<button class="text-action" type="button" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem nghĩa</span></button>' +
+                  '</div>' +
+                '</div>';
+            }
+            return head +
+              '<div class="srs-card-front">' +
+                renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
+                '<div class="swipe-face-actions">' +
+                  '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+                  '<button class="text-action" type="button" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem đáp án</span></button>' +
+                '</div>' +
+              '</div>';
+          },
+          renderBack: function (it) {
+            var v = enrichVocabRecord(it.record);
+            var vid = vidOf(v);
+            var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+            if (mode === 'word') {
+              return '<div class="srs-card-back">' +
+                renderVocabMediaHtml(v, { eager: true, compact: true }) +
+                (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+                (v.example ? (
+                  '<div class="vcard-ex-row">' +
+                    '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
+                    '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+                  '</div>'
+                ) : '') +
+                (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+              '</div>';
+            }
+            return '<div class="srs-card-back">' +
+              '<p class="srs-word">' + esc(v.en) + '</p>' +
+              (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+              (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
+              (v.example ? (
+                '<div class="vcard-ex-row">' +
+                  '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
+                  '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+                '</div>'
+              ) : '') +
+              (vid ? '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' + icon('image', 'icon-sm') + '<span>Đổi ảnh</span></button>' : '') +
+            '</div>';
+          },
+          onRenderCard: function (cardEl) {
+            if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+              VISUAL.attachImageFallbackHandler(cardEl);
+            }
+          },
+          onSwipe: function (_it, decision) {
+            lastActiveSrsSurface = scopeKey;
+            setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', true);
+            if (decision && decision.park) {
+              showLessonToast('Đã tạm cất từ này cho ngày mai.');
+            }
+          },
+          onCommit: function (it, decision) {
+            if (decision && decision.rating != null) {
+              DB.reviewVocabCard(enrichVocabRecord(it.record), decision.rating, {
+                skipCardLog: !decision.shouldLogCard
+              });
+            }
+            if (scopeKey === 'even') {
+              trackVocabInteraction('even-' + (it.id || ''));
+            }
+          },
+          onComplete: function (summary) {
+            setInlineSwipeCtrl(scopeKey, null);
+            stateObj.done += (summary && summary.doneCount) || 0;
+            stateObj.parked = (stateObj.parked || 0) + ((summary && summary.parkedCount) || 0);
+            stateObj.index = runEnd;
+            stateObj.revealed = false;
+            stateObj.feedback = null;
+            stateObj.pendingDecision = null;
+            if (stateObj.index >= stateObj.queue.length) {
+              finishInlineSrsSession(stateObj, scopeKey);
+            }
+            renderInlineSrsStage(stageEl, stateObj, scopeKey);
+          },
+          isActive: function () {
+            if (isMediaDialogOpen()) return false;
+            var csModal = $('cheat-sheet-modal');
+            if (csModal && !csModal.hidden) return false;
+            if (scopeKey === 'warmup') {
+              if (!warmupState.open) return false;
+              return !lastActiveSrsSurface || lastActiveSrsSurface === 'warmup';
+            }
+            if (activeTab !== 'vocab' || !D || !D.isPractice) return false;
+            if (warmupState.open && lastActiveSrsSurface === 'warmup') return false;
+            return lastActiveSrsSurface !== 'deck';
+          }
+        });
+        setInlineSwipeCtrl(scopeKey, ctrl);
+        return;
+      }
+    }
+
     if (item.kind === 'vocab') {
+      // Typing recall mode ("Nghe -> Gõ từ"): auto-graded via vocabMatches -> single "Tiếp tục" button
       var v = enrichVocabRecord(item.record);
       var liveRec = (DB && typeof DB.getVocabSrsRecord === 'function' ? DB.getVocabSrsRecord(v.en) : null) || item.record;
       var cardBox = (liveRec && liveRec.box) || item.box || 1;
       var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
-      var frontHtml = '';
-      var backHtml = '';
 
-      if (mode === 'typing') {
-        frontHtml =
-          '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm (R)</span></button>' +
-          (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '<p class="field-hint">Nghe âm thanh và gõ từ tiếng Anh chính xác.</p>') +
-          (!stateObj.revealed ? (
-            '<div class="srs-typing-wrap">' +
-              '<input type="text" class="input srs-typing-input" data-inline-typing-input="' + scopeKey + '" value="' + esc(stateObj.typingInput || '') + '" placeholder="Gõ từ tiếng Anh rồi nhấn Enter..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Gõ từ tiếng Anh bạn nghe được">' +
-              '<button class="btn btn-primary btn-sm" type="button" data-inline-typing-check="' + scopeKey + '">Kiểm tra</button>' +
-            '</div>' +
-            '<button class="text-action" type="button" data-inline-reveal="' + scopeKey + '">Xem đáp án</button>'
-          ) : '');
-        backHtml =
-          (stateObj.feedback ? '<p class="srs-recall-fb ' + (stateObj.feedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(stateObj.feedback.text) + '</p>' : '') +
-          (stateObj.feedback && stateObj.feedback.diffHtml ? stateObj.feedback.diffHtml : '') +
-          '<p class="srs-word">' + esc(v.en) + '</p>' +
-          (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-          (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
-          renderVocabMediaHtml(v, { eager: true, compact: true });
-      } else if (mode === 'visual') {
-        frontHtml =
-          renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
-          '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-          (!stateObj.revealed ? '<button class="btn btn-primary btn-sm" type="button" data-inline-reveal="' + scopeKey + '">Lật thẻ xem đáp án</button>' : '');
-        backHtml =
-          '<p class="srs-word">' + esc(v.en) + '</p>' +
-          (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-          (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
-          (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
-      } else {
-        frontHtml =
-          '<p class="srs-word">' + esc(v.en) + '</p>' +
-          (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-          '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-          (!stateObj.revealed ? '<button class="btn btn-primary btn-sm" type="button" data-inline-reveal="' + scopeKey + '">Lật thẻ xem nghĩa</button>' : '');
-        backHtml =
-          renderVocabMediaHtml(v, { eager: true }) +
-          (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '') +
-          (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
-      }
+      var frontHtml =
+        '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm (R)</span></button>' +
+        (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '<p class="field-hint">Nghe âm thanh và gõ từ tiếng Anh chính xác.</p>') +
+        (!stateObj.revealed ? (
+          '<div class="srs-typing-wrap">' +
+            '<input type="text" class="input srs-typing-input" data-inline-typing-input="' + scopeKey + '" value="' + esc(stateObj.typingInput || '') + '" placeholder="Gõ từ tiếng Anh rồi nhấn Enter..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Gõ từ tiếng Anh bạn nghe được">' +
+            '<button class="btn btn-primary btn-sm" type="button" data-inline-typing-check="' + scopeKey + '">Kiểm tra</button>' +
+          '</div>' +
+          '<button class="text-action" type="button" data-inline-reveal="' + scopeKey + '">Xem đáp án</button>'
+        ) : '');
+
+      var backHtml =
+        (stateObj.feedback ? '<p class="srs-recall-fb ' + (stateObj.feedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(stateObj.feedback.text) + '</p>' : '') +
+        (stateObj.feedback && stateObj.feedback.diffHtml ? stateObj.feedback.diffHtml : '') +
+        '<p class="srs-word">' + esc(v.en) + '</p>' +
+        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
+        renderVocabMediaHtml(v, { eager: true, compact: true });
 
       stageEl.innerHTML =
         warmupSegHtml +
@@ -1406,10 +1648,12 @@
           (stateObj.revealed ? (
             '<div class="srs-card-back">' +
               backHtml +
-              renderSrsRatingGridHtml(liveRec, 'data-inline-rate', scopeKey + ':') +
+              '<div class="q-action-row">' +
+                '<button type="button" class="btn btn-primary btn-sm" data-inline-continue="' + scopeKey + '">Tiếp tục</button>' +
+              '</div>' +
             '</div>'
           ) : '') +
-          '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 chọn mức nhớ · R nghe phát âm</p>' +
+          '<p class="kbd-hint">Phím tắt: Enter kiểm tra hoặc tiếp tục · R nghe phát âm</p>' +
         '</article>';
       if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
         VISUAL.attachImageFallbackHandler(stageEl);
@@ -1417,6 +1661,7 @@
       return;
     }
 
+    // Mistake Card (kind === 'mistake'): strictly non-swipeable, check -> wordDiff -> single "Tiếp tục" button
     var m = item.record;
     var mBox = m.box || 1;
     var isMc = m.part === 'mc' && Array.isArray(m.options) && m.options.length > 0;
@@ -1432,7 +1677,7 @@
         '<span>Thẻ ' + (stateObj.index + 1) + ' / ' + stateObj.queue.length + ' · Câu sai cần ôn</span>' +
         '<progress class="meter-bar meter-compact" value="' + pct + '" max="100"></progress>' +
       '</div>' +
-      '<article class="srs-card">' +
+      '<article class="srs-card srs-card--mistake" data-card-kind="mistake">' +
         '<div class="srs-card-head">' +
           '<span class="meta-text">Ngày ' + pad2(m.day) + ' · Trình độ ' + esc(m.cefr) + ' · Hộp ' + mBox + '</span>' +
           renderMemoryStrengthHtml(mBox) +
@@ -1450,63 +1695,111 @@
             (stateObj.feedback && stateObj.feedback.diffHtml ? stateObj.feedback.diffHtml : '') +
             '<p class="mistake-sub">Đáp án: <strong>' + esc(resolveMistakeExpected(m)) + '</strong></p>' +
             (m.hint ? '<p class="field-hint">Gợi ý: ' + esc(m.hint) + '</p>' : '') +
-            renderSrsRatingGridHtml(m, 'data-inline-rate', scopeKey + ':') +
+            '<div class="q-action-row">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-inline-continue="' + scopeKey + '">Tiếp tục</button>' +
+            '</div>' +
           '</div>'
         )) +
-        '<p class="kbd-hint">Phím tắt: Space xem đáp án · 1-4 chọn mức nhớ · Enter kiểm tra</p>' +
+        '<p class="kbd-hint">Phím tắt: Enter kiểm tra hoặc tiếp tục</p>' +
       '</article>';
   }
 
-  function submitInlineVocabTyping(containerEl, stateObj, scopeKey) {
+  function gradeAndRecordInlineItem(cur, ok, isVocab) {
+    if (!cur._swipeMeta) {
+      cur._swipeMeta = { lapsedThisSession: false, leftCountThisSession: 0, requeuedCount: 0, cardLogged: false };
+    }
+    var meta = cur._swipeMeta;
+    var decision = mapSwipeFallback({
+      dir: ok ? 'right' : 'left',
+      isIntro: false,
+      isNewWord: false,
+      lapsedThisSession: meta.lapsedThisSession,
+      leftCountThisSession: meta.leftCountThisSession
+    });
+    if (!ok) {
+      meta.leftCountThisSession += 1;
+      if (decision.rating === 1) meta.lapsedThisSession = true;
+    }
+    if (decision.rating != null) {
+      var skipLog = !decision.shouldLogCard || meta.cardLogged;
+      if (!skipLog) meta.cardLogged = true;
+      if (isVocab) {
+        DB.reviewVocabCard(enrichVocabRecord(cur.record), decision.rating, { skipCardLog: skipLog });
+      } else {
+        DB.reviewMistakeCard(cur.id, decision.rating, { asRating: true, skipCardLog: skipLog });
+      }
+    }
+    return decision;
+  }
+
+  function submitInlineVocabTyping(containerEl, stateObj, scopeKey, forceRevealMiss) {
     var cur = stateObj.queue[stateObj.index];
-    if (!cur || cur.kind !== 'vocab') return;
+    if (!cur || cur.kind !== 'vocab' || stateObj.revealed) return;
     var v = enrichVocabRecord(cur.record);
     var inp = containerEl.querySelector('[data-inline-typing-input="' + scopeKey + '"]');
-    var val = inp ? inp.value : (stateObj.typingInput || '');
+    var val = forceRevealMiss ? '' : (inp ? inp.value : (stateObj.typingInput || ''));
     stateObj.typingInput = val;
-    stateObj.feedback = gradeVocabTyping(val, v.en);
+    var fb = gradeVocabTyping(val, v.en);
+    var decision = gradeAndRecordInlineItem(cur, !!fb.ok, true);
+    stateObj.feedback = fb;
+    stateObj.pendingDecision = decision;
     stateObj.revealed = true;
     setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', true);
     renderInlineSrsStage(containerEl, stateObj, scopeKey);
+    var contBtn = containerEl.querySelector('[data-inline-continue="' + scopeKey + '"]');
+    if (contBtn && typeof contBtn.focus === 'function') {
+      try { contBtn.focus({ preventScroll: true }); } catch (e) {}
+    }
   }
 
-  function submitInlineMistakeCheck(containerEl, stateObj, scopeKey) {
+  function submitInlineMistakeCheck(containerEl, stateObj, scopeKey, forceRevealMiss) {
     var mItem = stateObj.queue[stateObj.index];
-    if (!mItem || mItem.kind !== 'mistake') return;
+    if (!mItem || mItem.kind !== 'mistake' || stateObj.revealed) return;
     var m = mItem.record;
     var tInp = containerEl.querySelector('[data-inline-mk-input="' + scopeKey + '"]');
-    var val = tInp ? tInp.value : ((containerEl.querySelector('input[name="inl-mk-' + scopeKey + '"]:checked') || {}).value || '');
+    var val = forceRevealMiss ? '' : (tInp ? tInp.value : ((containerEl.querySelector('input[name="inl-mk-' + scopeKey + '"]:checked') || {}).value || ''));
     var qObj = { sentence: m.prompt, answer: m.answer, options: m.options };
     var expectedOpt = resolveMistakeExpected(m);
-    var ok = m.part === 'mc'
+    var ok = !forceRevealMiss && (m.part === 'mc'
       ? (val !== '' && DB.normalizeAnswer(val) === DB.normalizeAnswer(expectedOpt))
-      : DB.textMatches(val, qObj);
+      : DB.textMatches(val, qObj));
+    var decision = gradeAndRecordInlineItem(mItem, ok, false);
     stateObj.revealed = true;
+    stateObj.pendingDecision = decision;
     stateObj.feedback = {
       ok: ok,
-      text: ok ? 'Chính xác.' : 'Chưa đúng. Xem đối chiếu bên dưới.',
+      text: ok ? 'Chính xác. Đã nâng cấp ghi nhớ.' : (forceRevealMiss ? 'Xem lại đáp án bên dưới.' : 'Chưa đúng. Xem đối chiếu bên dưới.'),
       diffHtml: (!ok && m.part !== 'mc' && val.trim()) ? renderWordDiffHtml(val, DB.acceptedAnswers(qObj)) : ''
     };
     setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', true);
     renderInlineSrsStage(containerEl, stateObj, scopeKey);
+    var contBtn = containerEl.querySelector('[data-inline-continue="' + scopeKey + '"]');
+    if (contBtn && typeof contBtn.focus === 'function') {
+      try { contBtn.focus({ preventScroll: true }); } catch (e) {}
+    }
   }
 
-  function rateInlineSrsCard(containerEl, stateObj, scopeKey, rating) {
+  function advanceInlineSrsCard(containerEl, stateObj, scopeKey) {
     var cur = stateObj.queue[stateObj.index];
     if (!cur) return;
     lastActiveSrsSurface = scopeKey;
-    setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', true);
-    var res = cur.kind === 'vocab'
-      ? DB.reviewVocabCard(enrichVocabRecord(cur.record), rating)
-      : DB.reviewMistakeCard(cur.id, rating, { asRating: true });
-    if (res && res.requeueInSession && stateObj.queue.length < 55) {
-      stateObj.queue.push(cur);
+    var decision = stateObj.pendingDecision || { rating: 3, requeue: false, park: false };
+    var maxQueueLen = (stateObj.initialCount || 10) + 25;
+
+    if (decision.park) {
+      stateObj.parked = (stateObj.parked || 0) + 1;
+      showLessonToast('Đã tạm cất thẻ này cho ngày mai.');
+    } else if (decision.requeue && stateObj.queue.length < maxQueueLen) {
+      var remainingAfter = stateObj.queue.length - (stateObj.index + 1);
+      var offset = Math.min(remainingAfter, 3 + (((cur._swipeMeta && cur._swipeMeta.leftCountThisSession) || 1) % 3));
+      stateObj.queue.splice(stateObj.index + 1 + offset, 0, cur);
     } else {
       stateObj.done++;
     }
     stateObj.index++;
     stateObj.revealed = false;
     stateObj.feedback = null;
+    stateObj.pendingDecision = null;
     stateObj.typingInput = '';
 
     if (stateObj.index >= stateObj.queue.length) {
@@ -1529,20 +1822,24 @@
   function wireInlineSrsContainer(containerEl, stateObj, scopeKey) {
     if (!containerEl) return;
 
+    containerEl.addEventListener('pointerdown', function () {
+      lastActiveSrsSurface = scopeKey;
+    });
+
     containerEl.addEventListener('keydown', function (ev) {
       if (ev.key !== 'Enter') return;
       var tInp = closest(ev.target, '[data-inline-typing-input="' + scopeKey + '"]');
       if (tInp) {
         ev.preventDefault();
         lastActiveSrsSurface = scopeKey;
-        submitInlineVocabTyping(containerEl, stateObj, scopeKey);
+        submitInlineVocabTyping(containerEl, stateObj, scopeKey, false);
         return;
       }
       var mInp = closest(ev.target, '[data-inline-mk-input="' + scopeKey + '"]');
       if (mInp) {
         ev.preventDefault();
         lastActiveSrsSurface = scopeKey;
-        submitInlineMistakeCheck(containerEl, stateObj, scopeKey);
+        submitInlineMistakeCheck(containerEl, stateObj, scopeKey, false);
       }
     });
 
@@ -1551,9 +1848,11 @@
 
       var wm = closest(ev.target, '[data-warmup-review-mode]');
       if (wm && scopeKey === 'warmup') {
+        syncAndDestroyInlineSwipe(stateObj, scopeKey, true);
         saveReviewMode(wm.getAttribute('data-warmup-review-mode'));
         stateObj.revealed = false;
         stateObj.feedback = null;
+        stateObj.pendingDecision = null;
         stateObj.typingInput = '';
         renderInlineSrsStage(containerEl, stateObj, scopeKey);
         if (reviewMode === 'typing') {
@@ -1566,29 +1865,36 @@
       var sp = closest(ev.target, '[data-speak]');
       if (sp) { speakText(sp.getAttribute('data-speak')); return; }
 
+      var cm = closest(ev.target, '[data-change-media]');
+      if (cm) {
+        var cmVid = cm.getAttribute('data-change-media');
+        var vObj = findVocabItemByVid(cmVid);
+        if (vObj) openMediaDialogForVocab(vObj, cm);
+        return;
+      }
+
       if (closest(ev.target, '[data-inline-typing-check="' + scopeKey + '"]')) {
-        submitInlineVocabTyping(containerEl, stateObj, scopeKey);
+        submitInlineVocabTyping(containerEl, stateObj, scopeKey, false);
         return;
       }
 
       if (closest(ev.target, '[data-inline-reveal="' + scopeKey + '"]')) {
-        stateObj.revealed = true;
-        setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', true);
-        renderInlineSrsStage(containerEl, stateObj, scopeKey);
+        var curRev = stateObj.queue[stateObj.index];
+        if (curRev && curRev.kind === 'mistake') {
+          submitInlineMistakeCheck(containerEl, stateObj, scopeKey, true);
+        } else if (curRev && curRev.kind === 'vocab') {
+          submitInlineVocabTyping(containerEl, stateObj, scopeKey, true);
+        }
         return;
       }
 
       if (closest(ev.target, '[data-inline-mk-check="' + scopeKey + '"]')) {
-        submitInlineMistakeCheck(containerEl, stateObj, scopeKey);
+        submitInlineMistakeCheck(containerEl, stateObj, scopeKey, false);
         return;
       }
 
-      var rateBtn = closest(ev.target, '[data-inline-rate]');
-      if (rateBtn) {
-        var parts = rateBtn.getAttribute('data-inline-rate').split(':');
-        if (parts[0] !== scopeKey) return;
-        var rating = parseInt(parts[1], 10) || 3;
-        rateInlineSrsCard(containerEl, stateObj, scopeKey, rating);
+      if (closest(ev.target, '[data-inline-continue="' + scopeKey + '"]')) {
+        advanceInlineSrsCard(containerEl, stateObj, scopeKey);
       }
     });
   }
@@ -1600,9 +1906,11 @@
     warmupState.queue = q.items.slice();
     warmupState.index = 0;
     warmupState.done = 0;
+    warmupState.parked = 0;
     warmupState.initialCount = q.items.length;
     warmupState.streakBumped = false;
     warmupState.typingInput = '';
+    warmupState.pendingDecision = null;
 
     var banner = $('odd-warmup-banner');
     var stage = $('odd-warmup-stage');
@@ -1621,6 +1929,7 @@
           if (warmupState.index < warmupState.queue.length) setBusyFlag('warmup', true);
           renderInlineSrsStage(stage, warmupState, 'warmup');
         } else {
+          syncAndDestroyInlineSwipe(warmupState, 'warmup', true);
           setBusyFlag('warmup', false);
         }
       });
@@ -1628,6 +1937,7 @@
     var skipBtn = $('warmup-skip-btn');
     if (skipBtn) {
       skipBtn.addEventListener('click', function () {
+        syncAndDestroyInlineSwipe(warmupState, 'warmup', true);
         warmupState.open = false;
         setBusyFlag('warmup', false);
         banner.hidden = true;
@@ -1736,41 +2046,70 @@
   }
 
   function resetDeckSession() {
+    syncAndDestroyDeckSwipe(false);
     deckState = {
-      queue: VOCAB_ITEMS.slice(),
+      queue: VOCAB_ITEMS.map(function (v) { return Object.assign({}, v); }),
       index: 0,
       flipped: false,
       completed: false,
       done: 0,
+      parked: 0,
       initialCount: VOCAB_ITEMS.length,
       typingFeedback: null,
-      typingInput: ''
+      typingInput: '',
+      pendingDecision: null
     };
   }
 
-  function syncDeckFaceInert(deckEl, isFlipped) {
-    if (!deckEl) return;
-    var front = deckEl.querySelector('.flashcard-face--front');
-    var back = deckEl.querySelector('.flashcard-face--back');
-    if (front) {
-      front.inert = !!isFlipped;
-      if (isFlipped) front.setAttribute('inert', '');
-      else front.removeAttribute('inert');
-      front.setAttribute('aria-hidden', isFlipped ? 'true' : 'false');
+  function isNewVocabWordForDeck(v) {
+    if (!v || D.isPractice) return false;
+    var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
+    return !rec || ((rec.reviewCount || 0) === 0 && !rec.mastered);
+  }
+
+  function renderDeckCompletionBanner(modeBarHtml) {
+    var doneNum = deckState.done || 0;
+    var parkedNum = deckState.parked || 0;
+    var nextTabTarget = SKIP_STAGE > 0 ? 'practice' : 'grammar';
+    var nextTabText = SKIP_STAGE > 0 ? 'Sang bài thi vượt giai đoạn →' : 'Sang bước 2: Ngữ pháp →';
+    var summaryLine = 'Đã ôn xong ' + doneNum + ' từ' +
+      (parkedNum > 0 ? (' · ' + parkedNum + ' từ tạm cất cho ngày mai') : '');
+
+    return modeBarHtml +
+      '<article class="srs-card">' +
+        '<div class="srs-card-front">' +
+          '<p class="meta-success">Hoàn thành bộ Flashcard</p>' +
+          '<p class="section-heading">' + esc(summaryLine) + '</p>' +
+          '<div class="q-action-row">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-next-tab="' + nextTabTarget + '">' + esc(nextTabText) + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-deck="restart">Ôn lại bộ thẻ</button>' +
+            '<button type="button" class="text-action" data-deck="to-grid">Xem danh sách từ</button>' +
+          '</div>' +
+        '</div>' +
+      '</article>';
+  }
+
+  function completeDeckSession(doneDelta, parkedDelta) {
+    deckState.completed = true;
+    if (typeof doneDelta === 'number') deckState.done += doneDelta;
+    if (typeof parkedDelta === 'number') deckState.parked = (deckState.parked || 0) + parkedDelta;
+    seedDayVocabOnce();
+    persistLessonStep('vocab', { lastTab: activeTab });
+    if (DB && typeof DB.bumpStreak === 'function' && deckState.done > 0) {
+      DB.bumpStreak('srs');
     }
-    if (back) {
-      back.inert = !isFlipped;
-      if (!isFlipped) back.setAttribute('inert', '');
-      else back.removeAttribute('inert');
-      back.setAttribute('aria-hidden', !isFlipped ? 'true' : 'false');
-    }
+    renderScoreBadge();
+    updateMasteredCounter();
+    renderVocabGrid();
+    triggerCloudSyncSoon();
   }
 
   function renderVocabDeck() {
     var deck = $('vocab-deck');
     if (!deck) return;
+    syncAndDestroyDeckSwipe(false);
     if (!VOCAB_ITEMS.length) { deck.innerHTML = ''; return; }
-    if (!deckState.queue.length) resetDeckSession();
+    if (!deckState.queue.length && !deckState.completed) resetDeckSession();
 
     var mode = normalizeRecallMode(deckRecallMode, 'word');
     var modeBarHtml =
@@ -1781,145 +2120,264 @@
 
     if (deckState.completed || deckState.index >= deckState.queue.length) {
       deckState.completed = true;
-      deck.innerHTML =
-        modeBarHtml +
-        '<article class="srs-card">' +
-          '<div class="srs-card-front">' +
-            '<p class="meta-success">Hoàn thành bộ Flashcard</p>' +
-            '<p class="section-heading">Đã ôn xong ' + (deckState.done || deckState.initialCount) + ' từ vựng của bài học này.</p>' +
-            '<div class="q-action-row">' +
-              '<button type="button" class="btn btn-primary btn-sm" data-deck="restart">Ôn lại bộ thẻ</button>' +
-              '<button type="button" class="text-action" data-deck="to-grid">Chuyển sang lưới thẻ</button>' +
-            '</div>' +
-          '</div>' +
-        '</article>';
+      deck.innerHTML = renderDeckCompletionBanner(modeBarHtml);
       return;
     }
 
+    if (mode !== 'typing') {
+      var swipeApi = getSwipeDeck();
+      if (swipeApi) {
+        var deckEntries = deckState.queue.slice(deckState.index).map(function (v) {
+          var meta = v._swipeMeta || null;
+          var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
+          return {
+            __swipeEntry: true,
+            card: v,
+            id: vidOf(v),
+            isNewWord: isNewVocabWordForDeck(v),
+            box: (rec && typeof rec.box === 'number') ? rec.box : 0,
+            lapsedThisSession: !!(meta && meta.lapsedThisSession),
+            leftCountThisSession: (meta && meta.leftCountThisSession) || 0,
+            requeuedCount: (meta && meta.requeuedCount) || 0,
+            cardLogged: !!(meta && meta.cardLogged)
+          };
+        });
+
+        deck.innerHTML = modeBarHtml + '<div class="vocab-swipe-mount"></div>';
+        var mountEl = deck.querySelector('.vocab-swipe-mount');
+        var isOddIntro = !D.isPractice;
+
+        deckSwipeCtrl = swipeApi.createController({
+          container: mountEl,
+          items: deckEntries,
+          isIntro: isOddIntro,
+          isNewWord: function (v) { return isNewVocabWordForDeck(v); },
+          getBox: function (v) {
+            var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
+            return (rec && typeof rec.box === 'number') ? rec.box : 0;
+          },
+          getSpeakText: function (v) { return (v && v.en) || ''; },
+          shouldAutoSpeakFront: function (_v, entry) {
+            // Only auto-speak on intro fronts showing the English word; NEVER on hidden recall/visual fronts
+            return !!(isOddIntro && mode === 'word' && entry.requeuedCount === 0);
+          },
+          speak: speakText,
+          renderProgress: function (st) {
+            var totalDone = deckState.done + st.doneCount;
+            var totalParked = (deckState.parked || 0) + st.parkedCount;
+            return 'Còn ' + st.remaining + ' thẻ · Đã nhớ ' + totalDone +
+              (totalParked > 0 ? (' · Tạm cất ' + totalParked) : '') +
+              ' · ' + recallModeLabel(mode);
+          },
+          renderFront: function (v, entry, ctx) {
+            var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
+            var cardBox = (rec && rec.box) || 0;
+            var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+            var isRecallPass = (mode === 'visual') || (entry.requeuedCount > 0);
+            var cueAttr = (ctx && ctx.needsActivationCue) ? ' data-swipe-activate-audio' : '';
+            var speakLbl = (ctx && ctx.needsActivationCue) ? 'Chạm để nghe' : 'Nghe phát âm';
+            var head = '<div class="srs-card-head">' +
+              '<span class="meta-text">' + (entry.requeuedCount > 0 ? 'Hỏi lại · Nhớ lại từ' : ('Ngày ' + pad2(originDayForVocab(v)) + ' · ' + esc(v.cefr || D.cefr))) + '</span>' +
+              renderMemoryStrengthHtml(cardBox) +
+            '</div>';
+
+            if (isRecallPass) {
+              // Recall pass (Ảnh -> Từ, or re-queued left card): Image (word hidden) + Speaker -> Word + Meaning on back
+              return head +
+                '<div class="srs-card-front">' +
+                  renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
+                  '<div class="swipe-face-actions">' +
+                    '<button type="button" class="text-action" data-speak="' + esc(v.en) + '"' + cueAttr + '>' + icon('speaker', 'icon-sm') + '<span>' + speakLbl + '</span></button>' +
+                    '<button type="button" class="text-action" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem đáp án</span></button>' +
+                  '</div>' +
+                '</div>';
+            }
+
+            // Odd-Day first pass (Từ -> Nghĩa): 35mm Photo/Diagram + English Word + IPA + Speaker
+            return head +
+              '<div class="srs-card-front">' +
+                renderVocabMediaHtml(v, { eager: true }) +
+                '<p class="srs-word">' + esc(v.en) + '</p>' +
+                (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+                '<div class="swipe-face-actions">' +
+                  '<button type="button" class="text-action" data-speak="' + esc(v.en) + '"' + cueAttr + '>' + icon('speaker', 'icon-sm') + '<span>' + speakLbl + '</span></button>' +
+                  '<button type="button" class="text-action" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem nghĩa</span></button>' +
+                '</div>' +
+              '</div>';
+          },
+          renderBack: function (v, entry) {
+            var vid = vidOf(v);
+            var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
+            var isRecallPass = (mode === 'visual') || (entry.requeuedCount > 0);
+
+            return '<div class="srs-card-back">' +
+              (isRecallPass ? (
+                '<p class="srs-word">' + esc(v.en) + '</p>' +
+                (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '')
+              ) : '') +
+              '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
+              (v.example ? (
+                '<div class="vcard-ex-row">' +
+                  '<p class="vocab-example">"' + esc(v.example) + '"</p>' +
+                  '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(v.example) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+                '</div>'
+              ) : '') +
+              (vid ? (
+                '<button type="button" class="text-action" data-change-media="' + esc(vid) + '">' +
+                  icon('image', 'icon-sm') + '<span>Đổi ảnh</span>' +
+                '</button>'
+              ) : '') +
+            '</div>';
+          },
+          onRenderCard: function (cardEl) {
+            if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
+              VISUAL.attachImageFallbackHandler(cardEl);
+            }
+          },
+          onSwipe: function (v, decision) {
+            lastActiveSrsSurface = 'deck';
+            if (decision && decision.park) {
+              showLessonToast('Đã tạm cất "' + (v.en || '') + '" cho ngày mai.');
+            }
+          },
+          onCommit: function (v, decision) {
+            trackVocabInteraction(v.vid || v.en);
+            if (decision && decision.rating != null) {
+              DB.reviewVocabCard({
+                en: v.en,
+                vid: v.vid,
+                day: originDayForVocab(v),
+                cefr: v.cefr || D.cefr
+              }, decision.rating, { skipCardLog: !decision.shouldLogCard });
+              updateMasteredCounter();
+              renderVocabGrid();
+            }
+          },
+          onComplete: function (summary) {
+            deckSwipeCtrl = null;
+            completeDeckSession((summary && summary.doneCount) || 0, (summary && summary.parkedCount) || 0);
+            deck.innerHTML = renderDeckCompletionBanner(modeBarHtml);
+          },
+          isActive: function () {
+            if (activeTab !== 'vocab') return false;
+            var deckBox = $('vocab-deck');
+            if (!deckBox || deckBox.hidden || deckState.completed) return false;
+            if (isMediaDialogOpen()) return false;
+            var csModal = $('cheat-sheet-modal');
+            if (csModal && !csModal.hidden) return false;
+            if (warmupState.open && warmupState.index < warmupState.queue.length && lastActiveSrsSurface === 'warmup') return false;
+            if (D && D.isPractice && evenSrsState.index < evenSrsState.queue.length && lastActiveSrsSurface === 'even') return false;
+            return true;
+          }
+        });
+        return;
+      }
+    }
+
+    // Typing Mode ("Nghe -> Gõ từ") inside Step 1 Flashcard deck
     deckState.index = Math.max(0, Math.min(deckState.queue.length - 1, deckState.index));
     var v = deckState.queue[deckState.index];
     var srsRec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
     var cardBox = (srsRec && srsRec.box) || 0;
-    var previewCard = srsRec || { word: vocabKey(v.en), box: 0, intervalDays: 0, lapses: 0 };
     var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
 
-    var frontBody = '';
-    var backBody = '';
-
-    if (mode === 'typing') {
-      frontBody =
-        '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm (R)</span></button>' +
-        (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '<p class="field-hint">Nghe âm thanh và gõ từ tiếng Anh chính xác.</p>') +
+    var frontBody =
+      '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm (R)</span></button>' +
+      (v.vi ? '<p class="srs-vi">' + esc(v.vi) + '</p>' : '<p class="field-hint">Nghe âm thanh và gõ từ tiếng Anh chính xác.</p>') +
+      (!deckState.flipped ? (
         '<div class="srs-typing-wrap">' +
           '<input type="text" class="input srs-typing-input" data-deck-typing-input value="' + esc(deckState.typingInput || '') + '" placeholder="Gõ từ tiếng Anh rồi nhấn Enter..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Gõ từ tiếng Anh bạn nghe được">' +
           '<button type="button" class="btn btn-primary btn-sm" data-deck-typing-check>Kiểm tra</button>' +
         '</div>' +
-        '<button type="button" class="text-action" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Xem đáp án</span></button>';
-      backBody =
-        (deckState.typingFeedback ? '<p class="srs-recall-fb ' + (deckState.typingFeedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(deckState.typingFeedback.text) + '</p>' : '') +
-        (deckState.typingFeedback && deckState.typingFeedback.diffHtml ? deckState.typingFeedback.diffHtml : '') +
-        '<p class="srs-word">' + esc(v.en) + '</p>' +
-        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
-        renderVocabMediaHtml(v, { eager: true, compact: true });
-    } else if (mode === 'visual') {
-      frontBody =
-        renderVocabMediaHtml(v, { hideWord: true, eager: true }) +
-        '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-        '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ xem đáp án</span></button>';
-      backBody =
-        '<p class="srs-word">' + esc(v.en) + '</p>' +
-        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-        '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
-        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
-    } else {
-      frontBody =
-        '<p class="srs-word">' + esc(v.en) + '</p>' +
-        (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
-        '<button type="button" class="text-action" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
-        '<button type="button" class="btn btn-primary btn-sm" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ xem nghĩa</span></button>';
-      backBody =
-        renderVocabMediaHtml(v, { eager: true }) +
-        '<p class="srs-vi">' + esc(v.vi || '') + '</p>' +
-        (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '');
-    }
+        '<button type="button" class="text-action" data-deck="reveal-typing">' + icon('flip', 'icon-sm') + '<span>Xem đáp án</span></button>'
+      ) : '');
+
+    var backBody =
+      (deckState.typingFeedback ? '<p class="srs-recall-fb ' + (deckState.typingFeedback.ok ? 'is-ok' : 'is-bad') + '">' + esc(deckState.typingFeedback.text) + '</p>' : '') +
+      (deckState.typingFeedback && deckState.typingFeedback.diffHtml ? deckState.typingFeedback.diffHtml : '') +
+      '<p class="srs-word">' + esc(v.en) + '</p>' +
+      (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+      (v.example ? '<p class="vocab-example">"' + esc(v.example) + '"</p>' : '') +
+      renderVocabMediaHtml(v, { eager: true, compact: true }) +
+      '<div class="q-action-row">' +
+        '<button type="button" class="btn btn-primary btn-sm" data-deck-typing-next>Tiếp tục</button>' +
+      '</div>';
 
     deck.innerHTML =
       modeBarHtml +
       '<div class="srs-progress-row">' +
-        '<span class="deck-count" aria-live="polite">Thẻ ' + (deckState.index + 1) + ' / ' + deckState.queue.length + ' · ' + recallModeLabel(mode) + '</span>' +
+        '<span class="deck-count" aria-live="polite">Còn ' + (deckState.queue.length - deckState.index) + ' thẻ · Đã nhớ ' + deckState.done + ' · ' + recallModeLabel(mode) + '</span>' +
         renderMemoryStrengthHtml(cardBox) +
       '</div>' +
-      '<div class="flashcard-scene">' +
-        '<article class="flashcard-3d' + (deckState.flipped ? ' is-flipped' : '') + (DB.isVocabMastered(v.en) ? ' is-mastered' : '') + '">' +
-          '<div class="flashcard-face flashcard-face--front">' +
-            frontBody +
-          '</div>' +
-          '<div class="flashcard-face flashcard-face--back">' +
-            backBody +
-            renderSrsRatingGridHtml(previewCard, 'data-deck-rate', '') +
-          '</div>' +
-        '</article>' +
-      '</div>' +
-      '<div class="deck-controls">' +
-        '<button type="button" class="text-action" data-deck="prev"' + (deckState.index === 0 ? ' disabled' : '') + '>' + icon('arrow-left', 'icon-sm') + '<span>Thẻ trước</span></button>' +
-        '<span class="meta-sep" aria-hidden="true">·</span>' +
-        '<button type="button" class="text-action" data-deck="flip">' + icon('flip', 'icon-sm') + '<span>Lật thẻ</span></button>' +
-        '<span class="meta-sep" aria-hidden="true">·</span>' +
-        '<button type="button" class="text-action" data-deck="next"' + (deckState.index === deckState.queue.length - 1 ? ' disabled' : '') + '><span>Thẻ sau</span>' + icon('arrow-right', 'icon-sm') + '</button>' +
-      '</div>' +
-      '<p class="kbd-hint">Phím tắt: Space lật thẻ · 1-4 chọn mức nhớ · R nghe phát âm</p>';
+      '<article class="srs-card">' +
+        '<div class="srs-card-front">' + frontBody + '</div>' +
+        (deckState.flipped ? '<div class="srs-card-back">' + backBody + '</div>' : '') +
+      '</article>' +
+      '<p class="kbd-hint">Phím tắt: Enter kiểm tra hoặc tiếp tục · R nghe phát âm</p>';
 
-    syncDeckFaceInert(deck, deckState.flipped);
     if (VISUAL && typeof VISUAL.attachImageFallbackHandler === 'function') {
       VISUAL.attachImageFallbackHandler(deck);
     }
   }
 
-  function submitDeckTyping() {
+  function submitDeckTyping(forceRevealMiss) {
     var deck = $('vocab-deck');
-    if (!deck || deckState.completed || deckState.index >= deckState.queue.length) return;
+    if (!deck || deckState.completed || deckState.index >= deckState.queue.length || deckState.flipped) return;
     var v = deckState.queue[deckState.index];
     var inp = deck.querySelector('[data-deck-typing-input]');
-    var val = inp ? inp.value : (deckState.typingInput || '');
+    var val = forceRevealMiss ? '' : (inp ? inp.value : (deckState.typingInput || ''));
     deckState.typingInput = val;
-    deckState.typingFeedback = gradeVocabTyping(val, v.en);
-    deckState.flipped = true;
+    var fb = gradeVocabTyping(val, v.en);
+    if (!v._swipeMeta) {
+      v._swipeMeta = { lapsedThisSession: false, leftCountThisSession: 0, requeuedCount: 0, cardLogged: false };
+    }
+    var meta = v._swipeMeta;
+    var decision = mapSwipeFallback({
+      dir: fb.ok ? 'right' : 'left',
+      isIntro: !D.isPractice,
+      isNewWord: isNewVocabWordForDeck(v),
+      lapsedThisSession: meta.lapsedThisSession,
+      leftCountThisSession: meta.leftCountThisSession
+    });
+    if (!fb.ok) {
+      meta.leftCountThisSession += 1;
+      if (decision.rating === 1) meta.lapsedThisSession = true;
+    }
     trackVocabInteraction(v.vid || v.en);
+    if (decision.rating != null) {
+      var skipLog = !decision.shouldLogCard || meta.cardLogged;
+      if (!skipLog) meta.cardLogged = true;
+      DB.reviewVocabCard({
+        en: v.en,
+        vid: v.vid,
+        day: originDayForVocab(v),
+        cefr: v.cefr || D.cefr
+      }, decision.rating, { skipCardLog: skipLog });
+      updateMasteredCounter();
+      renderVocabGrid();
+    }
+    deckState.typingFeedback = fb;
+    deckState.pendingDecision = decision;
+    deckState.flipped = true;
     renderVocabDeck();
-  }
-
-  function flipDeckCard() {
-    var deck = $('vocab-deck');
-    if (!deck || deckState.completed) return;
-    deckState.flipped = !deckState.flipped;
-    if (deckState.flipped && deckState.queue[deckState.index]) {
-      var fv = deckState.queue[deckState.index];
-      trackVocabInteraction(fv.vid || fv.en);
-    }
-    var card3d = deck.querySelector('.flashcard-3d');
-    if (card3d) {
-      card3d.classList.toggle('is-flipped', deckState.flipped);
-      syncDeckFaceInert(deck, deckState.flipped);
-    } else {
-      renderVocabDeck();
+    var nextBtn = deck.querySelector('[data-deck-typing-next]');
+    if (nextBtn && typeof nextBtn.focus === 'function') {
+      try { nextBtn.focus({ preventScroll: true }); } catch (e) {}
     }
   }
 
-  function rateDeckCard(rating) {
+  function advanceDeckTypingCard() {
     if (deckState.completed || deckState.index >= deckState.queue.length) return;
-    seedDayVocabOnce();
     var curV = deckState.queue[deckState.index];
-    if (!curV) return;
-    trackVocabInteraction(curV.vid || curV.en);
-    var res = DB.reviewVocabCard({
-      en: curV.en,
-      vid: curV.vid,
-      day: originDayForVocab(curV),
-      cefr: curV.cefr || D.cefr
-    }, rating);
-    if ((rating === 1 || (res && res.requeueInSession)) && deckState.queue.length < VOCAB_ITEMS.length + 25) {
-      deckState.queue.push(curV);
+    var decision = deckState.pendingDecision || { rating: 3, requeue: false, park: false };
+    var maxLen = VOCAB_ITEMS.length + 25;
+    if (decision.park) {
+      deckState.parked = (deckState.parked || 0) + 1;
+      showLessonToast('Đã tạm cất "' + (curV.en || '') + '" cho ngày mai.');
+    } else if (decision.requeue && deckState.queue.length < maxLen) {
+      var rem = deckState.queue.length - (deckState.index + 1);
+      var offset = Math.min(rem, 3 + (((curV._swipeMeta && curV._swipeMeta.leftCountThisSession) || 1) % 3));
+      deckState.queue.splice(deckState.index + 1 + offset, 0, curV);
     } else {
       deckState.done++;
     }
@@ -1927,17 +2385,10 @@
     deckState.flipped = false;
     deckState.typingFeedback = null;
     deckState.typingInput = '';
+    deckState.pendingDecision = null;
     if (deckState.index >= deckState.queue.length) {
-      deckState.completed = true;
-      persistLessonStep('vocab', { lastTab: activeTab });
-      if (DB && typeof DB.bumpStreak === 'function' && deckState.done > 0) {
-        DB.bumpStreak('srs');
-      }
-      renderScoreBadge();
-      triggerCloudSyncSoon();
+      completeDeckSession(0, 0);
     }
-    updateMasteredCounter();
-    renderVocabGrid();
     renderVocabDeck();
     if (!deckState.completed && deckRecallMode === 'typing') {
       var nextV = deckState.queue[deckState.index];
@@ -1951,9 +2402,14 @@
   function setVocabMode(mode) {
     var isDeck = mode === 'deck';
     var grid = $('vocab-grid'), deck = $('vocab-deck');
+    var listFoot = $('vocab-list-foot');
     var gb = $('vocab-mode-grid'), db = $('vocab-mode-deck');
+    if (!isDeck && deckSwipeCtrl) {
+      syncAndDestroyDeckSwipe(true);
+    }
     if (grid) grid.hidden = isDeck;
     if (deck) deck.hidden = !isDeck;
+    if (listFoot) listFoot.hidden = isDeck || !VOCAB_ITEMS.length;
     if (gb) { gb.classList.toggle('is-active', !isDeck); gb.setAttribute('aria-pressed', !isDeck ? 'true' : 'false'); }
     if (db) { db.classList.toggle('is-active', isDeck); db.setAttribute('aria-pressed', isDeck ? 'true' : 'false'); }
     if (isDeck) {
@@ -1965,7 +2421,7 @@
 
   function resolveInitialDeckRecallMode() {
     if (!D || D.isPractice || D.isExam) return normalizeRecallMode(reviewMode, 'visual');
-    // Default to "Từ → Nghĩa" on brand-new Odd Lesson Days so learners see new words before recall testing
+    // Default to "Từ -> Nghĩa" on brand-new Odd Lesson Days so learners see new words before recall testing
     var reviewedAny = VOCAB_ITEMS.some(function (v) {
       var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
       return !!(rec && ((rec.reviewCount || 0) > 0 || rec.mastered));
@@ -1974,6 +2430,8 @@
   }
 
   function initSrsKeyboardShortcuts() {
+    // Non-swipeable SRS surfaces (typing mode + mistake cards): Enter to continue, R to replay vocab audio.
+    // Swipeable vocab cards are handled directly by EngSwipeDeck (Space/Arrows/Z/R).
     document.addEventListener('keydown', function (ev) {
       if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return;
       if (isMediaDialogOpen()) return;
@@ -1987,10 +2445,10 @@
       if (isTextField) return;
 
       var target = '';
-      var warmupActive = warmupState.open && warmupState.index < warmupState.queue.length;
-      var evenActive = activeTab === 'vocab' && D && D.isPractice && evenSrsState.queue.length > 0 && evenSrsState.index < evenSrsState.queue.length;
+      var warmupActive = warmupState.open && warmupState.index < warmupState.queue.length && !warmupSwipeCtrl;
+      var evenActive = activeTab === 'vocab' && D && D.isPractice && evenSrsState.queue.length > 0 && evenSrsState.index < evenSrsState.queue.length && !evenSwipeCtrl;
       var deckEl = $('vocab-deck');
-      var deckActive = activeTab === 'vocab' && deckEl && !deckEl.hidden && !deckState.completed && deckState.queue.length > 0;
+      var deckActive = activeTab === 'vocab' && deckEl && !deckEl.hidden && !deckState.completed && deckState.queue.length > 0 && !deckSwipeCtrl;
 
       if (lastActiveSrsSurface === 'warmup' && warmupActive) target = 'warmup';
       else if (lastActiveSrsSurface === 'deck' && deckActive) target = 'deck';
@@ -1999,26 +2457,6 @@
       else if (evenActive) target = 'even';
       else if (deckActive) target = 'deck';
       if (!target) return;
-
-      var isBtnOrLink = tag === 'button' || tag === 'a';
-
-      if (ev.key === ' ' || ev.code === 'Space') {
-        if (isBtnOrLink) return;
-        if (target === 'deck') {
-          ev.preventDefault();
-          flipDeckCard();
-        } else {
-          var st = target === 'warmup' ? warmupState : evenSrsState;
-          var stEl = $(target === 'warmup' ? 'odd-warmup-stage' : 'even-srs-stage');
-          if (!st.revealed && stEl) {
-            ev.preventDefault();
-            st.revealed = true;
-            setBusyFlag(target === 'warmup' ? 'warmup' : 'evenSrs', true);
-            renderInlineSrsStage(stEl, st, target);
-          }
-        }
-        return;
-      }
 
       if (ev.key === 'r' || ev.key === 'R') {
         if (target === 'deck') {
@@ -2035,20 +2473,16 @@
         return;
       }
 
-      if (/^[1-4]$/.test(ev.key)) {
-        var rNum = parseInt(ev.key, 10);
-        if (target === 'deck') {
-          if (deckState.flipped) {
-            ev.preventDefault();
-            rateDeckCard(rNum);
-          }
-        } else {
-          var sSt = target === 'warmup' ? warmupState : evenSrsState;
-          var sEl = $(target === 'warmup' ? 'odd-warmup-stage' : 'even-srs-stage');
-          if (sSt.revealed && sEl) {
-            ev.preventDefault();
-            rateInlineSrsCard(sEl, sSt, target, rNum);
-          }
+      if (ev.key === 'Enter' && tag !== 'button' && tag !== 'a') {
+        if (target === 'deck' && deckState.flipped) {
+          ev.preventDefault();
+          advanceDeckTypingCard();
+        } else if (target === 'warmup' && warmupState.revealed) {
+          ev.preventDefault();
+          advanceInlineSrsCard($('odd-warmup-stage'), warmupState, 'warmup');
+        } else if (target === 'even' && evenSrsState.revealed) {
+          ev.preventDefault();
+          advanceInlineSrsCard($('even-srs-stage'), evenSrsState, 'even');
         }
       }
     });
@@ -2075,8 +2509,8 @@
       }
       var q = DB.getUnifiedReviewQueue({ cap: 40, catchUp: true });
       evenSrsState = {
-        queue: q.items.slice(), index: 0, revealed: false, feedback: null,
-        done: 0, initialCount: q.items.length, streakBumped: false, typingInput: '', meta: q
+        queue: q.items.slice(), index: 0, revealed: false, feedback: null, pendingDecision: null,
+        done: 0, parked: 0, initialCount: q.items.length, streakBumped: false, typingInput: '', meta: q, swipeRunEnd: 0
       };
       if (q.items.length) lastActiveSrsSurface = 'even';
       setText('even-srs-meta', q.totalDue
@@ -2092,9 +2526,11 @@
           var b = closest(ev.target, '[data-even-review-mode]');
           if (!b) return;
           lastActiveSrsSurface = 'even';
+          syncAndDestroyInlineSwipe(evenSrsState, 'even', true);
           saveReviewMode(b.getAttribute('data-even-review-mode'));
           evenSrsState.revealed = false;
           evenSrsState.feedback = null;
+          evenSrsState.pendingDecision = null;
           evenSrsState.typingInput = '';
           renderInlineSrsStage(evenStage, evenSrsState, 'even');
           if (reviewMode === 'typing') {
@@ -2108,7 +2544,9 @@
     syncSpeedButtons();
     renderVocabGrid();
     updateMasteredCounter();
-    setVocabMode('grid');
+    // Default to Swipe Flashcard deck on Odd Days; keep grid secondary on Even Practice Days
+    var defaultMode = (!D.isPractice && VOCAB_ITEMS.length > 0) ? 'deck' : 'grid';
+    setVocabMode(defaultMode);
 
     var speedSeg = $('tts-speed-seg');
     if (speedSeg) {
@@ -2123,15 +2561,27 @@
     if (gb) gb.addEventListener('click', function () { setVocabMode('grid'); });
     if (db) db.addEventListener('click', function () { setVocabMode('deck'); });
 
+    var listDoneBtn = $('vocab-list-done-btn');
+    if (listDoneBtn) {
+      listDoneBtn.addEventListener('click', function () {
+        seedDayVocabOnce();
+        persistLessonStep('vocab', { lastTab: activeTab });
+        showLessonToast('Đã đánh dấu hoàn thành bước 1: Từ vựng.');
+      });
+    }
+
     var deckEl = $('vocab-deck');
     if (deckEl) {
+      deckEl.addEventListener('pointerdown', function () {
+        lastActiveSrsSurface = 'deck';
+      });
       deckEl.addEventListener('keydown', function (ev) {
         if (ev.key !== 'Enter') return;
         var tInp = closest(ev.target, '[data-deck-typing-input]');
         if (tInp) {
           ev.preventDefault();
           lastActiveSrsSurface = 'deck';
-          submitDeckTyping();
+          submitDeckTyping(false);
         }
       });
     }
@@ -2142,10 +2592,12 @@
         var dm = closest(ev.target, '[data-deck-recall-mode]');
         if (dm) {
           lastActiveSrsSurface = 'deck';
+          syncAndDestroyDeckSwipe(true);
           deckRecallMode = normalizeRecallMode(dm.getAttribute('data-deck-recall-mode'), 'word');
           deckState.flipped = false;
           deckState.typingFeedback = null;
           deckState.typingInput = '';
+          deckState.pendingDecision = null;
           renderVocabDeck();
           if (deckRecallMode === 'typing' && !deckState.completed && deckState.queue[deckState.index]) {
             speakText(deckState.queue[deckState.index].en);
@@ -2156,7 +2608,14 @@
         var dChk = closest(ev.target, '[data-deck-typing-check]');
         if (dChk) {
           lastActiveSrsSurface = 'deck';
-          submitDeckTyping();
+          submitDeckTyping(false);
+          return;
+        }
+
+        var dNext = closest(ev.target, '[data-deck-typing-next]');
+        if (dNext) {
+          lastActiveSrsSurface = 'deck';
+          advanceDeckTypingCard();
           return;
         }
 
@@ -2212,20 +2671,8 @@
         if (dk) {
           lastActiveSrsSurface = 'deck';
           var act = dk.getAttribute('data-deck');
-          if (act === 'prev') {
-            deckState.index = Math.max(0, deckState.index - 1);
-            deckState.flipped = false;
-            deckState.typingFeedback = null;
-            deckState.typingInput = '';
-            renderVocabDeck();
-          } else if (act === 'next') {
-            deckState.index = Math.min(deckState.queue.length - 1, deckState.index + 1);
-            deckState.flipped = false;
-            deckState.typingFeedback = null;
-            deckState.typingInput = '';
-            renderVocabDeck();
-          } else if (act === 'flip') {
-            flipDeckCard();
+          if (act === 'reveal-typing') {
+            submitDeckTyping(true);
           } else if (act === 'restart') {
             resetDeckSession();
             renderVocabDeck();
@@ -2233,13 +2680,6 @@
             setVocabMode('grid');
           }
           return;
-        }
-
-        var rateBtn = closest(ev.target, '[data-deck-rate]');
-        if (rateBtn) {
-          lastActiveSrsSurface = 'deck';
-          var rating = parseInt(rateBtn.getAttribute('data-deck-rate'), 10) || 3;
-          rateDeckCard(rating);
         }
       });
     }
@@ -4106,6 +4546,9 @@
     });
 
     window.addEventListener('pagehide', function () {
+      if (deckSwipeCtrl && typeof deckSwipeCtrl.destroy === 'function') { deckSwipeCtrl.destroy(); deckSwipeCtrl = null; }
+      if (warmupSwipeCtrl && typeof warmupSwipeCtrl.destroy === 'function') { warmupSwipeCtrl.destroy(); warmupSwipeCtrl = null; }
+      if (evenSwipeCtrl && typeof evenSwipeCtrl.destroy === 'function') { evenSwipeCtrl.destroy(); evenSwipeCtrl = null; }
       stopDialogue();
       stopExamTimer();
       flushStudyTime(true);
