@@ -14,7 +14,7 @@ function pad2(n) {
 function cleanStr(str) {
   if (str == null) return '';
   return String(str)
-    .replace(/[📌🔗💡🔊🔥]/gu, '')
+    .replace(/[\u{1F4CC}\u{1F517}\u{1F4A1}\u{1F50A}\u{1F525}]/gu, '')
     .replace(/Mẹo thi Lớp 8\s*:/gi, 'Mẹo ghi nhớ nhanh:')
     .replace(/\b(Lớp 8|Grade 8)\b/gi, 'nền tảng')
     .replace(/➔/g, '→')
@@ -891,9 +891,9 @@ function buildExampleTransformations(baseDayObj, dayNum, reviewDayNum, oddPrompt
       }
     }
 
-    // For mini Q&A separated by " — ", take the first complete sentence containing <b>...</b>
-    if (body.includes(' — ')) {
-      const segs = body.split(' — ').map(s => s.trim()).filter(s => /<b>/.test(s));
+    // For mini Q&A separated by em-dash, take the first complete sentence containing <b>...</b>
+    if (body.includes(' \u2014 ')) {
+      const segs = body.split(' \u2014 ').map(s => s.trim()).filter(s => /<b>/.test(s));
       if (segs.length) body = segs[0];
     }
 
@@ -1003,36 +1003,31 @@ function buildExampleTransformations(baseDayObj, dayNum, reviewDayNum, oddPrompt
  * 4. Practice Day Grammar, Dialogue & Fresh Exercises (16-20 per Even Day)
  * ========================================================================== */
 
+function truncateWordsClean(str, maxWords) {
+  const txt = cleanStr(str).replace(/\u2014/g, '·').replace(/\s+\u2013\s+/g, ' · ').replace(/\s+/g, ' ').trim();
+  const words = txt.split(' ').filter(Boolean);
+  if (words.length <= maxWords) return txt;
+  return words.slice(0, maxWords).join(' ').replace(/[,;:\s]+$/, '') + '.';
+}
+
 function buildPracticeGrammar(baseDayObj, dayNum, reviewDayNum) {
   const g = baseDayObj.grammar || {};
-  const basePoint = cleanStr(g.point || baseDayObj.title);
+  const basePoint = truncateWordsClean(stripHtml(g.point || baseDayObj.title), 9);
   const cm = g.commonMistake || {
     wrong: 'Using the wrong tense or word form in context.',
     right: 'Checking time markers and subject-verb agreement before answering.',
     note: 'Luôn xác định dấu hiệu thời gian và chủ ngữ trước khi chia động từ.'
   };
-  const cleanTipBody = cleanStr(g.memoryTip || 'Nắm vững công thức gốc và dấu hiệu nhận biết trong câu.')
-    .replace(/^Mẹo ghi nhớ nhanh:\s*/i, '')
-    .trim();
+  const cleanTipBody = truncateWordsClean(
+    stripHtml(g.memoryTip || 'Nắm vững công thức gốc và dấu hiệu nhận biết trong câu.')
+      .replace(/^(?:Mẹo ghi nhớ nhanh|Chiến thuật[^:]*|Ôn nhanh[^:]*):\s*/i, ''),
+    22
+  );
+  const cleanWrong = truncateWordsClean(stripHtml(cm.wrong), 9);
+  const cleanRight = truncateWordsClean(stripHtml(cm.right), 9);
+  const cleanNote = truncateWordsClean(stripHtml(cm.note), 13);
 
-  const explanation = `
-    <div class="eng-formula-box formula">
-      <strong class="eng-formula-title">1. Bảng Tóm Tắt & Hệ Thống Hóa (Ôn Tập Ngày ${pad2(reviewDayNum)})</strong>
-      <p>Ngày thực hành hôm nay giúp bạn củng cố sâu kiến thức trọng tâm: <b>${basePoint}</b> (${cleanStr(baseDayObj.titleEn)}).</p>
-      <ul>
-        <li><b>Mục tiêu cốt lõi:</b> Kết hợp ôn thẻ SRS từ vựng lõi của Ngày ${pad2(reviewDayNum)}, luyện nghe chép chính tả và hoàn thành bộ bài tập mới 100% không trùng lặp.</li>
-        <li><b>Mẹo ghi nhớ nhanh:</b> ${cleanTipBody}</li>
-      </ul>
-    </div>
-    <div class="eng-formula-box formula">
-      <strong class="eng-formula-title">2. Checklist 3 Bước Tránh Bẫy Khi Làm Bài Tập</strong>
-      <ul>
-        <li><b>Bước 1 — Nhận diện dấu hiệu:</b> Gạch chân trạng từ chỉ thời gian, liên từ hoặc giới từ đứng trước/sau chỗ trống.</li>
-        <li><b>Bước 2 — Kiểm tra sự hòa hợp:</b> Đối chiếu chủ ngữ (số ít/số nhiều) và thể của động từ (chủ động hay bị động).</li>
-        <li><b>Bước 3 — Rà soát lỗi kinh điển:</b> Tránh lỗi <i>"${cleanStr(cm.wrong)}"</i> → phải dùng <b>"${cleanStr(cm.right)}"</b> (${cleanStr(cm.note)}).</li>
-      </ul>
-    </div>
-  `.trim();
+  const explanation = `<div class="eng-formula-box formula"><strong class="eng-formula-title">Tóm tắt 30 giây · ${basePoint}</strong><ul><li><b>Quy tắc cốt lõi:</b> ${cleanTipBody}</li><li><b>Tránh bẫy thường gặp:</b> Không dùng <s>${cleanWrong}</s> → Dùng chuẩn <b>${cleanRight}</b> (${cleanNote})</li></ul></div>`;
 
   const rawExamples = Array.isArray(g.examples) ? g.examples : [];
   const examples = rawExamples.map((ex, idx) => {
@@ -1049,15 +1044,15 @@ function buildPracticeGrammar(baseDayObj, dayNum, reviewDayNum) {
   });
 
   return {
-    point: `THỰC HÀNH & HỆ THỐNG HÓA: ${basePoint}`,
+    point: `Tóm tắt 30 giây: ${basePoint}`,
     explanation,
     examples,
     commonMistake: {
-      wrong: cleanStr(cm.wrong),
-      right: cleanStr(cm.right),
-      note: cleanStr(cm.note)
+      wrong: stripHtml(cleanStr(cm.wrong)),
+      right: stripHtml(cleanStr(cm.right)),
+      note: stripHtml(cleanStr(cm.note))
     },
-    memoryTip: `Chiến thuật Ngày ${pad2(dayNum)} (Ôn Ngày ${pad2(reviewDayNum)}): ${cleanTipBody}`
+    memoryTip: `Ôn nhanh Ngày ${pad2(reviewDayNum)}: ${cleanTipBody}`
   };
 }
 
@@ -1279,7 +1274,7 @@ function buildPracticeExercises(baseDayObj, dayNum, reviewDayNum, prevDaysPool) 
     let sentence;
     let fallbackHint;
     if (sharedLemma) {
-      // Insert base verb lemma next to blank — does NOT leak conjugated answer and differs from baseMC.q!
+      // Insert base verb lemma next to blank: does NOT leak conjugated answer and differs from baseMC.q!
       sentence = qText.replace('___', `___ (${sharedLemma})`);
       fallbackHint = `Chia dạng đúng của động từ trong ngoặc theo ngữ cảnh và chủ điểm Ngày ${pad2(reviewDayNum)}.`;
     } else {
@@ -1316,7 +1311,7 @@ function buildPracticeExercises(baseDayObj, dayNum, reviewDayNum, prevDaysPool) 
     const isInflected = ans.toLowerCase() !== word.toLowerCase();
 
     const sentence = isInflected
-      ? `${cloze.maskedSentence} (${word} — chia dạng đúng)`
+      ? `${cloze.maskedSentence} (${word} · chia dạng đúng)`
       : `${cloze.maskedSentence} (${pos}: ${vi})`;
 
     const pKey = normKey(sentence);
@@ -1503,7 +1498,7 @@ function buildPracticeExercises(baseDayObj, dayNum, reviewDayNum, prevDaysPool) 
       const vi = cleanStr(v.vi || '');
       const isInflected = ans.toLowerCase() !== word.toLowerCase();
       const sentence = isInflected
-        ? `${cloze.maskedSentence} (${word} — chia dạng đúng)`
+        ? `${cloze.maskedSentence} (${word} · chia dạng đúng)`
         : `${cloze.maskedSentence} (${pos}: ${vi})`;
       const pKey = normKey(sentence);
       if (oddPrompts.has(pKey) || usedPrompts.has(pKey)) continue;
@@ -1601,7 +1596,7 @@ function createPracticeDay(baseDayObj, targetDayNumber, stageInfo, prevDaysPool)
     isExam: false,
     isPractice: true,
     reviewOfDay: reviewDayNum,
-    estimatedMinutes: isBaseExam ? 30 : 25,
+    estimatedMinutes: isBaseExam ? 18 : 15,
     title,
     titleEn,
     dailyGoal,

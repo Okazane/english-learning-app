@@ -6,6 +6,12 @@ const path = require('path');
 const crypto = require('crypto');
 const c = require('../data/curriculum.js');
 const { hintLeaksAnswer } = require('./generate-practice-days.js');
+const {
+  textMatchesVocab,
+  getQuestionSearchText,
+  COLLISION_OUTLIER_WORDS
+} = require('./v9-curriculum-patches.js');
+const EngDB = require('../assets/db.js');
 
 let errors = 0;
 const err = m => {
@@ -320,8 +326,8 @@ if (!fs.existsSync(qidFreezePath)) {
   const freezeMap = JSON.parse(fs.readFileSync(qidFreezePath, 'utf8'));
   const freezeEntries = Object.entries(freezeMap || {});
   frozenQidCount = freezeEntries.length;
-  if (frozenQidCount < 5038) {
-    err(`Expected >= 5038 frozen QIDs in data/qid-freeze-map.json, got ${frozenQidCount}`);
+  if (frozenQidCount !== 5038 || allQids.size !== 5038) {
+    err(`Expected exact 5038 frozen QIDs in data/qid-freeze-map.json and curriculum.js, got freeze=${frozenQidCount}, curriculum=${allQids.size}`);
   }
   const seenFrozenQids = new Set();
   for (const [slotKey, frozenQid] of freezeEntries) {
@@ -341,16 +347,277 @@ if (!fs.existsSync(qidFreezePath)) {
   }
 }
 
+// 6. v9 Gate: Verify data/qid-revisions.json validity & d.qidRev / c.qidRevisions parity
+const qidRevPath = path.join(__dirname, '..', 'data', 'qid-revisions.json');
+let qidRevCount = 0;
+const qidToDayMap = new Map();
+const PART_MAP = [
+  ['multipleChoice', 'mc'],
+  ['fillBlank', 'fill'],
+  ['sentenceBuild', 'build'],
+  ['transformation', 'trans'],
+  ['review', 'review']
+];
+c.days.forEach(d => {
+  for (const [field, part] of PART_MAP) {
+    (d.exercises[field] || []).forEach(q => {
+      qidToDayMap.set(q.qid, { day: d.day, part, q });
+    });
+  }
+});
+
+if (!fs.existsSync(qidRevPath)) {
+  err('Missing data/qid-revisions.json');
+} else {
+  const revObj = JSON.parse(fs.readFileSync(qidRevPath, 'utf8'));
+  const entries = Object.entries(revObj || {});
+  qidRevCount = entries.length;
+  if (qidRevCount < 7) {
+    err(`Expected >= 7 registered QID revisions in data/qid-revisions.json, got ${qidRevCount}`);
+  }
+  for (const [qid, rec] of entries) {
+    if (!rec || typeof rec !== 'object') {
+      err(`Invalid revision record for ${qid} in data/qid-revisions.json`);
+      continue;
+    }
+    if (rec.qid !== qid || !Number.isInteger(rec.rev) || rec.rev < 2 || !rec.reason || typeof rec.reason !== 'string') {
+      err(`Malformed revision fields on ${qid}: ${JSON.stringify(rec)}`);
+    }
+    const located = qidToDayMap.get(qid);
+    if (!located) {
+      err(`qid-revisions.json references non-existent qid ${qid}`);
+    } else {
+      if (rec.day !== located.day) {
+        err(`qid-revisions.json day mismatch for ${qid}: got ${rec.day}, actual ${located.day}`);
+      }
+      const dayObj = c.days[located.day - 1];
+      if (!dayObj.qidRev || dayObj.qidRev[qid] !== rec.rev) {
+        err(`Day ${located.day} missing d.qidRev[${qid}] === ${rec.rev}`);
+      }
+    }
+  }
+}
+
+// 7. v9 Gates: titleShort <= 48, Set A/B tiers, practiceCoreQids (>= 80% core vocab coverage),
+//    {en,vi} TTS hygiene, 100% build.vi, grammar word budgets, 0 stale 90-day refs, 0 ___ hints, 0 Even-Fill option leaks, 0 em-dashes/emojis
+function wordCount(str) {
+  const t = stripHtml(str);
+  return t ? t.split(/\s+/).filter(Boolean).length : 0;
+}
+
+function findFirstParenAfterBlank(sentence) {
+  const blankIdx = String(sentence || '').indexOf('___');
+  if (blankIdx === -1) return null;
+  let start = -1;
+  for (let i = blankIdx + 3; i < sentence.length; i++) {
+    if (/\s/.test(sentence[i])) continue;
+    if (sentence[i] === '(') start = i;
+    break;
+  }
+  if (start === -1) return null;
+  let depth = 0;
+  for (let i = start; i < sentence.length; i++) {
+    if (sentence[i] === '(') depth++;
+    else if (sentence[i] === ')') {
+      depth--;
+      if (depth === 0) return sentence.slice(start + 1, i);
+    }
+  }
+  return null;
+}
+
+if (/\u2014/.test(fullJson)) {
+  err('Found forbidden em-dash (U+2014) in curriculum.js');
+}
+if (/\s\u2013\s/.test(fullJson)) {
+  err('Found forbidden spaced en-dash (U+2013 with spaces) in curriculum.js');
+}
+if (/\p{Extended_Pictographic}/u.test(fullJson)) {
+  err('Found forbidden decorative emoji / Extended_Pictographic character in curriculum.js');
+}
+if (/lộ trình 90 ngày|cán đích ngày 90|completing day 90|tổng đúc kết lộ trình 90|ninety-day curriculum|30-day grammar master sheet/i.test(fullJson)) {
+  err('Found stale 90-day / 30-day graduation or master-sheet string in curriculum.js');
+}
+
+const d99Title = (c.days[98] && c.days[98].title) || '';
+const d119Title = (c.days[118] && c.days[118].title) || '';
+if (/tổng kết chặng 5/i.test(d99Title) || !/tổng kết chặng 5/i.test(d119Title)) {
+  err(`Day 99 vs Day 119 Stage-5 finale title collision not resolved: D99="${d99Title}", D119="${d119Title}"`);
+}
+
+let minOddCoreCov = 100;
+const oddCoreCovList = [];
+
+c.days.forEach(d => {
+  // 7a. titleShort <= 48
+  if (!d.titleShort || typeof d.titleShort !== 'string' || d.titleShort.trim().length === 0 || d.titleShort.length > 48) {
+    err(`D${d.day} invalid titleShort (len=${d.titleShort ? d.titleShort.length : 0}): "${d.titleShort}"`);
+  }
+
+  // 7b. Grammar examples {en, vi} & zero Vietnamese chars in ex.en + grammar word count + sanitizer check
+  const g = d.grammar || {};
+  if (!Array.isArray(g.examples) || g.examples.length < 2) {
+    err(`D${d.day} grammar.examples must have >= 2 bilingual items`);
+  } else {
+    g.examples.forEach((ex, i) => {
+      if (!ex || typeof ex !== 'object' || typeof ex.en !== 'string' || typeof ex.vi !== 'string' || !ex.en.trim() || !ex.vi.trim()) {
+        err(`D${d.day} grammar.examples[${i}] must be non-empty { en, vi } object`);
+      } else if (/[À-ỹ]/.test(stripHtml(ex.en))) {
+        err(`D${d.day} grammar.examples[${i}].en leaks Vietnamese characters to English TTS: "${ex.en}"`);
+      }
+    });
+  }
+
+  const gWc = wordCount(g.explanation || '');
+  if (d.isPractice && gWc > 90) {
+    err(`Even Day ${d.day} grammar.explanation exceeds 90-word cheat-sheet cap (${gWc}w)`);
+  }
+  if (!d.isPractice && gWc > 140) {
+    err(`Odd Day ${d.day} grammar.explanation exceeds 140-word formula cap (${gWc}w)`);
+  }
+  if (d.day === 83 && !(g.explanation || '').includes('<s>which emit</s>')) {
+    err('Day 83 grammar.explanation must preserve <s>which emit</s> strikethrough contrast');
+  }
+  if (EngDB && typeof EngDB.sanitizeCurriculumHtml === 'function') {
+    const san = EngDB.sanitizeCurriculumHtml(g.explanation || '').replace(/&gt;/g, '>').replace(/&lt;/g, '<');
+    if (san !== (g.explanation || '')) {
+      err(`D${d.day} grammar.explanation is modified by EngDB.sanitizeCurriculumHtml`);
+    }
+  }
+
+  // 7c. 100% sentenceBuild q.vi across all 180 days (including S1-S4 Odd days)
+  d.exercises.sentenceBuild.forEach((q, i) => {
+    if (!q.vi || !q.vi.trim()) {
+      err(`D${d.day} sentenceBuild[${i}] (${q.qid}) missing Vietnamese prompt q.vi`);
+    }
+  });
+
+  // 7d. Hints hygiene: 0 censored ___, 0 generic Odd fill/review hints, 0 Even-Fill 3-option leaks
+  [...d.exercises.fillBlank, ...d.exercises.review, ...d.exercises.transformation].forEach(q => {
+    if (q.hint && q.hint.includes('___')) {
+      err(`D${d.day} (${q.qid}) hint contains censored ___: "${q.hint}"`);
+    }
+  });
+
+  if (d.isPractice) {
+    d.exercises.fillBlank.forEach((q, i) => {
+      const inner = findFirstParenAfterBlank(q.sentence);
+      if (inner && inner.includes(' / ')) {
+        const parts = inner.split('/').map(s => s.trim()).filter(Boolean);
+        if (!(parts.length === 2 && /^not$/i.test(parts[0]))) {
+          err(`Even Day ${d.day} fillBlank[${i}] (${q.qid}) still leaks slash choices in parens: "${q.sentence}"`);
+        }
+      }
+    });
+  } else {
+    [...d.exercises.fillBlank, ...d.exercises.review].forEach((q, i) => {
+      if (/^Chia hoặc chọn dạng đúng|^Điền từ\/cụm từ phù hợp/i.test(q.hint || '')) {
+        err(`Odd Day ${d.day} (${q.qid}) still has generic placeholder hint: "${q.hint}"`);
+      }
+    });
+  }
+
+  // 7e. Stale Stage 5-6 Day/Ngày citation gate (Opus P0-8)
+  if (d.day >= 61) {
+    const textsToCheck = [
+      d.dailyGoal,
+      g.point,
+      g.explanation,
+      g.memoryTip,
+      ...d.exercises.multipleChoice.map(q => q.explanation),
+      ...d.exercises.fillBlank.map(q => q.hint),
+      ...d.exercises.transformation.map(q => q.hint),
+      ...d.exercises.review.map(q => q.hint)
+    ].filter(Boolean);
+
+    for (const txt of textsToCheck) {
+      if (/\bDay\s+(?:3[1-9]|[4-8]\d|90)\b/.test(txt)) {
+        err(`D${d.day} retains stale pre-expansion English "Day 31..90" citation: "${txt.slice(0, 90)}"`);
+      }
+      const reVi = /\bNgày\s+(\d{1,3})\b(?!\s*(?:tháng|[–-]\s*\d))/g;
+      let m;
+      while ((m = reVi.exec(txt)) !== null) {
+        const cited = Number(m[1]);
+        if (cited > d.day || cited < 1) {
+          err(`D${d.day} cites future or out-of-range "Ngày ${m[1]}": "${txt.slice(0, 90)}"`);
+        }
+      }
+    }
+  }
+
+  // 7f. Set A ('core') / Set B ('extended') vocab tiers & practiceCoreQids / examCoreQids
+  if (!d.isPractice) {
+    const coreVocab = d.vocab.filter(v => v.tier === 'core');
+    const extVocab = d.vocab.filter(v => v.tier === 'extended');
+    if (coreVocab.length + extVocab.length !== d.vocab.length) {
+      err(`D${d.day} vocab missing tier='core'|'extended' tags`);
+    }
+    if (coreVocab.length < 7 || coreVocab.length > 8) {
+      err(`D${d.day} Set A core vocab count=${coreVocab.length}, expected 7..8`);
+    }
+    d.vocab.forEach(v => {
+      if (COLLISION_OUTLIER_WORDS.has(v.en.trim().toLowerCase()) && v.tier !== 'extended') {
+        err(`D${d.day} C1/C2 outlier "${v.en}" must be demoted to tier='extended'`);
+      }
+    });
+
+    const dayQById = new Map();
+    for (const [field, part] of PART_MAP) {
+      (d.exercises[field] || []).forEach(q => dayQById.set(q.qid, { part, q }));
+    }
+
+    if (d.isExam) {
+      const expectedExamCore = dayQById.size > 34 ? 32 : 34;
+      if (!Array.isArray(d.practiceCoreQids) || d.practiceCoreQids.length !== expectedExamCore) {
+        err(`Exam Day ${d.day} practiceCoreQids length=${d.practiceCoreQids ? d.practiceCoreQids.length : 0}, expected ${expectedExamCore}`);
+      }
+      if (!Array.isArray(d.examCoreQids) || d.examCoreQids.length !== expectedExamCore) {
+        err(`Exam Day ${d.day} examCoreQids length=${d.examCoreQids ? d.examCoreQids.length : 0}, expected ${expectedExamCore}`);
+      }
+    } else {
+      if (!Array.isArray(d.practiceCoreQids) || d.practiceCoreQids.length !== 14) {
+        err(`Odd Lesson Day ${d.day} practiceCoreQids length=${d.practiceCoreQids ? d.practiceCoreQids.length : 0}, expected 14`);
+      } else {
+        const partCounts = { mc: 0, fill: 0, build: 0, trans: 0, review: 0 };
+        const coveredCore = new Set();
+        for (const qid of d.practiceCoreQids) {
+          const hit = dayQById.get(qid);
+          if (!hit) {
+            err(`D${d.day} practiceCoreQids contains unknown qid ${qid}`);
+            continue;
+          }
+          partCounts[hit.part]++;
+          const qt = getQuestionSearchText(hit.part, hit.q);
+          coreVocab.forEach(cv => { if (textMatchesVocab(qt, cv)) coveredCore.add(cv.vid); });
+        }
+        if (partCounts.mc !== 4 || partCounts.fill !== 3 || partCounts.build !== 3 || partCounts.trans !== 2 || partCounts.review !== 2) {
+          err(`D${d.day} practiceCoreQids quota mismatch: ${JSON.stringify(partCounts)}`);
+        }
+        const covPct = Math.round((coveredCore.size / coreVocab.length) * 1000) / 10;
+        oddCoreCovList.push(covPct);
+        if (covPct < minOddCoreCov) minOddCoreCov = covPct;
+        if (covPct < 80) {
+          err(`D${d.day} practiceCoreQids Set-A core vocab coverage=${covPct}% (< 80% gate)`);
+        }
+      }
+    }
+  }
+});
+
+oddCoreCovList.sort((a, b) => a - b);
+const medianCoreCov = oddCoreCovList.length ? oddCoreCovList[Math.floor(oddCoreCovList.length / 2)] : 0;
+
 console.log(
   `days=${c.days.length} (lessons=${c.days.length - nPractice - nExam}, exams=${nExam}, practice=${nPractice}) ` +
   `stages=${c.stages.length} coreVocab=${nv} uniqueVids=${seenVids.size} ` +
-  `exercises=${nq} uniqueQids=${allQids.size} frozenQids=${frozenQidCount} evenDayRange=${minEvenQ}-${maxEvenQ} ` +
+  `exercises=${nq} uniqueQids=${allQids.size} frozenQids=${frozenQidCount} qidRevisions=${qidRevCount} evenDayRange=${minEvenQ}-${maxEvenQ} ` +
+  `oddCoreCovMin=${minOddCoreCov}% oddCoreCovMed=${medianCoreCov}% ` +
   `mcExpl=${nMcWithExpl}/${nMcTotal} buildExpl=${nBuildWithExpl}/${nBuildTotal} ` +
   `legacyMap=${legacyMapCount} contentVersion=${c.meta.contentVersion}`
 );
 console.log(
   errors
     ? `FAILED: ${errors} errors`
-    : 'OK: 180 days, 6 stages, 1142 unique core vocab (vid), 0 synthetic vocab, 0 duplicate Odd/Even exercises, 100% unique & frozen qid superset, 100% MC/build explanations, 0 "Lớp 8"/"Grade 7"/"Grade 3", 0 "->", 0 leaked hints'
+    : 'OK: 180 days, 6 stages, 1142 unique vids (Set A/B tiered), 5038/5038 frozen qids, qid-revisions verified, titleShort<=48, practiceCoreQids>=80% core vocab, 0 VI TTS leaks, 0 censored/leaked hints, 0 stale 90-day refs, 0 em-dashes/emojis'
 );
 process.exit(errors ? 1 : 0);

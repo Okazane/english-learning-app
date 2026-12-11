@@ -60,15 +60,18 @@
   var SRS_GOOD_INTERVALS = [1, 3, 7, 14, 30];  // boxes 1..5
   var SRS_EASY_INTERVALS = [3, 7, 14, 30, 60]; // boxes 1..5
   var SRS_DAYS = [0, 1, 3, 7, 14, 30];
+  var WARMUP_CAP = 6;
+  var WARMUP_MIN_DUE = 3;
 
   var DEFAULT_SETTINGS = {
     fontSize: 'md',
-    dailyGoalMinutes: 25,
+    dailyGoalMinutes: 20,
     ttsRate: 1.0,
     ttsAccent: 'en-US',
     showVocabImages: true,
     flashcardVisualClue: true,
     lastBackupPromptDate: '',
+    warmupDoneDate: '',
     mediaPrefs: {}
   };
   var ALLOWED_SETTINGS_KEYS = {
@@ -79,6 +82,7 @@
     showVocabImages: true,
     flashcardVisualClue: true,
     lastBackupPromptDate: true,
+    warmupDoneDate: true,
     mediaPrefs: true
   };
   var ALLOWED_SYNC_META_KEYS = {
@@ -92,7 +96,8 @@
     deviceId: true,
     clockOffset: true,
     lastHlc: true,
-    resetEpoch: true
+    resetEpoch: true,
+    qidRevs: true
   };
 
   var buildMeta = {
@@ -712,7 +717,7 @@
     if (key === 'showVocabImages' || key === 'flashcardVisualClue') {
       return typeof val === 'boolean' ? { ok: true, value: val } : { ok: false };
     }
-    if (key === 'lastBackupPromptDate') {
+    if (key === 'lastBackupPromptDate' || key === 'warmupDoneDate') {
       return (val === '' || (typeof val === 'string' && DATE_KEY_RE.test(val)))
         ? { ok: true, value: val } : { ok: false };
     }
@@ -1800,7 +1805,8 @@
       deviceId: generateDeviceId(),
       clockOffset: 0,
       lastHlc: 0,
-      resetEpoch: 0
+      resetEpoch: 0,
+      qidRevs: {}
     };
   }
 
@@ -2091,6 +2097,19 @@
       } else if (k === 'deviceId') {
         var cleanDev = String(v || '').replace(/[^A-Za-z0-9:_-]/g, '').slice(0, 64);
         if (cleanDev) state.syncMeta.deviceId = cleanDev;
+      } else if (k === 'qidRevs') {
+        var cleanQidRevs = {};
+        if (isPlainSafeObject(v)) {
+          var qrKeys = Object.keys(v);
+          for (var qi = 0; qi < qrKeys.length && qi < 5000; qi++) {
+            var qk = qrKeys[qi];
+            var qrv = Math.floor(Number(v[qk]) || 0);
+            if (!isForbiddenKey(qk) && qk.length <= 80 && qrv >= 1) {
+              cleanQidRevs[qk] = qrv;
+            }
+          }
+        }
+        state.syncMeta.qidRevs = cleanQidRevs;
       }
       changedKeys.push(k);
     }
@@ -3845,21 +3864,57 @@
     return nextMastered;
   }
 
+  function isSeenVocabRecord(v) {
+    if (!v) return false;
+    return (Number(v.reviewCount) || 0) > 0 || !!v.mastered || !!v.lowPriority;
+  }
+
   function seedVocabForDay(vocabList, day, cefr, opts) {
     if (writeLocked || !Array.isArray(vocabList)) return 0;
     var todayStr = dateKey(opts && opts.today);
     var nowIso = new Date().toISOString();
     var lowPriority = !!(opts && opts.lowPriority);
+    var tierFilter = (opts && typeof opts.tier === 'string') ? opts.tier : '';
+    var markSeen = (opts && (opts.seen === false || opts.unseen === true || opts.reviewCount === 0))
+      ? false
+      : true;
+    var explicitRevCount = (opts && typeof opts.reviewCount === 'number')
+      ? Math.max(0, Math.floor(opts.reviewCount))
+      : (markSeen ? 1 : 0);
     var hlc = nextHlc();
     var devId = getDeviceId();
-    var added = [];
+    var touched = [];
 
     for (var i = 0; i < vocabList.length; i++) {
       var v = vocabList[i];
+      if (tierFilter && v && typeof v === 'object') {
+        var itemTier = v.tier === 'extended' ? 'extended' : 'core';
+        if (tierFilter === 'core' && itemTier !== 'core') continue;
+        if (tierFilter === 'extended' && itemTier !== 'extended') continue;
+      }
       var wk = vocabKey(typeof v === 'string' ? v : (v && (v.en || v.word)));
-      if (!wk || state.vocabSrs[wk]) continue;
+      if (!wk) continue;
+      var existing = state.vocabSrs[wk];
+      if (existing) {
+        // Upgrade previously unseen (reviewCount === 0) record when explicitly exposed as seen
+        if (markSeen && (Number(existing.reviewCount) || 0) === 0 && !existing.lowPriority) {
+          var upgraded = Object.assign({}, existing, {
+            reviewCount: Math.max(1, explicitRevCount),
+            dueDate: addLocalDays(todayStr, 1),
+            nextReviewAt: addDaysIso(1, todayStr),
+            intervalDays: Math.max(1, existing.intervalDays || 1),
+            hlc: hlc,
+            deviceId: devId,
+            updatedAt: nowIso
+          });
+          state.vocabSrs[wk] = upgraded;
+          if (!isReady) dirtyBeforeReady.vocabSrs[wk] = upgraded;
+          touched.push(upgraded);
+        }
+        continue;
+      }
       var coreInfo = getVocabMeta(wk);
-      var offset = lowPriority ? (14 + (added.length % 32)) : 1;
+      var offset = lowPriority ? (14 + (touched.length % 32)) : 1;
       var dueDate = addLocalDays(todayStr, offset);
       var rec = {
         word: wk,
@@ -3874,7 +3929,7 @@
         nextReviewAt: addDaysIso(offset, todayStr),
         intervalDays: offset,
         lapses: 0,
-        reviewCount: 0,
+        reviewCount: lowPriority ? Math.max(1, explicitRevCount) : explicitRevCount,
         hlc: hlc,
         deviceId: devId,
         lowPriority: lowPriority,
@@ -3883,16 +3938,25 @@
       };
       state.vocabSrs[wk] = rec;
       if (!isReady) dirtyBeforeReady.vocabSrs[wk] = rec;
-      added.push(rec);
+      touched.push(rec);
     }
 
-    if (added.length) {
-      if (db) db.vocabSrs.bulkPut(added).catch(handleWriteError);
+    if (touched.length) {
+      if (db) db.vocabSrs.bulkPut(touched).catch(handleWriteError);
       markLocalChange();
       broadcastUpdate();
       notify();
     }
-    return added.length;
+    return touched.length;
+  }
+
+  function seedVocabItem(vocabObj, day, cefr, opts) {
+    if (!vocabObj) return 0;
+    var itemOpts = Object.assign({}, opts || {});
+    if (itemOpts.seen === undefined && itemOpts.unseen === undefined && itemOpts.reviewCount === undefined) {
+      itemOpts.seen = false;
+    }
+    return seedVocabForDay([vocabObj], day, cefr, itemOpts);
   }
 
   function reviewVocabCard(vocabMeta, rating, opts) {
@@ -4243,9 +4307,11 @@
     var dueMistakes = [];
 
     if (includeVocab) {
+      var includeIntro = !!opts.includeIntro;
       Object.keys(state.vocabSrs).forEach(function (w) {
         var v = state.vocabSrs[w];
         if (!v || !isCoreVocabRecord(v)) return;
+        if (!includeIntro && !isSeenVocabRecord(v)) return;
         var due = v.dueDate || isoToLocalDateKey(v.nextReviewAt, today);
         if (due <= today) {
           var daysOverdue = Math.max(0, diffLocalDays(today, due));
@@ -4255,6 +4321,7 @@
           var ageDays = Math.max(1, diffLocalDays(today, isoToLocalDateKey(v.updatedAt, today)));
           var ageFactor = 1 + Math.log(1 + ageDays) * 0.25;
           var priority = overdueRatio * difficulty * ageFactor * (v.lowPriority ? 0.4 : 1);
+          var isIntroCard = (Number(v.reviewCount) || 0) === 0;
           dueVocab.push({
             kind: 'vocab',
             key: v.word,
@@ -4266,6 +4333,7 @@
             daysOverdue: daysOverdue,
             priority: Math.round(priority * 1000) / 1000,
             estimatedSec: VOCAB_SEC,
+            isIntro: isIntroCard,
             record: Object.assign({}, v)
           });
         }
@@ -4416,12 +4484,29 @@
     return n;
   }
 
+  function getDueVocab(todayStr) {
+    var today = dateKey(todayStr);
+    var out = [];
+    Object.keys(state.vocabSrs).forEach(function (w) {
+      var v = state.vocabSrs[w];
+      if (!v || !isCoreVocabRecord(v) || !isSeenVocabRecord(v)) return;
+      var due = v.dueDate || isoToLocalDateKey(v.nextReviewAt, today);
+      if (due <= today) out.push(Object.assign({}, v));
+    });
+    out.sort(function (a, b) {
+      if (a.dueDate !== b.dueDate) return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+      if (a.day !== b.day) return (a.day || 0) - (b.day || 0);
+      return String(a.word || '').localeCompare(String(b.word || ''));
+    });
+    return out;
+  }
+
   function getDueVocabCount(todayStr) {
     var today = dateKey(todayStr);
     var n = 0;
     Object.keys(state.vocabSrs).forEach(function (w) {
       var v = state.vocabSrs[w];
-      if (!v || !isCoreVocabRecord(v)) return;
+      if (!v || !isCoreVocabRecord(v) || !isSeenVocabRecord(v)) return;
       var due = v.dueDate || isoToLocalDateKey(v.nextReviewAt, today);
       if (due <= today) n++;
     });
@@ -4893,7 +4978,7 @@
     var keys = Object.keys(state.vocabSrs);
     for (var i = 0; i < keys.length; i++) {
       var v = state.vocabSrs[keys[i]];
-      if (!v || !isCoreVocabRecord(v)) continue;
+      if (!v || !isCoreVocabRecord(v) || !isSeenVocabRecord(v)) continue;
       var boxIdx = Math.max(1, Math.min(5, parseInt(v.box, 10) || 1)) - 1;
       counts[boxIdx]++;
       totalTracked++;
@@ -4912,7 +4997,7 @@
     var keys = Object.keys(state.vocabSrs);
     for (var i = 0; i < keys.length; i++) {
       var v = state.vocabSrs[keys[i]];
-      if (!v || !isCoreVocabRecord(v)) continue;
+      if (!v || !isCoreVocabRecord(v) || !isSeenVocabRecord(v)) continue;
       var b = Math.max(1, Math.min(5, parseInt(v.box, 10) || 1));
       if (b === target) {
         list.push({
@@ -4943,7 +5028,7 @@
     var diffToMon = (dow === 0) ? -6 : (1 - dow);
     var mondayIso = addLocalDays(today, diffToMon);
     var labels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-    var goalMin = Number(state.settings.dailyGoalMinutes) || DEFAULT_SETTINGS.dailyGoalMinutes || 25;
+    var goalMin = Number(state.settings.dailyGoalMinutes) || DEFAULT_SETTINGS.dailyGoalMinutes || 20;
     var out = [];
 
     for (var i = 0; i < 7; i++) {
@@ -4971,14 +5056,26 @@
   function synthDaySummary(dayNum) {
     var d = Math.max(1, Math.min(TOTAL_DAYS_MAX, parseInt(dayNum, 10) || 1));
     var st = stageForDay(d);
-    var range = STAGE_RANGES[st] || [1, 14];
     return {
       day: d,
       stage: st,
       cefr: VALID_CEFR[st - 1] || 'A1',
-      isExam: d === range[1],
-      isPractice: (d % 2 === 0) && (d !== range[1])
+      isExam: (d % 10 === 9),
+      isPractice: (d % 2 === 0)
     };
+  }
+
+  function getWarmupDoneDate() {
+    var v = state.settings.warmupDoneDate;
+    return (typeof v === 'string' && DATE_KEY_RE.test(v)) ? v : '';
+  }
+
+  function isWarmupDoneToday(todayStr) {
+    return getWarmupDoneDate() === dateKey(todayStr);
+  }
+
+  function markWarmupDone(todayStr) {
+    return setSetting('warmupDoneDate', dateKey(todayStr));
   }
 
   function resolveTodayState(daysArr, stagesArr, todayStr) {
@@ -5114,8 +5211,8 @@
         resolvedState = 'RESUME';
         activeDayObj = targetDayObj;
         activeProgress = targetProgress;
-      } else if (dueSummary.totalDue > 0) {
-        // Precedence 4: WARMUP
+      } else if (dueSummary.totalDue >= WARMUP_MIN_DUE && !isWarmupDoneToday(today)) {
+        // Precedence 4: WARMUP (Opus P0-7: only when due >= WARMUP_MIN_DUE and not already done today)
         resolvedState = 'WARMUP';
         activeDayObj = targetDayObj;
         activeProgress = targetProgress;
@@ -5138,10 +5235,13 @@
       completedTodayDay: completedTodayDay,
       progress: activeProgress,
       dueSummary: dueSummary,
+      warmupCap: WARMUP_CAP,
+      warmupMinDue: WARMUP_MIN_DUE,
       lapsedDays: lapsedDays,
       flags: {
         isExam: !!(activeDayObj && activeDayObj.isExam),
         isPractice: !!(activeDayObj && activeDayObj.isPractice),
+        warmupDoneToday: isWarmupDoneToday(today),
         lapsed: lapsedDays >= 2,
         lapsedDays: lapsedDays,
         freezes: streakInfo.freezes || 0,
@@ -5183,7 +5283,7 @@
         db.settings.put(row).catch(handleWriteError);
       }
     });
-    if (key !== 'lastBackupPromptDate') markLocalChange();
+    if (key !== 'lastBackupPromptDate' && key !== 'warmupDoneDate') markLocalChange();
     broadcastUpdate();
     notify();
     return { ok: true, key: key, value: check.value };
@@ -5207,7 +5307,7 @@
         lsSetStr(KEYS.fontSize, check.value);
         applyDomFontSize(check.value);
       }
-      if (k !== 'lastBackupPromptDate') syncRelevant = true;
+      if (k !== 'lastBackupPromptDate' && k !== 'warmupDoneDate') syncRelevant = true;
       var row = { key: k, value: check.value, hlc: hlc, updatedAt: nowIso };
       if (!isReady) dirtyBeforeReady.settings[k] = row;
       rows.push(row);
@@ -5852,6 +5952,10 @@
 
     var nextSeq = (Number(state.syncMeta.changeSeq) || 0) + 1;
     state.syncMeta.changeSeq = nextSeq;
+    state.syncMeta.qidRevs = {};
+    if (latestQidRevisionsMap) {
+      reconcileQidRevisions(latestQidRevisionsMap);
+    }
     writeLightweightPaintKeys();
     lsSetStr(KEYS.migrated, state.profile.migratedAt || new Date().toISOString());
 
@@ -6091,8 +6195,168 @@
     return /^q_[a-f0-9]{6,}$/i.test(qid);
   }
 
+  var latestQidRevisionsMap = null;
+
+  function normalizeQidRevisionsMap(raw) {
+    var out = {};
+    if (!raw) return out;
+    if (Array.isArray(raw)) {
+      for (var i = 0; i < raw.length; i++) {
+        var row = raw[i];
+        if (row && typeof row.qid === 'string' && row.qid && !isForbiddenKey(row.qid)) {
+          var rNum = Math.floor(Number(row.rev != null ? row.rev : row.revision) || 2);
+          if (rNum >= 2) {
+            out[row.qid] = {
+              qid: row.qid,
+              rev: rNum,
+              day: Math.floor(Number(row.day) || 0)
+            };
+          }
+        }
+      }
+      return out;
+    }
+    if (typeof raw === 'object') {
+      var src = (raw.revisions && typeof raw.revisions === 'object' && !Array.isArray(raw.revisions))
+        ? raw.revisions
+        : raw;
+      if (Array.isArray(raw.revisions)) {
+        return normalizeQidRevisionsMap(raw.revisions);
+      }
+      var keys = Object.keys(src);
+      for (var k = 0; k < keys.length; k++) {
+        var qid = keys[k];
+        if (!qid || isForbiddenKey(qid)) continue;
+        var val = src[qid];
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 2) {
+          out[qid] = { qid: qid, rev: Math.floor(val), day: 0 };
+        } else if (val && typeof val === 'object') {
+          var targetQid = (typeof val.qid === 'string' && val.qid) ? val.qid : qid;
+          var revVal = Math.floor(Number(val.rev != null ? val.rev : val.revision) || 2);
+          if (!isForbiddenKey(targetQid) && revVal >= 2) {
+            out[targetQid] = {
+              qid: targetQid,
+              rev: revVal,
+              day: Math.floor(Number(val.day) || 0)
+            };
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function reconcileQidRevisions(qidRevisions) {
+    var revMap = normalizeQidRevisionsMap(qidRevisions);
+    var qids = Object.keys(revMap);
+    if (!qids.length) {
+      return { reconciled: 0, draftsCleaned: 0, mistakesCleared: 0 };
+    }
+    latestQidRevisionsMap = Object.assign({}, latestQidRevisionsMap || {}, revMap);
+    if (writeLocked) {
+      return { reconciled: 0, draftsCleaned: 0, mistakesCleared: 0, locked: true };
+    }
+
+    var storedRevs = isPlainSafeObject(state.syncMeta.qidRevs)
+      ? Object.assign({}, state.syncMeta.qidRevs)
+      : {};
+    var reconciled = 0;
+    var draftsCleaned = 0;
+    var mistakesCleared = 0;
+    var dirtyDraftDays = {};
+    var deletedMistakeIds = [];
+    var nowIso = new Date().toISOString();
+
+    for (var i = 0; i < qids.length; i++) {
+      var qid = qids[i];
+      var info = revMap[qid];
+      var targetRev = info.rev;
+      var currentRev = Math.floor(Number(storedRevs[qid]) || 1);
+      if (currentRev >= targetRev) continue;
+
+      reconciled++;
+      storedRevs[qid] = targetRev;
+
+      // 1. Clean stale draft answers & reset stale firstAttempt for unsubmitted (or revised) drafts
+      var draftDayKeys = Object.keys(state.drafts);
+      for (var di = 0; di < draftDayKeys.length; di++) {
+        var dKey = draftDayKeys[di];
+        var dr = state.drafts[dKey];
+        if (!dr) continue;
+        var dayCompleted = !!(state.dayScores[dr.day] && state.dayScores[dr.day].completed);
+        var touchedDraft = false;
+        if (dr.answers && Object.prototype.hasOwnProperty.call(dr.answers, qid)) {
+          delete dr.answers[qid];
+          touchedDraft = true;
+        }
+        if (dr.firstAttempt && Object.prototype.hasOwnProperty.call(dr.firstAttempt, qid) && (!dayCompleted || touchedDraft)) {
+          delete dr.firstAttempt[qid];
+          touchedDraft = true;
+        }
+        if (touchedDraft) {
+          dr.updatedAt = nowIso;
+          dirtyDraftDays[dr.day] = dr;
+          draftsCleaned++;
+        }
+      }
+
+      // 2. Auto-heal / clear wrong mistake-bank entries caused by pre-v9 buggy prompts
+      var mistakeKeys = Object.keys(state.mistakes);
+      for (var mi = 0; mi < mistakeKeys.length; mi++) {
+        var mId = mistakeKeys[mi];
+        var mk = state.mistakes[mId];
+        if (!mk) continue;
+        if (mk.id === qid || mk.qid === qid) {
+          delete state.mistakes[mId];
+          if (!isReady) delete dirtyBeforeReady.mistakes[mId];
+          deletedMistakeIds.push(mId);
+          recordTombstone('mistakes', mId);
+          mistakesCleared++;
+        }
+      }
+    }
+
+    if (reconciled > 0) {
+      state.syncMeta.qidRevs = storedRevs;
+      persistSyncMetaKeys(['qidRevs']);
+
+      var draftRows = Object.keys(dirtyDraftDays).map(function (k) { return dirtyDraftDays[k]; });
+      if (draftRows.length) {
+        for (var r = 0; r < draftRows.length; r++) {
+          if (!isReady) dirtyBeforeReady.drafts[draftRows[r].day] = draftRows[r];
+        }
+        if (db && db.drafts) {
+          db.drafts.bulkPut(draftRows).catch(handleWriteError);
+        }
+      }
+
+      if (deletedMistakeIds.length && db && db.mistakes) {
+        if (typeof db.mistakes.bulkDelete === 'function') {
+          db.mistakes.bulkDelete(deletedMistakeIds).catch(handleWriteError);
+        } else {
+          deletedMistakeIds.forEach(function (id) { db.mistakes.delete(id).catch(handleWriteError); });
+        }
+      }
+
+      if (draftsCleaned > 0 || mistakesCleared > 0) {
+        markLocalChange();
+        broadcastUpdate();
+        notify();
+      }
+    }
+
+    return {
+      reconciled: reconciled,
+      draftsCleaned: draftsCleaned,
+      mistakesCleared: mistakesCleared
+    };
+  }
+
   function hydrateMistakesFromDayData(dayObj) {
     if (!dayObj || !dayObj.exercises) return 0;
+    if (dayObj.qidRev) {
+      reconcileQidRevisions(dayObj.qidRev);
+    }
     var partMap = {
       multipleChoice: 'mc',
       fillBlank: 'fill',
@@ -6101,6 +6365,7 @@
       review: 'review'
     };
     var updated = [];
+    var removed = [];
     Object.keys(partMap).forEach(function (pk) {
       var arr = dayObj.exercises[pk];
       if (!Array.isArray(arr)) return;
@@ -6108,11 +6373,23 @@
         var q = arr[i];
         if (!q || !q.qid) continue;
         var mk = state.mistakes[q.qid];
-        if (mk && (!mk.prompt || mk.prompt === 'Question' || !mk.answer || mk.answer === '-')) {
-          mk.prompt = String(q.q || q.sentence || q.prompt || mk.prompt || 'Question').slice(0, 1000);
-          mk.answer = String(q.answer || mk.answer || '-').slice(0, 500);
-          if (q.hint && !mk.hint) mk.hint = String(q.hint).slice(0, 500);
-          if (Array.isArray(q.options) && !mk.options) mk.options = q.options.slice(0, 8);
+        if (!mk) continue;
+        var nextPrompt = String(q.q || q.sentence || q.prompt || mk.prompt || 'Question').slice(0, 1000);
+        var nextAns = String(q.answer || mk.answer || '-').slice(0, 500);
+        var isRevised = !!((dayObj.qidRev && dayObj.qidRev[q.qid]) || (latestQidRevisionsMap && latestQidRevisionsMap[q.qid]));
+        var needsHydrate = !mk.prompt || mk.prompt === 'Question' || !mk.answer || mk.answer === '-' || isRevised || mk.answer !== nextAns;
+        if (needsHydrate) {
+          // If the learner's stored userAnswer is actually correct under the healed prompt/answer, clear the bogus mistake
+          if (mk.userAnswer && textMatches(mk.userAnswer, q)) {
+            delete state.mistakes[q.qid];
+            removed.push(q.qid);
+            recordTombstone('mistakes', q.qid);
+            continue;
+          }
+          mk.prompt = nextPrompt;
+          mk.answer = nextAns;
+          if (q.hint) mk.hint = String(q.hint).slice(0, 500);
+          if (Array.isArray(q.options)) mk.options = q.options.slice(0, 8);
           updated.push(mk);
         }
       }
@@ -6120,7 +6397,14 @@
     if (updated.length && db && !writeLocked) {
       db.mistakes.bulkPut(updated).catch(handleWriteError);
     }
-    return updated.length;
+    if (removed.length && db && db.mistakes && !writeLocked) {
+      if (typeof db.mistakes.bulkDelete === 'function') {
+        db.mistakes.bulkDelete(removed).catch(handleWriteError);
+      } else {
+        removed.forEach(function (id) { db.mistakes.delete(id).catch(handleWriteError); });
+      }
+    }
+    return updated.length + removed.length;
   }
 
   function compareVocabLww(a, b) {
@@ -6451,10 +6735,10 @@
       });
     }
 
-    // 7. settings (exclude per-device lastBackupPromptDate)
+    // 7. settings (exclude per-device lastBackupPromptDate & warmupDoneDate)
     var settings = {};
     Object.keys(ALLOWED_SETTINGS_KEYS).sort().forEach(function (sk) {
-      if (sk === 'lastBackupPromptDate') return;
+      if (sk === 'lastBackupPromptDate' || sk === 'warmupDoneDate') return;
       var sh = Math.floor(Number(state.settingsHlc[sk]) || 0);
       trackHlc(sh);
       settings[sk] = {
@@ -6763,7 +7047,7 @@
       var setKeys = Object.keys(rawObj.settings);
       for (var si = 0; si < setKeys.length; si++) {
         var skName = setKeys[si];
-        if (skName === 'lastBackupPromptDate') continue;
+        if (skName === 'lastBackupPromptDate' || skName === 'warmupDoneDate') continue;
         var entry = rawObj.settings[skName];
         if (!isPlainSafeObject(entry)) return { ok: false, error: 'settings.' + skName + ' không hợp lệ.' };
         var chk = validateSettingEntry(skName, entry.v);
@@ -6831,7 +7115,7 @@
     });
     var sets = {};
     Object.keys(ALLOWED_SETTINGS_KEYS).sort().forEach(function (k) {
-      if (k === 'lastBackupPromptDate') return;
+      if (k === 'lastBackupPromptDate' || k === 'warmupDoneDate') return;
       var val = (src.settings && src.settings[k] !== undefined) ? src.settings[k] : DEFAULT_SETTINGS[k];
       if (k === 'mediaPrefs') val = sortObj(val);
       sets[k] = [val, Math.floor(Number((src.settingsHlc && src.settingsHlc[k]) || 0))];
@@ -7238,6 +7522,8 @@
     SYNC_URL_REGEX: SYNC_URL_REGEX,
     SRS_RATINGS: SRS_RATINGS,
     STAGE_RANGES: STAGE_RANGES,
+    WARMUP_CAP: WARMUP_CAP,
+    WARMUP_MIN_DUE: WARMUP_MIN_DUE,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
 
     ready: readyPromise,
@@ -7250,7 +7536,10 @@
     setBuildMeta: setBuildMeta,
     registerCoreVocab: registerCoreVocab,
     registerCurriculumQids: registerCurriculumQids,
+    reconcileQidRevisions: reconcileQidRevisions,
     hydrateMistakesFromDayData: hydrateMistakesFromDayData,
+    stageForDay: stageForDay,
+    synthDaySummary: synthDaySummary,
 
     // Calendar helpers
     dateKey: dateKey,
@@ -7304,11 +7593,16 @@
     getVocabSrsRecord: getVocabSrsRecord,
     getVocabByBox: getVocabByBox,
     toggleVocabMastered: toggleVocabMastered,
+    seedVocabItem: seedVocabItem,
     seedVocabForDay: seedVocabForDay,
     reviewVocabCard: reviewVocabCard,
     getUnifiedReviewQueue: getUnifiedReviewQueue,
+    getDueVocab: getDueVocab,
     getDueVocabCount: getDueVocabCount,
     getDueSummary: getDueSummary,
+    getWarmupDoneDate: getWarmupDoneDate,
+    isWarmupDoneToday: isWarmupDoneToday,
+    markWarmupDone: markWarmupDone,
 
     // Mistake Bank SRS & First-Attempt Practice Tracker
     mistakeId: mistakeId,

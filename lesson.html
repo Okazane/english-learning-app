@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bài học | English Learning App</title>
 <meta name="description" content="Bàn học 4 bước tập trung: Từ vựng minh họa và SRS, Ngữ pháp trọng tâm, Hội thoại, Nghe chép chính tả, Ghi âm so sánh và Luyện tập dẫn dắt có lưu nháp Offline.">
-<meta name="theme-color" content="#1D4ED8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0B1220" media="(prefers-color-scheme: dark)">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%231D4ED8%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FAFBFC%27%3EE%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#F6F4EC" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111521" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%230A668C%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27system-ui,sans-serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23F6F4EC%27%3EE%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
 <link rel="stylesheet" href="assets/fonts.css">
@@ -26,9 +26,12 @@
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-deck" viewBox="0 0 24 24"><rect x="6" y="7.5" width="12" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 4.5h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 4 8.5 4.5L12 13 3.5 8.5 12 4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5M3.5 16.5 12 21l8.5-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 0 1 13-5l2-2v6h-6l2.3-2.3A5 5 0 0 0 7 12M19.5 12a7.5 7.5 0 0 1-13 5l-2 2v-6h6l-2.3 2.3A5 5 0 0 0 17 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-translate" viewBox="0 0 24 24"><path d="M4 6h9M8.5 4v2M6 6c.8 3.2 3 5.4 6 6.5M11 6c-.8 3.2-3 5.4-6.2 6.5M12.5 20l4-9 4 9M14 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5h10.5A3.5 3.5 0 0 1 19 8v11.5H8.5A3.5 3.5 0 0 1 5 16V4.5ZM5 16a3.5 3.5 0 0 1 3.5-3.5H19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v9A1.5 1.5 0 0 1 19 17.5H9l-4.5 3v-3H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M14.5 5.5 18.5 9.5M5 19l1-4.5L15.8 4.7a1.5 1.5 0 0 1 2.1 0l1.4 1.4a1.5 1.5 0 0 1 0 2.1L9.5 18 5 19Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15.5L12 16.5 6.5 20V4.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-bookmark-fill" viewBox="0 0 24 24"><path d="M6.5 4.5h11v15.5L12 16.5 6.5 20V4.5Z" fill="currentColor"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 11a6 6 0 0 0 12 0M12 17v3.5M9 20.5h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -39,6 +42,9 @@
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.5" fill="currentColor"/><path d="m20.5 15.5-4.5-4.5-6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4m0 0-4 4m4-4 4 4M4.5 19.5h15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12.5 3.2c.6 2.8-.8 4.7-2.2 6.2-1.7 1.8-2.8 3.6-2.8 5.9A5.2 5.2 0 0 0 12.8 20.5a5.3 5.3 0 0 0 5.2-5.4c0-2.6-1.4-4.7-3.1-6.2-.5 1.3-1.4 2.1-2.5 2.3.7-2.2.9-5.1.1-8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M7 6H4.5v1.5A3 3 0 0 0 7.5 10.5M17 6h2.5v1.5a3 3 0 0 1-3 3M12 13.5v4M8.5 20h7M9.5 17.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="18" cy="12" r="1.8" fill="currentColor"/></symbol>
 </svg>
 
 <a class="skip-link" href="#main">Chuyển đến nội dung chính</a>
@@ -63,33 +69,84 @@
   </div>
 </div>
 
-<!-- Compact Lesson Header -->
+<!-- Tiered 56px Single-Row Focus Header -->
 <header class="topbar topbar-lesson" id="topbar">
-  <div class="topbar-inner">
-    <a class="btn btn-ghost btn-sm" id="back-to-roadmap" href="index.html" aria-label="Quay về lộ trình" title="Quay về lộ trình">
-      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-left"/></svg>
-      <span class="btn-label">Lộ trình</span>
-    </a>
+  <div class="topbar-inner lesson-topbar-inner">
+    <div class="lesson-topbar-left">
+      <a class="btn btn-ghost btn-sm lesson-back-btn" id="back-to-roadmap" href="index.html" aria-label="Quay về lộ trình" title="Quay về lộ trình">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-left"/></svg>
+        <span class="btn-label">Lộ trình</span>
+      </a>
 
-    <div class="lesson-id">
-      <h1 class="lesson-title" id="lesson-title">Đang tải bài học...</h1>
-      <p class="lesson-sub" id="lesson-sub"></p>
+      <div class="lesson-id">
+        <span class="lesson-day-label tabular-num" id="lesson-day-label"></span>
+        <h1 class="lesson-title" id="lesson-title">Đang tải bài học...</h1>
+        <p class="lesson-sub" id="lesson-sub"></p>
+      </div>
     </div>
 
-    <div class="toolbar">
+    <div class="tabs" id="lesson-tabs" role="tablist" aria-label="Bốn bước của bài học" hidden>
+      <button class="tab tab-btn is-active" type="button" role="tab" data-tab="vocab" id="tabbtn-vocab" aria-controls="tab-vocab" aria-selected="true">
+        <span class="tab-no tabular-num" data-step-no="1">1</span>
+        <svg class="icon icon-sm tab-icon" aria-hidden="true"><use href="#i-layers"/></svg>
+        <span class="tab-name tab-label" id="tablabel-vocab">Từ vựng</span>
+      </button>
+      <button class="tab tab-btn" type="button" role="tab" data-tab="grammar" id="tabbtn-grammar" aria-controls="tab-grammar" aria-selected="false">
+        <span class="tab-no tabular-num" data-step-no="2">2</span>
+        <svg class="icon icon-sm tab-icon" aria-hidden="true"><use href="#i-book"/></svg>
+        <span class="tab-name tab-label" id="tablabel-grammar">Ngữ pháp</span>
+      </button>
+      <button class="tab tab-btn" type="button" role="tab" data-tab="dialogue" id="tabbtn-dialogue" aria-controls="tab-dialogue" aria-selected="false">
+        <span class="tab-no tabular-num" data-step-no="3">3</span>
+        <svg class="icon icon-sm tab-icon" aria-hidden="true"><use href="#i-message"/></svg>
+        <span class="tab-name tab-label" id="tablabel-dialogue">Hội thoại</span>
+      </button>
+      <button class="tab tab-btn" type="button" role="tab" data-tab="practice" id="tabbtn-practice" aria-controls="tab-practice" aria-selected="false">
+        <span class="tab-no tabular-num" data-step-no="4">4</span>
+        <svg class="icon icon-sm tab-icon" aria-hidden="true"><use href="#i-edit"/></svg>
+        <span class="tab-name tab-label" id="tablabel-practice">Bài tập</span>
+      </button>
+    </div>
+
+    <div class="toolbar lesson-topbar-actions">
+      <span class="practice-combo-bar" id="practice-combo-status" role="status" hidden>
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flame"/></svg>
+        <span id="practice-combo-text">Combo ×0</span>
+      </span>
       <span class="topbar-status tabular-num" id="lesson-score-badge" role="status">Chưa chấm điểm</span>
-      <button class="btn btn-ghost btn-sm" id="open-cheat-sheet-btn" type="button" aria-haspopup="dialog" aria-controls="cheat-sheet-modal" aria-label="Mở bảng tóm tắt ngữ pháp" title="Bảng tóm tắt ngữ pháp">
+      <button class="btn btn-ghost btn-sm lesson-util-desktop-only" id="open-cheat-sheet-btn" type="button" aria-haspopup="dialog" aria-controls="cheat-sheet-modal" aria-label="Mở bảng tóm tắt ngữ pháp" title="Bảng tóm tắt ngữ pháp">
         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-book"/></svg>
         <span class="btn-label">Công thức</span>
       </button>
-      <button class="btn btn-icon btn-sm" id="day-bookmark-btn" type="button" aria-label="Đánh dấu bài học này" aria-pressed="false" title="Đánh dấu bài học">
+      <button class="btn btn-icon btn-sm lesson-util-desktop-only" id="day-bookmark-btn" type="button" aria-label="Đánh dấu bài học này" aria-pressed="false" title="Đánh dấu bài học">
         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-bookmark"/></svg>
       </button>
-      <button class="btn btn-icon btn-sm" id="theme-toggle" type="button" aria-label="Chuyển chế độ giao diện sáng hoặc tối" aria-pressed="false">
+      <button class="btn btn-icon btn-sm lesson-util-desktop-only" id="theme-toggle" type="button" aria-label="Chuyển chế độ giao diện sáng hoặc tối" aria-pressed="false">
         <svg class="icon icon-moon icon-sm" aria-hidden="true"><use href="#i-moon"/></svg>
         <svg class="icon icon-sun icon-sm" aria-hidden="true"><use href="#i-sun"/></svg>
       </button>
+
+      <button class="btn btn-icon btn-sm" id="lesson-more-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="lesson-more-menu" aria-label="Thêm công cụ bài học" title="Thêm công cụ">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-more"/></svg>
+      </button>
+      <div id="lesson-more-menu" role="menu" aria-label="Công cụ bài học" hidden>
+        <button class="btn btn-ghost btn-sm" type="button" role="menuitem" data-more-action="cheat-sheet">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-book"/></svg>
+          <span>Bảng công thức ngữ pháp</span>
+        </button>
+        <button class="btn btn-ghost btn-sm" type="button" role="menuitem" data-more-action="bookmark">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-bookmark"/></svg>
+          <span data-more-bookmark-label>Đánh dấu bài học</span>
+        </button>
+        <button class="btn btn-ghost btn-sm" type="button" role="menuitem" data-more-action="theme">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-moon"/></svg>
+          <span data-more-theme-label>Đổi giao diện sáng / tối</span>
+        </button>
+      </div>
     </div>
+  </div>
+  <div class="lesson-header-progress" aria-hidden="true">
+    <span class="lesson-header-progress-fill" id="lesson-header-progress-fill"></span>
   </div>
 </header>
 
@@ -98,40 +155,24 @@
 
   <div class="notice" id="lesson-status-box" role="status" aria-live="polite">Đang tải dữ liệu bài học...</div>
 
-  <!-- Optional Odd-Day 5-min SRS Warmup Banner -->
-  <section class="warmup-section" id="odd-warmup-banner" aria-labelledby="warmup-title" hidden>
-    <div class="warmup-head">
-      <div>
-        <h2 class="section-heading" id="warmup-title">Khởi động SRS nhanh (tối đa 5 phút)</h2>
-        <p class="field-hint" id="warmup-sub"></p>
-      </div>
-      <div class="panel-tools">
-        <button class="btn btn-primary btn-sm" id="warmup-toggle-btn" type="button">Mở thẻ khởi động</button>
-        <button class="text-action" id="warmup-skip-btn" type="button">Bỏ qua</button>
-      </div>
-    </div>
-    <div id="odd-warmup-stage" hidden></div>
-  </section>
-
-  <!-- Sticky 4-Step Stepper -->
-  <div class="tabs" id="lesson-tabs" role="tablist" aria-label="Bốn bước của bài học" hidden>
-    <button class="tab is-active" type="button" role="tab" data-tab="vocab" id="tabbtn-vocab" aria-controls="tab-vocab" aria-selected="true">
-      <span class="tab-no tabular-num" data-step-no="1">1</span><span class="tab-name" id="tablabel-vocab">Từ vựng</span>
-    </button>
-    <button class="tab" type="button" role="tab" data-tab="grammar" id="tabbtn-grammar" aria-controls="tab-grammar" aria-selected="false">
-      <span class="tab-no tabular-num" data-step-no="2">2</span><span class="tab-name" id="tablabel-grammar">Ngữ pháp</span>
-    </button>
-    <button class="tab" type="button" role="tab" data-tab="dialogue" id="tabbtn-dialogue" aria-controls="tab-dialogue" aria-selected="false">
-      <span class="tab-no tabular-num" data-step-no="3">3</span><span class="tab-name" id="tablabel-dialogue">Hội thoại</span>
-    </button>
-    <button class="tab" type="button" role="tab" data-tab="practice" id="tabbtn-practice" aria-controls="tab-practice" aria-selected="false">
-      <span class="tab-no tabular-num" data-step-no="4">4</span><span class="tab-name" id="tablabel-practice">Bài tập</span>
-    </button>
-  </div>
-
   <div class="sheet" id="lesson-sheet" hidden>
+    <p class="lesson-sheet-heading" id="lesson-sheet-title"></p>
+
     <!-- STEP 1: VOCABULARY / EVEN-DAY SRS REVIEW HUB -->
     <section class="panel" id="tab-vocab" role="tabpanel" aria-labelledby="tabbtn-vocab">
+      <!-- Optional Odd-Day 2-min SRS Warmup Banner -->
+      <section class="odd-warmup-banner" id="odd-warmup-banner" aria-labelledby="warmup-title" hidden>
+        <div>
+          <h2 class="section-heading" id="warmup-title">Khởi động SRS nhanh (~2 phút)</h2>
+          <p class="field-hint" id="warmup-sub"></p>
+        </div>
+        <div class="panel-tools">
+          <button class="btn btn-primary btn-sm" id="warmup-toggle-btn" type="button">Mở thẻ khởi động</button>
+          <button class="text-action" id="warmup-skip-btn" type="button">Bỏ qua</button>
+        </div>
+      </section>
+      <div class="srs-stage" id="odd-warmup-stage" hidden></div>
+
       <div class="panel-head vocab-workbench-bar">
         <div class="vocab-workbench-title">
           <h2 class="panel-title" id="step1-title">Từ vựng trọng tâm</h2>
@@ -155,6 +196,16 @@
             </button>
           </div>
         </div>
+      </div>
+
+      <!-- Set A Core / Set B Extended Micro-Chunking Bar -->
+      <div class="vocab-tier-bar" id="vocab-tier-bar" hidden>
+        <div class="vocab-tier-seg" id="vocab-tier-seg" role="group" aria-label="Nhóm từ vựng bài học">
+          <button class="seg is-active" type="button" data-vocab-tier="core" aria-pressed="true">Từ cốt lõi</button>
+          <button class="seg" type="button" data-vocab-tier="extended" aria-pressed="false">Từ mở rộng</button>
+          <button class="seg" type="button" data-vocab-tier="all" aria-pressed="false">Tất cả</button>
+        </div>
+        <span class="vocab-tier-progress tabular-num" id="vocab-tier-progress" aria-live="polite"></span>
       </div>
 
       <!-- Even Day: Unified SRS Review Queue -->
@@ -207,22 +258,26 @@
           <div class="mistake" id="grammar-mistake"></div>
           <h3 class="block-title">Mẹo ghi nhớ nhanh</h3>
           <div class="tip" id="grammar-tip"></div>
+
+          <section class="concept-check-section" id="grammar-concept-check" aria-labelledby="concept-check-heading" hidden>
+            <h3 class="section-heading" id="concept-check-heading">Kiểm tra nhanh khái niệm</h3>
+            <p class="field-hint">Chọn câu viết đúng ngữ pháp theo điểm bài học vừa đọc:</p>
+            <div class="concept-check-options" id="concept-check-options"></div>
+            <p class="q-feedback" id="concept-check-fb" aria-live="polite"></p>
+          </section>
         </aside>
       </div>
 
-      <section class="concept-check-section" id="grammar-concept-check" aria-labelledby="concept-check-heading" hidden>
-        <h3 class="section-heading" id="concept-check-heading">Kiểm tra nhanh khái niệm</h3>
-        <p class="field-hint">Chọn câu viết đúng ngữ pháp theo điểm bài học vừa đọc:</p>
-        <div class="concept-check-options" id="concept-check-options"></div>
-        <p class="q-feedback" id="concept-check-fb" aria-live="polite"></p>
-      </section>
-
       <section class="note-section" aria-labelledby="lesson-note-label">
-        <div class="note-head">
-          <label class="field-label" id="lesson-note-label" for="lesson-note-input">Ghi chú cá nhân cho bài này</label>
-          <span class="meta-text" id="lesson-note-status" aria-live="polite">Tự động lưu trên thiết bị</span>
-        </div>
-        <textarea class="textarea" id="lesson-note-input" maxlength="2000" placeholder="Ghi lại cấu trúc hay nhầm hoặc câu ví dụ của riêng bạn..."></textarea>
+        <details class="note-fold note-disclosure" id="lesson-note-details">
+          <summary>
+            <span id="lesson-note-label">Ghi chú cá nhân cho bài này</span>
+            <span class="meta-text" id="lesson-note-status" aria-live="polite">Tự động lưu trên thiết bị</span>
+          </summary>
+          <div class="note-fold-body">
+            <textarea class="textarea" id="lesson-note-input" aria-labelledby="lesson-note-label" maxlength="2000" placeholder="Ghi lại cấu trúc hay nhầm hoặc câu ví dụ của riêng bạn..."></textarea>
+          </div>
+        </details>
       </section>
 
       <div class="panel-foot">
@@ -253,7 +308,7 @@
 
           <div class="dialogue-lines" id="dialogue-lines"></div>
           <div class="dictation-list" id="dialogue-dictation" hidden></div>
-          <p class="empty" id="dialogue-empty" hidden>Ngày này là bài thi cột mốc nên không có hội thoại. Hãy chuyển sang bước 4 để làm bài tập.</p>
+          <p class="empty" id="dialogue-empty" hidden>Ngày này là bài thi cột mốc nên không có hội thoại. Hãy chuyển sang phần làm bài để bắt đầu.</p>
         </div>
 
         <aside class="dialogue-rail" id="dialogue-rail" aria-label="Điều khiển nghe và phòng thu âm">
@@ -269,8 +324,10 @@
               </button>
             </div>
             <div class="panel-tools" id="roleplay-wrap">
-              <label class="field-label" for="roleplay-mute-select">Đóng vai:</label>
-              <select class="input filter-select" id="roleplay-mute-select">
+              <span class="field-label">Đóng vai:</span>
+              <div class="roleplay-pills" id="roleplay-pills" role="group" aria-label="Chọn vai luyện hội thoại"></div>
+              <label class="sr-only" for="roleplay-mute-select">Đóng vai</label>
+              <select class="input filter-select" id="roleplay-mute-select" hidden>
                 <option value="">Nghe đủ các vai</option>
               </select>
             </div>
@@ -328,7 +385,7 @@
       </div>
     </section>
 
-    <!-- STEP 4: DUAL PRACTICE ENGINE -->
+    <!-- STEP 4: DUAL PRACTICE ENGINE (1-BY-1 FOCUS CARD + EXAM WORKBENCH) -->
     <section class="panel" id="tab-practice" role="tabpanel" aria-labelledby="tabbtn-practice" hidden>
       <div class="practice-workbench" id="practice-workbench">
         <div class="practice-main" id="practice-main">
@@ -347,6 +404,33 @@
                 <button class="btn btn-primary btn-sm" type="button" id="exam-timeup-submit-btn">Nộp bài ngay</button>
                 <button class="text-action" type="button" id="exam-timeup-dismiss-btn">Tiếp tục hoàn thiện</button>
               </div>
+            </div>
+          </div>
+
+          <!-- Milestone Exam Intro Card (Opus P0-3) -->
+          <section class="exam-intro-card" id="exam-intro-card" aria-labelledby="exam-intro-title" hidden>
+            <h2 class="panel-title" id="exam-intro-title">Bài kiểm tra cột mốc</h2>
+            <p class="field-hint" id="exam-intro-desc">Chọn cấu trúc đề phù hợp trước khi bắt đầu tính giờ. Khi làm bài, bảng công thức ngữ pháp sẽ tạm ẩn để đánh giá khách quan.</p>
+            <div class="q-options opts-grid is-2x2" id="exam-scope-options" role="radiogroup" aria-label="Chọn cấu trúc đề kiểm tra"></div>
+            <p class="meta-text" id="exam-intro-meta"></p>
+            <div class="q-action-row">
+              <button class="btn btn-primary" id="exam-start-btn" type="button">Bắt đầu làm bài</button>
+            </div>
+          </section>
+
+          <!-- Focus Mode Top Bar -->
+          <div class="focus-top-bar" id="focus-top-bar" hidden>
+            <span class="meta-text tabular-num" id="focus-progress-text" aria-live="polite">Câu 1 trên 14</span>
+            <div id="focus-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Tiến độ câu hỏi">
+              <div id="focus-progress-fill"></div>
+            </div>
+            <span class="practice-combo-bar" id="focus-combo-status" hidden>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flame"/></svg>
+              <span id="focus-combo-text">Combo ×0</span>
+            </span>
+            <div class="segmented" id="practice-view-seg" role="group" aria-label="Chế độ hiển thị câu hỏi">
+              <button class="seg is-active" type="button" data-pview="focus" aria-pressed="true">Từng câu</button>
+              <button class="seg" type="button" data-pview="all" aria-pressed="false">Cả đề</button>
             </div>
           </div>
 
@@ -372,6 +456,27 @@
             <h3 class="ex-title">Ôn tập ngắt quãng tích lũy</h3>
             <div class="ex-body" id="eng-review"></div>
           </div>
+
+          <!-- Sticky Focus Action Dock -->
+          <div class="focus-action-bar" id="focus-action-bar" hidden>
+            <div id="focus-feedback-box" role="status" aria-live="polite"></div>
+            <div class="panel-tools">
+              <button class="btn btn-ghost btn-sm" id="focus-hint-btn" type="button" hidden>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-bulb"/></svg>
+                <span>Gợi ý (H)</span>
+              </button>
+              <button class="btn btn-ghost btn-sm" id="focus-flag-btn" type="button" aria-pressed="false">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flag"/></svg>
+                <span>Đánh dấu cờ</span>
+              </button>
+              <button class="btn btn-ghost btn-sm" id="focus-skip-btn" type="button">Bỏ qua</button>
+              <button class="btn btn-primary" id="focus-check-btn" type="button">Kiểm tra</button>
+              <button class="btn btn-primary" id="focus-next-btn" type="button" hidden>Tiếp tục</button>
+            </div>
+          </div>
+
+          <!-- Focus Victory Card -->
+          <section class="focus-victory-card" id="focus-victory-card" aria-labelledby="focus-victory-title" hidden></section>
         </div>
 
         <aside class="practice-rail" id="practice-rail" aria-label="Tiến độ, bảng câu hỏi và nộp bài">

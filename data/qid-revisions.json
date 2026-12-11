@@ -1,0 +1,58 @@
+{
+  "q_758efcbd": {
+    "qid": "q_758efcbd",
+    "rev": 2,
+    "day": 1,
+    "slot": "1:review:0",
+    "reason": "Replaced untaught Past Simple item on A1 Day 1 with Present Simple habitual action diagnostic"
+  },
+  "q_60815602": {
+    "qid": "q_60815602",
+    "rev": 2,
+    "day": 1,
+    "slot": "1:review:1",
+    "reason": "Replaced untaught Past Simple item on A1 Day 1 with Present Continuous action-in-progress diagnostic"
+  },
+  "q_7c989a21": {
+    "qid": "q_7c989a21",
+    "rev": 2,
+    "day": 1,
+    "slot": "1:review:2",
+    "reason": "Replaced untaught Past Simple negative item on A1 Day 1 with Present Simple negative diagnostic"
+  },
+  "q_e12f08ac": {
+    "qid": "q_e12f08ac",
+    "rev": 2,
+    "day": 1,
+    "slot": "1:review:3",
+    "reason": "Replaced untaught Past Simple item on A1 Day 1 with Present Simple to-be interrogative diagnostic"
+  },
+  "q_ca2d4793": {
+    "qid": "q_ca2d4793",
+    "rev": 2,
+    "day": 1,
+    "slot": "1:review:4",
+    "reason": "Replaced untaught Past Simple multi-blank question on A1 Day 1 with stative verb diagnostic"
+  },
+  "q_1b2d1c9b": {
+    "qid": "q_1b2d1c9b",
+    "rev": 2,
+    "day": 11,
+    "slot": "11:review:0",
+    "reason": "Replaced untaught B1+ Future Perfect item on A1 Day 11 with taught Future Simple review item"
+  },
+  "q_10d16585": {
+    "qid": "q_10d16585",
+    "rev": 2,
+    "day": 17,
+    "slot": "17:review:0",
+    "reason": "Fixed defective article prompt choices from (a/the) to (a/an/the) matching expected answer 'an'"
+  },
+  "q_08791fea": {
+    "qid": "q_08791fea",
+    "rev": 2,
+    "day": 126,
+    "slot": "126:fill:0",
+    "reason": "Added standard zero-article typing alternatives ('x', 'zero article', 'no article') after removing leaked 3-option parenthetical"
+  }
+}

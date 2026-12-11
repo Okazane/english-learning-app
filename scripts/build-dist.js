@@ -81,6 +81,13 @@ function buildHashedDataChunks(curriculum, distDir) {
   const grammarIndex = [];
   const seenVocab = new Set();
 
+  function cleanDistText(val) {
+    if (typeof val !== 'string' || !val) return val || '';
+    return val
+      .replace(/\s*\u2014\s*/g, ' · ')
+      .replace(/\s+\u2013\s+/g, ' · ');
+  }
+
   // Load optional vocab image/diagram manifest if generated (P5)
   const imgManifestPath = path.join(ROOT, 'data', 'vocab-images-manifest.json');
   const imgByVid = {};
@@ -99,9 +106,9 @@ function buildHashedDataChunks(curriculum, distDir) {
           kind: 'diagram',
           diagram: {
             archetype: dObj.archetype || '',
-            leftLabel: dObj.leftLabel || '',
-            rightLabel: dObj.rightLabel || '',
-            visualHint: dObj.visualHint || ''
+            leftLabel: cleanDistText(dObj.leftLabel),
+            rightLabel: cleanDistText(dObj.rightLabel),
+            visualHint: cleanDistText(dObj.visualHint)
           }
         };
         if (info.concept && typeof info.concept === 'object') {
@@ -109,7 +116,7 @@ function buildHashedDataChunks(curriculum, distDir) {
             category: info.concept.category || '',
             accentTone: info.concept.accentTone || '',
             iconKey: info.concept.iconKey || '',
-            collocation: info.concept.collocation || ''
+            collocation: cleanDistText(info.concept.collocation)
           };
         }
       } else if (info.file && (!info.kind || info.kind === 'photo')) {
@@ -125,8 +132,8 @@ function buildHashedDataChunks(curriculum, distDir) {
           imgByVid[vid] = {
             kind: 'photo',
             img: relUrl,
-            imgAlt: info.alt || info.en || '',
-            imgCredit: info.credit || info.author || '',
+            imgAlt: cleanDistText(info.alt || info.en),
+            imgCredit: cleanDistText(info.credit || info.author),
             imgLicense: info.license || '',
             imgSource: info.source || '',
             imgSourceUrl: info.sourceUrl || ''
@@ -139,7 +146,7 @@ function buildHashedDataChunks(curriculum, distDir) {
             category: info.concept.category || '',
             accentTone: info.concept.accentTone || '',
             iconKey: info.concept.iconKey || '',
-            collocation: info.concept.collocation || ''
+            collocation: cleanDistText(info.concept.collocation)
           }
         };
       }
@@ -189,6 +196,7 @@ function buildHashedDataChunks(curriculum, distDir) {
       reviewOfDay: d.reviewOfDay || null,
       estimatedMinutes: d.estimatedMinutes || 25,
       title: d.title,
+      titleShort: d.titleShort || d.title,
       titleEn: d.titleEn || '',
       dailyGoal: d.dailyGoal || '',
       grammarPoint: (d.grammar && d.grammar.point) || '',
@@ -197,6 +205,7 @@ function buildHashedDataChunks(curriculum, distDir) {
         : dayObj.vocab.length,
       dialogueLines: d.dialogue && Array.isArray(d.dialogue.lines) ? d.dialogue.lines.length : 0,
       questionCount: qCount,
+      practiceCoreCount: Array.isArray(d.practiceCoreQids) ? d.practiceCoreQids.length : qCount,
       file: relPath
     });
 
@@ -211,6 +220,7 @@ function buildHashedDataChunks(curriculum, distDir) {
           day: d.day,
           cefr: d.cefr,
           stage: d.stage,
+          tier: v.tier || 'core',
           en: v.en,
           pos: v.pos || '',
           ipa: v.ipa || '',
@@ -244,6 +254,7 @@ function buildHashedDataChunks(curriculum, distDir) {
         cefr: d.cefr,
         stage: d.stage,
         title: d.title,
+        titleShort: d.titleShort || d.title,
         titleEn: d.titleEn || '',
         point: d.grammar.point,
         explanation: d.grammar.explanation || '',
@@ -276,12 +287,25 @@ function buildHashedDataChunks(curriculum, distDir) {
     fs.writeFileSync(path.join(distDir, legacyMapRel), legacyRaw, 'utf8');
   }
 
+  // v9 semantic QID revision registry (embedded in index.<hash>.json + hashed standalone chunk)
+  let qidRevisionsRel = null;
+  let qidRevisionsObj = {};
+  const qidRevSrc = path.join(ROOT, 'data', 'qid-revisions.json');
+  if (fs.existsSync(qidRevSrc)) {
+    const qidRevRaw = fs.readFileSync(qidRevSrc, 'utf8');
+    qidRevisionsObj = JSON.parse(qidRevRaw);
+    const qidRevHash = sha8(Buffer.from(qidRevRaw, 'utf8'));
+    qidRevisionsRel = `data/qid-revisions.${qidRevHash}.json`;
+    fs.writeFileSync(path.join(distDir, qidRevisionsRel), qidRevRaw, 'utf8');
+  }
+
   // Compute aggregate buildId over all generated data chunks
   const buildHash = crypto.createHash('sha256');
   buildHash.update(JSON.stringify(dayFileMap));
   buildHash.update(vocabRel);
   buildHash.update(grammarRel);
   if (legacyMapRel) buildHash.update(legacyMapRel);
+  if (qidRevisionsRel) buildHash.update(qidRevisionsRel);
   const dataBuildId = buildHash.digest('hex').slice(0, 10);
 
   // Write index.<hash>.json
@@ -293,13 +317,16 @@ function buildHashedDataChunks(curriculum, distDir) {
       coreVocabCount: searchVocab.length,
       grammarTopicsCount: grammarIndex.length,
       illustratedVocabCount: Object.keys(mediaFileMap).length,
-      diagramVocabCount: Object.keys(diagramByVid).length
+      diagramVocabCount: Object.keys(diagramByVid).length,
+      qidRevisionCount: Object.keys(qidRevisionsObj).length
     },
     stages: curriculum.stages || [],
+    qidRevisions: qidRevisionsObj,
     files: {
       vocab: vocabRel,
       grammar: grammarRel,
       legacyIdMap: legacyMapRel,
+      qidRevisions: qidRevisionsRel,
       days: dayFileMap
     },
     days: daySummaries
@@ -315,6 +342,7 @@ function buildHashedDataChunks(curriculum, distDir) {
     vocabRel,
     grammarRel,
     legacyMapRel,
+    qidRevisionsRel,
     dayFiles: Object.values(dayFileMap),
     mediaCount: Object.keys(mediaFileMap).length,
     diagramCount: Object.keys(diagramByVid).length
@@ -411,7 +439,7 @@ function generateCloudflareHeaders(hasHashedAssets, allowMic) {
 }
 
 function generateServiceWorker(buildId, coreAssets, isHashedMode) {
-  return `/* Auto-generated by scripts/build-dist.js — BUILD_ID: ${buildId}
+  return `/* Auto-generated by scripts/build-dist.js - BUILD_ID: ${buildId}
  * Two-tier Offline PWA Service Worker:
  * 1) Core Atomic Cache (ela-core-${buildId}): fail-fast install with cache:'reload',
  *    waiting-state update lifecycle (no unconditional skipWaiting on updates).
@@ -756,6 +784,9 @@ function build() {
     dataInfo = buildHashedDataChunks(curriculum, DIST);
   } else {
     copyFileClean(path.join(ROOT, 'data', 'curriculum.js'), path.join(DIST, 'data', 'curriculum.js'));
+    if (fs.existsSync(path.join(ROOT, 'data', 'qid-revisions.json'))) {
+      copyFileClean(path.join(ROOT, 'data', 'qid-revisions.json'), path.join(DIST, 'data', 'qid-revisions.json'));
+    }
   }
 
   // 4. Copy & rewrite HTML pages + manifest.json

@@ -144,13 +144,44 @@
   }
 
   /* ==========================================================================
-   * 1. Pure Session-Aware Swipe -> SRS Rating Mapper (Opus §1.1)
+   * 1. Pure Session-Aware Swipe -> SRS Rating Mapper (Opus §1.1 & v9 P0-4)
    * ========================================================================== */
+  function hasZeroReviewCount(card) {
+    if (!card || typeof card !== 'object') return false;
+    if (card.isIntro === true) return true;
+    if (typeof card.reviewCount === 'number' && card.reviewCount === 0) return true;
+    if (card.record && typeof card.record === 'object' && typeof card.record.reviewCount === 'number' && card.record.reviewCount === 0) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasPositiveReviewCount(card) {
+    if (!card || typeof card !== 'object') return false;
+    if (typeof card.reviewCount === 'number' && card.reviewCount > 0) return true;
+    if (card.record && typeof card.record === 'object' && typeof card.record.reviewCount === 'number' && card.record.reviewCount > 0) {
+      return true;
+    }
+    return false;
+  }
+
+  function extractCardVocabFields(card) {
+    var src = (card && card.record && typeof card.record === 'object') ? card.record : (card || {});
+    return {
+      en: String(src.en || src.word || (card && (card.en || card.word)) || ''),
+      vi: String(src.vi || (card && card.vi) || ''),
+      pos: String(src.pos || ''),
+      ipa: String(src.ipa || ''),
+      example: String(src.example || src.ex || '')
+    };
+  }
+
   function mapSwipe(params) {
     var p = params && typeof params === 'object' ? params : {};
     var dir = p.dir;
-    var isIntro = !!(p.isIntro || p.mode === 'intro');
-    var isNewWord = !!p.isNewWord;
+    var zeroRev = (typeof p.reviewCount === 'number' && p.reviewCount === 0) || hasZeroReviewCount(p.card);
+    var isIntro = !!(p.isIntro || p.mode === 'intro' || zeroRev);
+    var isNewWord = !!(p.isNewWord || zeroRev);
     var lapsedThisSession = !!p.lapsedThisSession;
     var leftCount = Math.max(0, parseInt(p.leftCountThisSession, 10) || 0);
 
@@ -281,24 +312,31 @@
     };
     var shouldAutoSpeakFrontFn = typeof o.shouldAutoSpeakFront === 'function'
       ? o.shouldAutoSpeakFront
-      : function (_card, entry) { return !!(isIntro && entry.requeuedCount === 0); };
+      : function (_card, entry) { return !!((isIntro || (entry && entry.isIntroCard)) && entry.requeuedCount === 0); };
     var speakFn = typeof o.speak === 'function' ? o.speak : defaultSpeak;
+    var renderIntroFrontFn = typeof o.renderIntroFront === 'function' ? o.renderIntroFront : null;
     var renderFrontFn = typeof o.renderFront === 'function' ? o.renderFront : function (card) { return '<p class="srs-word">' + escapeHtml((card && (card.en || card.word)) || '') + '</p>'; };
     var renderBackFn = typeof o.renderBack === 'function' ? o.renderBack : function (card) { return '<p class="srs-vi">' + escapeHtml((card && card.vi) || '') + '</p>'; };
     var renderUnderFn = typeof o.renderUnder === 'function' ? o.renderUnder : null;
     var renderProgressFn = typeof o.renderProgress === 'function' ? o.renderProgress : null;
+    var onExposeCardFn = typeof o.onExposeCard === 'function' ? o.onExposeCard : null;
     var isActiveFn = typeof o.isActive === 'function' ? o.isActive : function () { return true; };
 
     var autoAudio = (typeof o.autoAudio === 'boolean') ? o.autoAudio : loadAutoAudioPref(isIntro);
     var userInteracted = false;
+    var exposedIds = {};
 
     function buildEntry(raw, idx) {
       if (raw && raw.__swipeEntry && raw.card !== undefined) {
+        var zeroRevEntry = hasZeroReviewCount(raw.card);
+        var posRevEntry = !zeroRevEntry && hasPositiveReviewCount(raw.card);
+        var forcedIntro = !!(zeroRevEntry || raw.isIntroCard || (isIntro && !posRevEntry && raw.isNewWord !== false));
         return {
           __swipeEntry: true,
           card: raw.card,
           id: raw.id || getCardIdFn(raw.card, idx),
-          isNewWord: !!raw.isNewWord,
+          isIntroCard: forcedIntro,
+          isNewWord: !!(zeroRevEntry || (raw.isNewWord !== undefined ? raw.isNewWord : forcedIntro)),
           box: typeof raw.box === 'number' ? raw.box : getBoxFn(raw.card),
           lapsedThisSession: !!raw.lapsedThisSession,
           leftCountThisSession: Math.max(0, parseInt(raw.leftCountThisSession, 10) || 0),
@@ -306,10 +344,13 @@
           cardLogged: !!raw.cardLogged
         };
       }
+      var unseenIntro = hasZeroReviewCount(raw);
+      var posRevRaw = !unseenIntro && hasPositiveReviewCount(raw);
       var entry = {
         __swipeEntry: true,
         card: raw,
         id: getCardIdFn(raw, idx),
+        isIntroCard: !!(unseenIntro || (isIntro && !posRevRaw)),
         isNewWord: false,
         box: 0,
         lapsedThisSession: false,
@@ -317,7 +358,7 @@
         requeuedCount: 0,
         cardLogged: false
       };
-      entry.isNewWord = !!isNewWordFn(raw, entry);
+      entry.isNewWord = !!(unseenIntro || isNewWordFn(raw, entry));
       entry.box = Math.max(0, parseInt(getBoxFn(raw, entry), 10) || 0);
       return entry;
     }
@@ -745,11 +786,18 @@
 
       var entry = queue[0];
       var nextEntry = queue.length > 1 ? queue[1] : null;
+      var isUnseenZeroRev = hasZeroReviewCount(entry.card) && (entry.requeuedCount || 0) === 0;
+      var posRevCard = !isUnseenZeroRev && hasPositiveReviewCount(entry.card);
+      var isCardIntro = !!(isUnseenZeroRev || (entry.isIntroCard && !posRevCard) || (isIntro && !posRevCard && entry.isNewWord));
+      entry.isIntroCard = isCardIntro;
+      if (isUnseenZeroRev) entry.isNewWord = true;
+      var showIntroFront = !!(isCardIntro && (entry.requeuedCount || 0) === 0);
       var allowFrontAudio = !!shouldAutoSpeakFrontFn(entry.card, entry);
       var needsActivationCue = !!(autoAudio && allowFrontAudio && !hasUserActivation());
 
       var ctx = {
         isIntro: isIntro,
+        isIntroCard: isCardIntro,
         isRequeued: entry.requeuedCount > 0,
         needsActivationCue: needsActivationCue,
         remaining: queue.length,
@@ -766,7 +814,27 @@
         underHtml = '<div class="swipe-card-under" aria-hidden="true">' + underInner + '</div>';
       }
 
-      var baseFrontHtml = renderFrontFn(entry.card, entry, ctx);
+      var baseFrontHtml = (showIntroFront && renderIntroFrontFn)
+        ? renderIntroFrontFn(entry.card, entry, ctx)
+        : renderFrontFn(entry.card, entry, ctx);
+
+      // Universal Opus P0-4 safeguard: ANY first-exposure card with reviewCount === 0 MUST show its Intro Face (never hidden-word recall)
+      if ((isUnseenZeroRev || (showIntroFront && !posRevCard)) && baseFrontHtml.indexOf('srs-word') === -1) {
+        var vf = extractCardVocabFields(entry.card);
+        if (vf.en) {
+          var metaBits = [];
+          if (vf.pos) metaBits.push(vf.pos);
+          if (vf.ipa) metaBits.push(vf.ipa);
+          baseFrontHtml +=
+            '<div class="swipe-face-copy">' +
+              '<p class="srs-word">' + escapeHtml(vf.en) + '</p>' +
+              (metaBits.length ? '<p class="meta-line">' + escapeHtml(metaBits.join(' · ')) + '</p>' : '') +
+              (vf.vi ? '<p class="srs-vi">' + escapeHtml(vf.vi) + '</p>' : '') +
+              (vf.example ? '<p class="vocab-example">"' + escapeHtml(vf.example) + '"</p>' : '') +
+            '</div>';
+        }
+      }
+
       var hasInlineAudioCue = baseFrontHtml.indexOf('data-swipe-activate-audio') !== -1 || baseFrontHtml.indexOf('data-speak') !== -1;
       var cueHtml = (needsActivationCue && !hasInlineAudioCue)
         ? '<button type="button" class="text-action swipe-activate-cue" data-swipe-activate-audio>Chạm để nghe</button>'
@@ -777,7 +845,7 @@
 
       stackEl.innerHTML =
         underHtml +
-        '<article class="swipe-card" tabindex="0" role="region" aria-label="Thẻ từ vựng. Nhấn Space để lật, mũi tên trái chưa nhớ, mũi tên phải đã nhớ">' +
+        '<article class="swipe-card" data-card-mode="' + (isCardIntro ? 'intro' : 'review') + '" tabindex="0" role="region" aria-label="Thẻ từ vựng. Nhấn Space để lật, mũi tên trái chưa nhớ, mũi tên phải đã nhớ">' +
           '<span class="swipe-stamp swipe-stamp-left" aria-hidden="true">Chưa nhớ · Hỏi lại</span>' +
           '<span class="swipe-stamp swipe-stamp-right" aria-hidden="true">Đã nhớ · Lên cấp</span>' +
           '<div class="swipe-flipper' + (isFlipped ? ' is-flipped' : '') + '">' +
@@ -796,6 +864,10 @@
       }
 
       syncFaceInert();
+      if (onExposeCardFn && !exposedIds[entry.id]) {
+        exposedIds[entry.id] = true;
+        try { onExposeCardFn(entry.card, entry); } catch (e) {}
+      }
       if (typeof o.onRenderCard === 'function' && cardEl) {
         o.onRenderCard(cardEl, entry.card, entry);
       }
@@ -886,8 +958,9 @@
       var entry = queue[0];
       var decision = mapSwipe({
         dir: dir,
-        isIntro: isIntro,
-        isNewWord: entry.isNewWord,
+        card: entry.card,
+        isIntro: !!(isIntro || entry.isIntroCard),
+        isNewWord: !!(entry.isNewWord || hasZeroReviewCount(entry.card)),
         lapsedThisSession: entry.lapsedThisSession,
         leftCountThisSession: entry.leftCountThisSession
       });

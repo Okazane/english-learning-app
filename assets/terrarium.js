@@ -40,12 +40,12 @@
   };
 
   var STAGE_CATALOG = [
-    { stage: 0, name: 'Hạt mầm',       nextMilestone: 1,    nextName: 'Mầm non' },
-    { stage: 1, name: 'Mầm non',       nextMilestone: 3,    nextName: 'Cây con' },
-    { stage: 2, name: 'Cây con',       nextMilestone: 7,    nextName: 'Cây ra nụ' },
-    { stage: 3, name: 'Cây ra nụ',     nextMilestone: 14,   nextName: 'Cây nở hoa' },
-    { stage: 4, name: 'Cây nở hoa',    nextMilestone: 30,   nextName: 'Cổ thụ rực rỡ' },
-    { stage: 5, name: 'Cổ thụ rực rỡ', nextMilestone: null, nextName: null }
+    { stage: 0, name: 'Hạt mầm',       minDays: 0,  nextMilestone: 1,    nextName: 'Mầm non' },
+    { stage: 1, name: 'Mầm non',       minDays: 1,  nextMilestone: 3,    nextName: 'Cây con' },
+    { stage: 2, name: 'Cây con',       minDays: 3,  nextMilestone: 7,    nextName: 'Cây ra nụ' },
+    { stage: 3, name: 'Cây ra nụ',     minDays: 7,  nextMilestone: 14,   nextName: 'Cây nở hoa' },
+    { stage: 4, name: 'Cây nở hoa',    minDays: 14, nextMilestone: 30,   nextName: 'Cổ thụ rực rỡ' },
+    { stage: 5, name: 'Cổ thụ rực rỡ', minDays: 30, nextMilestone: null, nextName: null }
   ];
 
   var SKY_LABELS = {
@@ -780,6 +780,19 @@
           '<circle cx="182.8" cy="126" r="0.8" fill="#FFFFFF" opacity="0.85"/>' +
         '</g>' +
 
+        // 3c. One-shot interactive tap dewdrop & botanical petal burst
+        '<g class="t-tap-burst" aria-hidden="true">' +
+          '<path class="t-burst-drop" d="M120 96 C117.5 100.5, 118.5 104, 121 104 C123.5 104, 124.5 100.5, 120 96 Z" fill="var(--t-water)"/>' +
+          '<path class="t-burst-drop" d="M201 94 C198.5 98.5, 199.5 102, 202 102 C204.5 102, 205.5 98.5, 201 94 Z" fill="var(--t-water)"/>' +
+          '<path class="t-burst-drop" d="M160 49 C158 53, 159 56, 161 56 C163 56, 164 53, 160 49 Z" fill="var(--t-water)"/>' +
+          '<ellipse class="t-burst-petal" cx="116" cy="128" rx="3.4" ry="1.9" transform="rotate(-24 116 128)" fill="var(--t-bloom-soft)"/>' +
+          '<ellipse class="t-burst-petal" cx="204" cy="124" rx="3.4" ry="1.9" transform="rotate(22 204 124)" fill="var(--t-bloom-main)"/>' +
+          '<ellipse class="t-burst-petal" cx="144" cy="60" rx="2.9" ry="1.7" transform="rotate(-14 144 60)" fill="var(--t-leaf-tip)"/>' +
+          '<ellipse class="t-burst-petal" cx="181" cy="61" rx="2.9" ry="1.7" transform="rotate(16 181 61)" fill="var(--t-bloom-soft)"/>' +
+          '<path class="t-burst-spark" d="M132 72 L133.4 75.6 L137 77 L133.4 78.4 L132 82 L130.6 78.4 L127 77 L130.6 75.6 Z" fill="#FFFFFF"/>' +
+          '<path class="t-burst-spark" d="M190 74 L191.2 77.2 L194.4 78.4 L191.2 79.6 L190 82.8 L188.8 79.6 L185.6 78.4 L188.8 77.2 Z" fill="#FFFFFF"/>' +
+        '</g>' +
+
         // 4. Crystal Glass Cloche Dome (zero gradients, crisp dual wall-hugging specular highlights & sculpted crown knob)
         '<g class="terrarium-dome-group" aria-hidden="true">' +
           '<path d="M92 184 L92 114 C92 58, 120 34, 160 34 C200 34, 228 58, 228 114 L228 184 Q160 194 92 184 Z" fill="var(--t-glass-fill)"/>' +
@@ -874,6 +887,13 @@
     syncPausedState(rec);
   }
 
+  function safeUnref(timerId) {
+    if (timerId && typeof timerId.unref === 'function') {
+      try { timerId.unref(); } catch (e) {}
+    }
+    return timerId;
+  }
+
   function triggerWateringPulse(containerEl, rec) {
     if (!containerEl || !containerEl.classList) return;
     if (rec.waterTimer) {
@@ -883,10 +903,257 @@
     containerEl.classList.remove('is-watering');
     try { void containerEl.offsetWidth; } catch (e) {}
     containerEl.classList.add('is-watering');
-    rec.waterTimer = setTimeout(function () {
+    rec.waterTimer = safeUnref(setTimeout(function () {
       rec.waterTimer = null;
       if (containerEl.classList) containerEl.classList.remove('is-watering');
-    }, 450);
+    }, 450));
+  }
+
+  function restoreDefaultHint(containerEl, rec) {
+    if (!containerEl || !containerEl.querySelector) return;
+    var hintEl = containerEl.querySelector('.terrarium-hint');
+    var stageLabelEl = containerEl.querySelector('.terrarium-stage-label');
+    var s = rec.lastState || {};
+    var totalDays = toNonNegInt(s.cumulativeDays);
+    var realInfo = getStageInfo(totalDays);
+    var vitality = resolveVitality(s);
+    var sky = normalizeSky(s.sky, s.now);
+    var weatherObj = (s.weather && typeof s.weather === 'object') ? s.weather : (rec.weather || readCachedWeatherSync() || makeFallbackWeather());
+    var weatherLabel = formatWeatherLabel(weatherObj, sky);
+
+    if (rec.previewStage !== null && rec.previewStage !== rec.realStage) {
+      var pCfg = STAGE_CATALOG[rec.previewStage] || STAGE_CATALOG[0];
+      var dayReq = pCfg.stage === 5 ? '30+ ngày học' : (pCfg.minDays + ' ngày học');
+      if (stageLabelEl) {
+        stageLabelEl.textContent = pCfg.name + ' · Xem trước';
+      }
+      if (hintEl) {
+        hintEl.textContent = 'Mốc cấp ' + pCfg.stage + '/5 · Mở khóa từ ' + dayReq;
+        if (hintEl.classList) hintEl.classList.remove('is-dry');
+      }
+      return;
+    }
+
+    if (stageLabelEl) {
+      stageLabelEl.textContent = realInfo.name + ' · ' + weatherLabel;
+    }
+    if (hintEl) {
+      if (vitality === 'dry') {
+        hintEl.textContent = 'Học 1 bài để tưới xanh lại cây';
+        if (hintEl.classList) hintEl.classList.add('is-dry');
+      } else {
+        hintEl.textContent = realInfo.caption;
+        if (hintEl.classList) hintEl.classList.remove('is-dry');
+      }
+    }
+  }
+
+  function buildBotanicalMicroNotes(rec) {
+    var s = rec.lastState || {};
+    var totalDays = toNonNegInt(s.cumulativeDays);
+    var info = getStageInfo(totalDays);
+    var vitality = resolveVitality(s);
+
+    if (vitality === 'dry') {
+      return [
+        'Đất hơi khô nhẹ · Học 1 bài hôm nay để tưới xanh lại cây nhé',
+        'Hạt sương đang chờ · Chỉ cần 1 bài học để cây tươi xanh trở lại',
+        'Khu vườn vẫn giữ nguyên mốc ' + info.name + ' · Không bao giờ mất tiến độ'
+      ];
+    }
+
+    var notes = [];
+    if (info.stage === 0) {
+      notes.push('Hạt mầm đang ngủ yên · Sẵn sàng nảy mầm ở bài đầu tiên');
+      notes.push('Mỗi ngày học là một giọt nước cho khu vườn nhỏ của bạn');
+      notes.push('Lồng kính đang ấm áp · Hoàn thành 1 bài để mọc Mầm non');
+    } else if (info.stage === 5) {
+      notes.push('Cổ thụ đang vươn tán · Khu vườn đã đồng hành ' + totalDays + ' ngày');
+      notes.push('Tán lá xanh mướt · Tiếp tục giữ nhịp học nhẹ mỗi ngày nhé');
+      notes.push('Ánh nắng dịu qua vòm kính · Bạn đã xây nền tảng rất bền bỉ');
+    } else {
+      notes.push('Lá non đang đón nắng · Còn ' + info.remainingDays + ' ngày nữa lên ' + STAGE_CATALOG[info.stage + 1].name);
+      notes.push('Lồng kính đang ẩm mát · Cây lớn lên từ từng ngày bạn học');
+      notes.push('Nhịp học đều đặn giúp rễ bám sâu và từ vựng nhớ lâu hơn');
+      notes.push('Chạm nhẹ lên vòm kính · Giọt sương buổi sáng đang đọng trên lá');
+    }
+    return notes;
+  }
+
+  function renderJourneyDrawer(containerEl, rec) {
+    if (!containerEl || !containerEl.querySelector) return;
+    var drawerEl = containerEl.querySelector('.terrarium-journey-drawer');
+    var toggleBtn = containerEl.querySelector('.terrarium-stages-toggle');
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', rec.drawerOpen ? 'true' : 'false');
+      toggleBtn.textContent = rec.drawerOpen ? 'Thu gọn 6 mốc' : '6 mốc cây';
+    }
+    if (!drawerEl) return;
+    drawerEl.hidden = !rec.drawerOpen;
+    if (!rec.drawerOpen) return;
+
+    var activeDisplayStage = rec.previewStage !== null ? rec.previewStage : rec.realStage;
+    var chipsHtml = STAGE_CATALOG.map(function (cfg) {
+      var isUnlocked = cfg.stage <= rec.realStage;
+      var isCurrentReal = cfg.stage === rec.realStage;
+      var isPreviewing = cfg.stage === activeDisplayStage;
+      var reqText = cfg.stage === 5 ? '30+ ngày' : (cfg.minDays + ' ngày');
+      var cls = 'terrarium-stage-chip';
+      if (isUnlocked) cls += ' is-unlocked';
+      if (isCurrentReal) cls += ' is-current-real';
+      if (isPreviewing) cls += ' is-previewing';
+      return (
+        '<button type="button" class="' + cls + '" data-preview-stage="' + cfg.stage + '" aria-pressed="' + (isPreviewing ? 'true' : 'false') + '">' +
+          '<span class="terrarium-chip-top">' +
+            '<span class="terrarium-chip-dot" aria-hidden="true"></span>' +
+            '<span class="terrarium-chip-name">' + escapeHtml(cfg.name) + '</span>' +
+          '</span>' +
+          '<span class="terrarium-chip-req tabular-num">' + escapeHtml(reqText) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    var isDifferentPreview = rec.previewStage !== null && rec.previewStage !== rec.realStage;
+    var footHtml = isDifferentPreview
+      ? '<div class="terrarium-drawer-foot">' +
+          '<button type="button" class="terrarium-preview-reset">Quay lại cây của bạn</button>' +
+        '</div>'
+      : '';
+
+    drawerEl.innerHTML =
+      '<div class="terrarium-journey-grid" role="group" aria-label="Xem trước 6 giai đoạn phát triển của cây">' +
+        chipsHtml +
+      '</div>' +
+      footHtml;
+  }
+
+  function syncDisplayedStage(containerEl, rec) {
+    if (!containerEl) return;
+    var displayStage = rec.previewStage !== null ? rec.previewStage : rec.realStage;
+    containerEl.setAttribute('data-stage', String(displayStage));
+    if (rec.previewStage !== null && rec.previewStage !== rec.realStage) {
+      containerEl.setAttribute('data-previewing', '1');
+    } else {
+      containerEl.removeAttribute('data-previewing');
+    }
+    var bananaSrc = resolveBananaSrc(displayStage);
+    if (bananaSrc) {
+      containerEl.setAttribute('data-banana', '1');
+    } else {
+      containerEl.removeAttribute('data-banana');
+    }
+    var sceneEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-scene') : null;
+    if (sceneEl && typeof sceneEl.querySelector === 'function') {
+      var existingImg = typeof sceneEl.querySelector === 'function' ? sceneEl.querySelector('.terrarium-banana-img') : null;
+      if (bananaSrc) {
+        if (!existingImg && containerEl.ownerDocument && containerEl.ownerDocument.createElement) {
+          existingImg = containerEl.ownerDocument.createElement('img');
+          existingImg.className = 'terrarium-banana-img';
+          existingImg.setAttribute('alt', '');
+          existingImg.setAttribute('decoding', 'async');
+          sceneEl.appendChild(existingImg);
+        }
+        if (existingImg) existingImg.setAttribute('src', bananaSrc);
+      } else if (existingImg && existingImg.parentNode) {
+        existingImg.parentNode.removeChild(existingImg);
+      }
+    }
+    restoreDefaultHint(containerEl, rec);
+    renderJourneyDrawer(containerEl, rec);
+  }
+
+  function triggerTapReaction(containerEl, rec, opts) {
+    if (!containerEl) return;
+    var o = opts || {};
+    if (rec.tapTimer) {
+      clearTimeout(rec.tapTimer);
+      rec.tapTimer = null;
+    }
+    if (rec.hintTimer) {
+      clearTimeout(rec.hintTimer);
+      rec.hintTimer = null;
+    }
+
+    if (containerEl.classList) {
+      containerEl.classList.remove('is-tapped');
+    }
+    containerEl.removeAttribute('data-react');
+    try { void containerEl.offsetWidth; } catch (e) {}
+    if (containerEl.classList) {
+      containerEl.classList.add('is-tapped');
+    }
+    containerEl.setAttribute('data-react', 'pulse');
+
+    rec.tapTimer = safeUnref(setTimeout(function () {
+      rec.tapTimer = null;
+      if (containerEl.classList) containerEl.classList.remove('is-tapped');
+      containerEl.removeAttribute('data-react');
+    }, 760));
+
+    if (!o.keepPreviewNote) {
+      var hintEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-hint') : null;
+      if (hintEl) {
+        var notes = buildBotanicalMicroNotes(rec);
+        var note = notes[rec.tapCount % notes.length];
+        rec.tapCount++;
+        hintEl.textContent = note;
+        if (hintEl.classList) hintEl.classList.remove('is-dry');
+      }
+      rec.hintTimer = safeUnref(setTimeout(function () {
+        rec.hintTimer = null;
+        restoreDefaultHint(containerEl, rec);
+      }, 2800));
+    }
+  }
+
+  function bindInteractiveEvents(containerEl, rec) {
+    if (!containerEl || typeof containerEl.addEventListener !== 'function') return;
+    var sceneEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-scene') : null;
+    if (sceneEl && typeof sceneEl.addEventListener === 'function') {
+      sceneEl.addEventListener('click', function () {
+        triggerTapReaction(containerEl, rec);
+      });
+      sceneEl.addEventListener('keydown', function (ev) {
+        if (!ev) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          triggerTapReaction(containerEl, rec);
+        }
+      });
+    }
+
+    containerEl.addEventListener('click', function (ev) {
+      var target = ev && ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+
+      var toggleBtn = target.closest('.terrarium-stages-toggle');
+      if (toggleBtn) {
+        rec.drawerOpen = !rec.drawerOpen;
+        renderJourneyDrawer(containerEl, rec);
+        return;
+      }
+
+      var chipBtn = target.closest('[data-preview-stage]');
+      if (chipBtn) {
+        var picked = parseInt(chipBtn.getAttribute('data-preview-stage'), 10);
+        if (!(picked >= 0 && picked <= 5)) return;
+        if (rec.previewStage === picked || (rec.previewStage === null && picked === rec.realStage)) {
+          rec.previewStage = null;
+        } else {
+          rec.previewStage = picked;
+        }
+        syncDisplayedStage(containerEl, rec);
+        triggerTapReaction(containerEl, rec, { keepPreviewNote: rec.previewStage !== null && rec.previewStage !== rec.realStage });
+        return;
+      }
+
+      var resetBtn = target.closest('.terrarium-preview-reset');
+      if (resetBtn) {
+        rec.previewStage = null;
+        syncDisplayedStage(containerEl, rec);
+        triggerTapReaction(containerEl, rec, { keepPreviewNote: false });
+      }
+    });
   }
 
   function applyStateToDom(containerEl, rec, state) {
@@ -900,16 +1167,28 @@
     var weatherCond = normalizeWeatherCondition(weatherObj.condition);
     var weatherLabel = formatWeatherLabel(weatherObj, sky);
     var milestone = milestoneForDays(totalDays);
-    var bananaSrc = resolveBananaSrc(stage);
 
     rec.lastState = s;
+    rec.realState = s;
+    rec.realStage = stage;
     rec.weather = weatherObj;
+    if (s.celebrate) {
+      rec.previewStage = null;
+    }
 
-    containerEl.setAttribute('data-stage', String(stage));
+    var displayStage = rec.previewStage !== null ? rec.previewStage : stage;
+    var bananaSrc = resolveBananaSrc(displayStage);
+
+    containerEl.setAttribute('data-stage', String(displayStage));
     containerEl.setAttribute('data-vitality', vitality);
     containerEl.setAttribute('data-sky', sky);
     containerEl.setAttribute('data-weather', weatherCond);
     containerEl.setAttribute('data-milestone', milestone);
+    if (rec.previewStage !== null && rec.previewStage !== rec.realStage) {
+      containerEl.setAttribute('data-previewing', '1');
+    } else {
+      containerEl.removeAttribute('data-previewing');
+    }
     if (bananaSrc) {
       containerEl.setAttribute('data-banana', '1');
     } else {
@@ -918,13 +1197,13 @@
 
     var sceneEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-scene') : null;
     if (sceneEl) {
-      var aria = 'Lồng kính thực vật: ' + stageInfo.name + ' (giai đoạn ' + stage + ')';
+      var aria = 'Chạm vào lồng kính cây xanh để tương tác: ' + stageInfo.name + ' (giai đoạn ' + stage + ')';
       if (stage > 0) aria += ', ' + totalDays + ' ngày học';
       if (vitality === 'dry') aria += ', cây hơi khô, học 1 bài để tưới xanh lại cây';
       aria += ', ' + weatherLabel;
       sceneEl.setAttribute('aria-label', aria);
 
-      var existingImg = sceneEl.querySelector('.terrarium-banana-img');
+      var existingImg = typeof sceneEl.querySelector === 'function' ? sceneEl.querySelector('.terrarium-banana-img') : null;
       if (bananaSrc) {
         if (!existingImg && containerEl.ownerDocument && containerEl.ownerDocument.createElement) {
           existingImg = containerEl.ownerDocument.createElement('img');
@@ -939,21 +1218,8 @@
       }
     }
 
-    var stageLabelEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-stage-label') : null;
-    if (stageLabelEl) {
-      stageLabelEl.textContent = stageInfo.name + ' · ' + weatherLabel;
-    }
-
-    var hintEl = containerEl.querySelector ? containerEl.querySelector('.terrarium-hint') : null;
-    if (hintEl) {
-      if (vitality === 'dry') {
-        hintEl.textContent = 'Học 1 bài để tưới xanh lại cây';
-        if (hintEl.classList) hintEl.classList.add('is-dry');
-      } else {
-        hintEl.textContent = stageInfo.caption;
-        if (hintEl.classList) hintEl.classList.remove('is-dry');
-      }
-    }
+    restoreDefaultHint(containerEl, rec);
+    renderJourneyDrawer(containerEl, rec);
 
     if (s.celebrate) {
       triggerWateringPulse(containerEl, rec);
@@ -993,6 +1259,13 @@
         visible: true,
         observer: null,
         waterTimer: null,
+        tapTimer: null,
+        hintTimer: null,
+        tapCount: 0,
+        drawerOpen: false,
+        previewStage: null,
+        realStage: 0,
+        realState: null,
         weather: null,
         weatherRequested: false,
         weatherToken: 0,
@@ -1005,15 +1278,20 @@
         : (containerEl.className ? containerEl.className + ' terrarium-stage' : 'terrarium-stage');
 
       containerEl.innerHTML =
-        '<div class="terrarium-scene" role="img" aria-label="Lồng kính thực vật">' +
+        '<div class="terrarium-scene" role="button" tabindex="0" aria-label="Chạm vào lồng kính cây xanh để tương tác">' +
           buildSceneSvg() +
         '</div>' +
         '<div class="terrarium-meta-bar">' +
-          '<span class="terrarium-stage-label"></span>' +
-          '<span class="terrarium-hint"></span>' +
-        '</div>';
+          '<div class="terrarium-meta-copy">' +
+            '<span class="terrarium-stage-label"></span>' +
+            '<span class="terrarium-hint"></span>' +
+          '</div>' +
+          '<button type="button" class="terrarium-stages-toggle" aria-expanded="false">6 mốc cây</button>' +
+        '</div>' +
+        '<div class="terrarium-journey-drawer" hidden></div>';
 
       attachObservers(containerEl, rec);
+      bindInteractiveEvents(containerEl, rec);
     }
 
     applyStateToDom(containerEl, rec, state);
@@ -1034,6 +1312,7 @@
   }
 
   return {
+    STAGE_CATALOG: STAGE_CATALOG.slice(),
     stageForDays: stageForDays,
     getStageInfo: getStageInfo,
     getSkyPeriod: getSkyPeriod,

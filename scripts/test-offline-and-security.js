@@ -516,10 +516,12 @@ while ((fm = fontUrlRe.exec(fontsCss)) !== null) {
 }
 const loraFonts = [...referencedFonts].filter(f => f.startsWith('lora-'));
 const interFonts = [...referencedFonts].filter(f => f.startsWith('inter-'));
+const bvpFonts = [...referencedFonts].filter(f => f.startsWith('be-vietnam-pro-'));
 const srcDiskFonts = fs.readdirSync(path.join(ROOT, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
-assert(referencedFonts.size === 27, `Expected 27 active self-hosted .woff2 subset files in fonts.css (15 Inter + 12 Lora), got ${referencedFonts.size}`);
+assert(referencedFonts.size === 30, `Expected 30 active self-hosted .woff2 subset files in fonts.css (15 Be Vietnam Pro + 15 Inter), got ${referencedFonts.size}`);
+assert(bvpFonts.length === 15, `Expected 15 self-hosted Be Vietnam Pro .woff2 subsets in fonts.css, got ${bvpFonts.length}`);
 assert(interFonts.length === 15, `Expected 15 self-hosted Inter .woff2 subsets in fonts.css, got ${interFonts.length}`);
-assert(loraFonts.length === 12, `Expected 12 self-hosted Lora serif .woff2 subsets in fonts.css, got ${loraFonts.length}`);
+assert(loraFonts.length === 0, `Expected 0 active Lora serif .woff2 subsets in v9 fonts.css, got ${loraFonts.length}`);
 assert(srcDiskFonts.length === 51, `Source assets/fonts/ preserves all 51 tracked .woff2 files (0 deletions, got ${srcDiskFonts.length})`);
 
 // Zero-AI-Slop CSS & UI copy checks (no gradients, no backdrop-filter, no decorative emoji clutter)
@@ -739,8 +741,9 @@ assert(swDayChunks.length === 180, `dist/sw.js CORE_ASSETS includes all 180 hash
 const diskFonts = fs.readdirSync(path.join(DIST, 'assets/fonts')).filter(f => f.endsWith('.woff2'));
 const distLoraFonts = diskFonts.filter(f => f.startsWith('lora-'));
 const distInterFonts = diskFonts.filter(f => f.startsWith('inter-'));
-assert(diskFonts.length === 27 && distInterFonts.length === 15 && distLoraFonts.length === 12, `dist/assets/fonts/ contains exact 27 active .woff2 files (15 Inter + 12 Lora, got ${diskFonts.length}, inter=${distInterFonts.length}, lora=${distLoraFonts.length})`);
-assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts (incl. Lora)`);
+const distBvpFonts = diskFonts.filter(f => f.startsWith('be-vietnam-pro-'));
+assert(diskFonts.length === 30 && distBvpFonts.length === 15 && distInterFonts.length === 15 && distLoraFonts.length === 0, `dist/assets/fonts/ contains exact 30 active .woff2 files (15 Be Vietnam Pro + 15 Inter, got ${diskFonts.length}, bvp=${distBvpFonts.length}, inter=${distInterFonts.length}, lora=${distLoraFonts.length})`);
+assert(diskFonts.every(df => distCoreAssets.includes('assets/fonts/' + df)), `dist/sw.js CORE_ASSETS includes all ${diskFonts.length} self-hosted .woff2 fonts (Be Vietnam Pro + Inter)`);
 
 /* --------------------------------------------------------------------------
  * 6. Vocabulary Image Manifest & WebP Asset Integrity
@@ -1644,16 +1647,20 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
     const sDone = dbDone.resolveTodayState(days, stages, passDateStr);
     assert(sDone && sDone.state === 'DONE_TODAY' && sDone.completedTodayDay === 1 && sDone.day && sDone.day.day === 1, `resolveTodayState on pass day -> DONE_TODAY Day 1 (got ${sDone && sDone.state}, completedTodayDay=${sDone && sDone.completedTodayDay})`);
 
-    // State 4: WARMUP on next calendar day when due SRS > 0
+    // State 4: WARMUP on next calendar day when due SRS >= WARMUP_MIN_DUE (3)
     const sWarm = dbDone.resolveTodayState(days, stages, tomorrowStr);
     assert(sWarm && sWarm.state === 'READY' && sWarm.day && sWarm.day.day === 2, `resolveTodayState next day with 0 due -> READY Day 2 (got ${sWarm && sWarm.state} day=${sWarm && sWarm.day && sWarm.day.day})`);
     dbDone.reviewVocabCard({ word: 'craft kit', en: 'craft kit', vi: 'bộ làm thủ công', day: 1 }, 1, { today: passDateStr });
+    const sWarmFolded = dbDone.resolveTodayState(days, stages, tomorrowStr);
+    assert(sWarmFolded && sWarmFolded.state === 'READY' && sWarmFolded.dueSummary && sWarmFolded.dueSummary.totalDue === 1, `resolveTodayState next day with 1 due card (< WARMUP_MIN_DUE=3) folds silently into READY (got ${sWarmFolded && sWarmFolded.state})`);
+    dbDone.reviewVocabCard({ word: 'leisure activity', en: 'leisure activity', vi: 'hoạt động rảnh rỗi', day: 1 }, 1, { today: passDateStr });
+    dbDone.reviewVocabCard({ word: 'board game', en: 'board game', vi: 'trò chơi bàn cờ', day: 1 }, 1, { today: passDateStr });
     const sWarm2 = dbDone.resolveTodayState(days, stages, tomorrowStr);
-    assert(sWarm2 && sWarm2.state === 'WARMUP' && sWarm2.dueSummary && sWarm2.dueSummary.totalDue >= 1, `resolveTodayState next day with due cards -> WARMUP (got ${sWarm2 && sWarm2.state})`);
+    assert(sWarm2 && sWarm2.state === 'WARMUP' && sWarm2.dueSummary && sWarm2.dueSummary.totalDue >= 3, `resolveTodayState next day with >= 3 due cards -> WARMUP (got ${sWarm2 && sWarm2.state}, due=${sWarm2 && sWarm2.dueSummary && sWarm2.dueSummary.totalDue})`);
 
     // Telemetry: getVocabBoxDistribution & getWeeklyCadence & backup round-trip
     const distBox = dbDone.getVocabBoxDistribution();
-    assert(distBox && Array.isArray(distBox.counts) && distBox.counts.length === 5 && distBox.totalTracked === 1, `getVocabBoxDistribution returns 5-box counts (totalTracked=${distBox && distBox.totalTracked})`);
+    assert(distBox && Array.isArray(distBox.counts) && distBox.counts.length === 5 && distBox.totalTracked === 3, `getVocabBoxDistribution returns 5-box counts (totalTracked=${distBox && distBox.totalTracked})`);
     const week = dbDone.getWeeklyCadence(passDateStr);
     assert(Array.isArray(week) && week.length === 7 && week[0].label === 'T2' && week[6].label === 'CN', `getWeeklyCadence returns 7 Mon-Sun entries T2..CN`);
 
@@ -2124,8 +2131,8 @@ assert(typeof EngAudio.getAvailableAccents === 'function' && typeof EngRecorder.
     const rootCss = rootBlockMatch ? rootBlockMatch[1] : '';
     const darkCss = darkBlockMatch ? darkBlockMatch[1] : '';
 
-    assert(/--bg\s*:\s*#F2F5F8\b/i.test(rootCss), 'assets/style.css :root enforces Architectural Stone --bg: #F2F5F8');
-    assert(/--bg\s*:\s*#0A111F\b/i.test(darkCss), 'assets/style.css [data-theme="dark"] enforces Deep Marine Ink --bg: #0A111F');
+    assert(/--bg\s*:\s*#F6F4EC\b/i.test(rootCss), 'assets/style.css :root enforces Warm Sunlit Paper --bg: #F6F4EC');
+    assert(/--bg\s*:\s*#111521\b/i.test(darkCss), 'assets/style.css [data-theme="dark"] enforces Warm Twilight Ink --bg: #111521');
     assert(/--container\s*:\s*1360px\b/i.test(rootCss), 'assets/style.css :root enforces --container: 1360px');
 
     const gradientHits = styleClean.match(/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi) || [];

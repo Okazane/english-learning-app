@@ -47,6 +47,11 @@
   var TOTAL_DAYS = 180;
   var D = null;
   var SKIP_STAGE = 0;
+  var ALL_DAY_VOCAB = [];
+  var CORE_VOCAB = [];
+  var EXTENDED_VOCAB = [];
+  var activeVocabTier = 'core';
+  var isDebriefEvenDay = false;
   var VOCAB_ITEMS = [];
   var VOCAB_BY_WORD = {};
   var VOCAB_BY_VID = {};
@@ -104,6 +109,17 @@
   var EX = { mc: [], fill: [], build: [], trans: [], review: [] };
   var compactScope = false;
   var practiceMode = 'guided';
+  var focusView = 'focus';
+  var flatQuestions = [];
+  var focusCursor = 0;
+  var skippedQids = new Set();
+  var deferredLoopActive = false;
+  var victoryOpen = false;
+  var comboCount = 0;
+  var maxCombo = 0;
+  var lastSubmitStats = null;
+  var examStarted = false;
+  var examSelectedScope = 'standard';
   var buildState = [];
   var firstAttempt = {};
   var latestAttempt = {};
@@ -187,6 +203,56 @@
     if (!text) return;
     stopDialogue();
     if (AUDIO && typeof AUDIO.speak === 'function') AUDIO.speak(stripHtml(text));
+  }
+
+  function stampStageOnDom(stageNum) {
+    var st = Math.max(1, Math.min(6, parseInt(stageNum, 10) || 1));
+    if (document.documentElement) document.documentElement.setAttribute('data-stage', String(st));
+    if (document.body) document.body.setAttribute('data-stage', String(st));
+    try { localStorage.setItem('ela_last_stage_v1', String(st)); } catch (e) {}
+  }
+
+  function setHiddenAndInert(el, hide) {
+    if (!el) return;
+    var h = !!hide;
+    el.hidden = h;
+    try { el.inert = h; } catch (e) {}
+    if (h && typeof el.setAttribute === 'function') el.setAttribute('inert', '');
+    else if (!h && typeof el.removeAttribute === 'function') el.removeAttribute('inert');
+  }
+
+  function pureEnglishSpeakText(rawEn) {
+    var plain = stripHtml(rawEn || '').trim();
+    var colonIdx = plain.indexOf(':');
+    if (colonIdx > 0 && colonIdx < 42) {
+      var prefix = plain.slice(0, colonIdx);
+      if (/[\u00C0-\u1EF9]/.test(prefix)) {
+        plain = plain.slice(colonIdx + 1).trim();
+      }
+    }
+    return plain;
+  }
+
+  function speakerAvatar(name) {
+    var raw = String(name || '').trim();
+    if (!raw) return 'A';
+    var parts = raw.split(/\s+/).map(function (p) {
+      return p.replace(/[^A-Za-z0-9\u00C0-\u1EF9]/g, '');
+    }).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+    }
+    var word = parts[0] || 'A';
+    return word.length >= 2
+      ? (word.charAt(0).toUpperCase() + word.charAt(1).toLowerCase())
+      : word.charAt(0).toUpperCase();
+  }
+
+  function speakerTone(name, speakerIdx) {
+    var s = String(name || '');
+    var h = 0;
+    for (var i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+    return String(((h + (speakerIdx || 0)) % 6) + 1);
   }
 
   function getSwipeDeck() {
@@ -755,6 +821,11 @@
     document.documentElement.setAttribute('data-theme', theme);
     var btn = $('theme-toggle');
     if (btn) btn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+    var moreMenu = $('lesson-more-menu');
+    if (moreMenu) {
+      var lbl = moreMenu.querySelector('[data-more-theme-label]');
+      if (lbl) lbl.textContent = theme === 'dark' ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối';
+    }
   }
   function applyFontSize(fs) {
     var size = (fs === 'sm' || fs === 'lg') ? fs : 'md';
@@ -861,23 +932,74 @@
   }
 
   /* ---------- Header, Bookmark & Cheat Sheet ---------- */
+  function updateHeaderProgress() {
+    var fill = $('lesson-header-progress-fill');
+    if (!fill || !fill.style || typeof fill.style.setProperty !== 'function' || !D) return;
+    var avail = availableTabs();
+    var doneSteps = getMergedLessonSteps();
+    var pct = 0;
+    if (submitted) {
+      pct = 100;
+    } else if (activeTab === 'practice') {
+      var totalQ = totalQuestions();
+      if (totalQ > 0) {
+        var doneQ = (practiceMode === 'guided')
+          ? flatQuestions.filter(function (it) { return !!checkedMap[it.qidStr]; }).length
+          : countAnswered();
+        var prevStepsRatio = Math.max(0, avail.indexOf('practice')) / Math.max(1, avail.length);
+        var practiceWeight = 1 / Math.max(1, avail.length);
+        pct = Math.round((prevStepsRatio + (doneQ / totalQ) * practiceWeight) * 100);
+      }
+    } else if (avail.length > 0) {
+      var doneCnt = avail.filter(function (t) { return !!doneSteps[t]; }).length;
+      var activeRatio = Math.max(0, avail.indexOf(activeTab)) / avail.length;
+      pct = Math.round(Math.max(doneCnt / avail.length, activeRatio * 0.85) * 100);
+    }
+    pct = Math.max(0, Math.min(100, pct));
+    fill.style.setProperty('--p', pct + '%');
+  }
+
+  function closeMoreMenu(restoreFocus) {
+    var menu = $('lesson-more-menu');
+    var btn = $('lesson-more-btn');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && typeof btn.focus === 'function') {
+        try { btn.focus(); } catch (e) {}
+      }
+    }
+  }
+
   function renderHeader() {
     var back = $('back-to-roadmap');
     if (back) back.setAttribute('href', homeHref('/roadmap'));
 
-    var subParts = ['Ngày ' + pad2(D.day), D.cefr];
-    if (SKIP_STAGE) subParts.push('Vượt giai đoạn ' + SKIP_STAGE);
-    else if (D.isExam) subParts.push('Bài thi cột mốc');
-    else if (D.isPractice) subParts.push('Ôn ngày ' + pad2(D.reviewOfDay || (D.day - 1)));
+    var dayLabelParts = ['Ngày ' + pad2(D.day), D.cefr];
+    if (SKIP_STAGE) dayLabelParts.push('Vượt chặng ' + SKIP_STAGE);
+    else if (D.isExam) dayLabelParts.push('Thi cột mốc');
+    else if (isDebriefEvenDay) dayLabelParts.push('Tổng kết đề ' + pad2(D.reviewOfDay || (D.day - 1)));
+    else if (D.isPractice) dayLabelParts.push('Ôn ngày ' + pad2(D.reviewOfDay || (D.day - 1)));
+
+    var subParts = dayLabelParts.slice();
     if (D.titleEn) subParts.push(D.titleEn);
 
-    setText('lesson-title', D.title || '');
+    setText('lesson-day-label', dayLabelParts.join(' · '));
+    var shortTitle = D.titleShort || D.title || '';
+    var titleEl = $('lesson-title');
+    if (titleEl) {
+      titleEl.textContent = shortTitle;
+      titleEl.setAttribute('title', D.title || shortTitle);
+    }
+    setText('lesson-sheet-title', D.title || shortTitle);
     setText('lesson-sub', subParts.join(' · '));
     document.title = 'Ngày ' + pad2(D.day) + ' | ' + (D.title || '') + ' | English Learning App';
 
     renderScoreBadge();
     renderDayBookmark();
     syncCheatSheetAvailability();
+    updateHeaderProgress();
   }
 
   function renderScoreBadge() {
@@ -891,11 +1013,17 @@
 
   function renderDayBookmark() {
     var btn = $('day-bookmark-btn');
-    if (!btn || !D) return;
-    var on = DB.isBookmarked('day', String(D.day));
-    btn.classList.toggle('is-active', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.innerHTML = icon(on ? 'bookmark-fill' : 'bookmark', 'icon-sm');
+    var on = D ? DB.isBookmarked('day', String(D.day)) : false;
+    if (btn && D) {
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.innerHTML = icon(on ? 'bookmark-fill' : 'bookmark', 'icon-sm');
+    }
+    var moreMenu = $('lesson-more-menu');
+    if (moreMenu) {
+      var lbl = moreMenu.querySelector('[data-more-bookmark-label]');
+      if (lbl) lbl.textContent = on ? 'Bỏ đánh dấu bài học' : 'Đánh dấu bài học';
+    }
   }
 
   function syncCheatSheetAvailability() {
@@ -905,6 +1033,14 @@
     if (btn) {
       btn.hidden = disable;
       btn.disabled = disable;
+    }
+    var moreMenu = $('lesson-more-menu');
+    if (moreMenu) {
+      var csProxy = moreMenu.querySelector('[data-more-action="cheat-sheet"]');
+      if (csProxy) {
+        csProxy.hidden = disable;
+        csProxy.disabled = disable;
+      }
     }
     if (disable && modal && !modal.hidden) closeModal(modal);
   }
@@ -1012,11 +1148,50 @@
         trapModalFocus(csModal, ev);
       }
     });
+
+    var moreBtn = $('lesson-more-btn');
+    var moreMenu = $('lesson-more-menu');
+    if (moreBtn && moreMenu) {
+      moreBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var openNext = moreMenu.hidden;
+        moreMenu.hidden = !openNext;
+        moreBtn.setAttribute('aria-expanded', openNext ? 'true' : 'false');
+      });
+      moreMenu.addEventListener('click', function (ev) {
+        var actBtn = closest(ev.target, '[data-more-action]');
+        if (!actBtn) return;
+        var act = actBtn.getAttribute('data-more-action');
+        closeMoreMenu(false);
+        if (act === 'cheat-sheet') {
+          var csTarget = $('open-cheat-sheet-btn');
+          if (csTarget && !csTarget.disabled) csTarget.click();
+        } else if (act === 'bookmark') {
+          var bmTarget = $('day-bookmark-btn');
+          if (bmTarget) bmTarget.click();
+        } else if (act === 'theme') {
+          var thTarget = $('theme-toggle');
+          if (thTarget) thTarget.click();
+        }
+      });
+      document.addEventListener('click', function (ev) {
+        if (moreMenu.hidden) return;
+        if (closest(ev.target, '#lesson-more-menu') || closest(ev.target, '#lesson-more-btn')) return;
+        closeMoreMenu(false);
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !moreMenu.hidden) {
+          ev.preventDefault();
+          closeMoreMenu(true);
+        }
+      });
+    }
   }
 
   /* ---------- Sticky 4-Step Stepper & Local Step Progress ---------- */
   function availableTabs() {
     return TAB_ORDER.filter(function (t) {
+      if (t === 'vocab' && D && D.isExam) return false;
       if (t === 'dialogue' && !HAS_DIALOGUE) return false;
       if (t === 'grammar' && SKIP_STAGE > 0) return false;
       return true;
@@ -1066,8 +1241,10 @@
     var tabs = $('lesson-tabs');
     if (!tabs) return;
     var doneSteps = getMergedLessonSteps();
+    var visibleOrder = 0;
     each(tabs.querySelectorAll('[data-tab]'), function (btn) {
       var t = btn.getAttribute('data-tab');
+      if (!btn.hidden) visibleOrder++;
       var isAct = t === activeTab;
       var isDone = !!doneSteps[t];
       var isVis = !!visitedTabs[t];
@@ -1078,9 +1255,12 @@
       btn.setAttribute('tabindex', isAct ? '0' : '-1');
       var badge = btn.querySelector('.tab-no');
       if (badge) {
-        badge.textContent = isDone ? '✓' : badge.getAttribute('data-step-no');
+        var stepNumStr = btn.hidden ? (badge.getAttribute('data-step-no') || '') : String(visibleOrder);
+        badge.setAttribute('data-step-no', stepNumStr);
+        badge.textContent = isDone ? '✓' : stepNumStr;
       }
     });
+    updateHeaderProgress();
   }
 
   function showTab(name, scroll, opts) {
@@ -1088,6 +1268,8 @@
     if (avail.indexOf(name) === -1) name = avail[0];
     activeTab = name;
     visitedTabs[name] = true;
+    if (document.body) document.body.setAttribute('data-active-tab', name);
+    closeMoreMenu(false);
 
     TAB_ORDER.forEach(function (t) {
       var p = $('tab-' + t);
@@ -1111,23 +1293,33 @@
     if (name === 'practice' && !submitted) {
       setBusyFlag('practice', true);
     }
+    updateHeaderProgress();
     if (scroll) {
-      var tabs = $('lesson-tabs');
-      if (tabs && tabs.scrollIntoView) tabs.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      var sheet = $('lesson-sheet');
+      if (sheet && sheet.scrollIntoView) sheet.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
   function initStepper() {
     var tabs = $('lesson-tabs');
     if (D.isPractice) {
-      setText('tablabel-vocab', 'Ôn SRS');
+      setText('tablabel-vocab', isDebriefEvenDay ? 'Từ đề thi' : 'Ôn SRS');
       setText('tablabel-grammar', 'Tóm tắt');
       setText('tablabel-dialogue', 'Chép chính tả');
       setText('tablabel-practice', 'Thực hành');
     } else if (D.isExam) {
-      setText('tablabel-vocab', 'Từ tổng hợp');
       setText('tablabel-grammar', 'Trọng tâm');
-      setText('tablabel-practice', 'Bài thi');
+      setText('tablabel-practice', 'Làm đề');
+    }
+
+    if (D.isExam) {
+      var vocabTabBtn = tabs && tabs.querySelector('[data-tab="vocab"]');
+      if (vocabTabBtn) {
+        vocabTabBtn.hidden = true;
+        vocabTabBtn.disabled = true;
+      }
+      var vocabPanelEl = $('tab-vocab');
+      if (vocabPanelEl) vocabPanelEl.hidden = true;
     }
 
     if (SKIP_STAGE > 0) {
@@ -1154,7 +1346,10 @@
       var gramPanel = $('tab-grammar');
       if (gramPanel) {
         var nb = gramPanel.querySelector('[data-next-tab="dialogue"]');
-        if (nb) { nb.setAttribute('data-next-tab', 'practice'); setLabel(nb, 'Sang bước 4: Bài tập'); }
+        if (nb) {
+          nb.setAttribute('data-next-tab', 'practice');
+          setLabel(nb, D.isExam ? 'Sang phần Làm đề thi' : 'Sang bước tiếp: Bài tập');
+        }
       }
     }
 
@@ -1187,20 +1382,21 @@
     window.addEventListener('hashchange', function () {
       if (SKIP_STAGE > 0) return;
       var nextHash = (location.hash || '').replace(/^#/, '').toLowerCase();
-      if (TAB_ORDER.indexOf(nextHash) !== -1 && nextHash !== activeTab) {
+      if (availableTabs().indexOf(nextHash) !== -1 && nextHash !== activeTab) {
         showTab(nextHash, false);
       }
     });
 
     var hash = (location.hash || '').replace(/^#/, '').toLowerCase();
-    var initialTab = 'vocab';
+    var availInit = availableTabs();
+    var initialTab = D.isExam ? 'practice' : (availInit[0] || 'vocab');
     if (SKIP_STAGE > 0) {
       initialTab = 'practice';
-    } else if (TAB_ORDER.indexOf(hash) !== -1) {
+    } else if (availInit.indexOf(hash) !== -1) {
       initialTab = hash;
-    } else if (DB && typeof DB.getLessonProgress === 'function') {
+    } else if (!D.isExam && DB && typeof DB.getLessonProgress === 'function') {
       var savedProg = DB.getLessonProgress(D.day);
-      if (savedProg && savedProg.hasProgress && TAB_ORDER.indexOf(savedProg.lastTab) !== -1) {
+      if (savedProg && savedProg.hasProgress && availInit.indexOf(savedProg.lastTab) !== -1) {
         initialTab = savedProg.lastTab;
       }
     }
@@ -1401,6 +1597,9 @@
   }
 
   function finishInlineSrsSession(stateObj, scopeKey) {
+    if (scopeKey === 'warmup' && DB && typeof DB.markWarmupDone === 'function') {
+      DB.markWarmupDone();
+    }
     if (!stateObj.streakBumped && stateObj.done > 0) {
       stateObj.streakBumped = true;
       if (DB && typeof DB.bumpStreak === 'function') {
@@ -1408,7 +1607,7 @@
       }
       renderScoreBadge();
     }
-    if (scopeKey === 'even' && (stateObj.done > 0 || (stateObj.parked || 0) > 0)) {
+    if (scopeKey === 'even' && (!isDebriefEvenDay || !VOCAB_ITEMS.length) && (stateObj.done > 0 || (stateObj.parked || 0) > 0)) {
       persistLessonStep('vocab', { lastTab: activeTab });
     }
     setBusyFlag(scopeKey === 'warmup' ? 'warmup' : 'evenSrs', false);
@@ -1496,15 +1695,30 @@
             var parkedAll = (stateObj.parked || 0) + st.parkedCount;
             return 'Còn ' + remAll + ' thẻ · Đã nhớ ' + doneAll + (parkedAll > 0 ? (' · Tạm cất ' + parkedAll) : '') + ' · ' + recallModeLabel(mode);
           },
-          renderFront: function (it) {
+          renderFront: function (it, entry) {
             var v = enrichVocabRecord(it.record);
             var liveRec = (DB && typeof DB.getVocabSrsRecord === 'function' ? DB.getVocabSrsRecord(v.en) : null) || it.record;
             var cardBox = (liveRec && liveRec.box) || it.box || 1;
+            var isZeroRev = (!liveRec || (!liveRec.mastered && (Number(liveRec.reviewCount) || 0) === 0)) && !(entry && entry.requeuedCount > 0);
             var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
             var head = '<div class="srs-card-head">' +
-              '<span class="meta-text">Ngày ' + pad2(v.day) + ' · ' + esc(v.cefr) + ' · Hộp ' + cardBox + '</span>' +
-              renderMemoryStrengthHtml(cardBox) +
+              '<span class="meta-text">Ngày ' + pad2(v.day) + ' · ' + esc(v.cefr) + (isZeroRev ? ' · Từ mới' : (' · Hộp ' + cardBox)) + '</span>' +
+              renderMemoryStrengthHtml(isZeroRev ? 0 : cardBox) +
             '</div>';
+            if (isZeroRev) {
+              return head +
+                '<div class="srs-card-front is-split-face">' +
+                  renderVocabMediaHtml(v, { eager: true }) +
+                  '<div class="swipe-face-copy">' +
+                    '<p class="srs-word">' + esc(v.en) + '</p>' +
+                    (metaLine ? '<p class="meta-line">' + esc(metaLine) + '</p>' : '') +
+                    '<div class="swipe-face-actions">' +
+                      '<button class="text-action" type="button" data-speak="' + esc(v.en) + '">' + icon('speaker', 'icon-sm') + '<span>Nghe phát âm</span></button>' +
+                      '<button class="text-action" type="button" data-swipe-flip>' + icon('flip', 'icon-sm') + '<span>Lật xem nghĩa</span></button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>';
+            }
             if (mode === 'word') {
               return head +
                 '<div class="srs-card-front">' +
@@ -1904,8 +2118,13 @@
 
   function initOddWarmup() {
     if (D.isPractice || D.isExam || SKIP_STAGE > 0) return;
-    var q = DB.getUnifiedReviewQueue({ cap: 15, maxMinutes: 5 });
-    if (!q.items.length) return;
+    if (DB && typeof DB.isWarmupDoneToday === 'function' && DB.isWarmupDoneToday()) return;
+    var minDue = (DB && Number(DB.WARMUP_MIN_DUE) > 0) ? Number(DB.WARMUP_MIN_DUE) : 3;
+    var cap = (DB && Number(DB.WARMUP_CAP) > 0) ? Number(DB.WARMUP_CAP) : 6;
+    var dueSum = (DB && typeof DB.getDueSummary === 'function') ? DB.getDueSummary() : null;
+    if (dueSum && Number(dueSum.totalDue || 0) < minDue) return;
+    var q = DB.getUnifiedReviewQueue({ cap: cap, maxMinutes: 2 });
+    if (!q.items.length || q.items.length < minDue) return;
     warmupState.queue = q.items.slice();
     warmupState.index = 0;
     warmupState.done = 0;
@@ -1918,7 +2137,7 @@
     var banner = $('odd-warmup-banner');
     var stage = $('odd-warmup-stage');
     if (!banner || !stage) return;
-    setText('warmup-sub', 'Có ' + q.items.length + ' thẻ ưu tiên cao (khoảng ' + q.estimatedMinutes + ' phút) nên ôn nhanh trước bài mới.');
+    setText('warmup-sub', 'Có ' + q.items.length + ' thẻ đến hạn (khoảng ' + Math.max(1, q.estimatedMinutes || 2) + ' phút) nên ôn nhanh trước bài mới.');
     banner.hidden = false;
 
     var toggleBtn = $('warmup-toggle-btn');
@@ -1943,17 +2162,44 @@
         syncAndDestroyInlineSwipe(warmupState, 'warmup', true);
         warmupState.open = false;
         setBusyFlag('warmup', false);
+        if (DB && typeof DB.markWarmupDone === 'function') DB.markWarmupDone();
         banner.hidden = true;
+        stage.hidden = true;
       });
     }
     wireInlineSrsContainer(stage, warmupState, 'warmup');
   }
 
   /* ---------- STEP 1: VOCABULARY & EVEN-DAY SRS REVIEW HUB ---------- */
-  function seedDayVocabOnce() {
-    if (dayVocabSeeded || D.isPractice || !VOCAB_ITEMS.length) return;
+  function getVocabReviewCount(v) {
+    if (!v || !DB || typeof DB.getVocabSrsRecord !== 'function') return 0;
+    var rec = DB.getVocabSrsRecord(v.en || v.word);
+    if (!rec) return 0;
+    if (rec.mastered) return Math.max(1, Number(rec.reviewCount) || 1);
+    return Number(rec.reviewCount) || 0;
+  }
+
+  function exposeVocabItem(v, markSeen) {
+    if (!v || !D || D.isExam || SKIP_STAGE > 0 || !DB) return;
+    var oDay = originDayForVocab(v);
+    var oCefr = v.cefr || D.cefr || 'A1';
+    if (typeof DB.seedVocabItem === 'function') {
+      DB.seedVocabItem(v, oDay, oCefr, { seen: !!markSeen });
+    } else if (markSeen && typeof DB.seedVocabForDay === 'function') {
+      DB.seedVocabForDay([v], oDay, oCefr, { seen: true });
+    }
+  }
+
+  function seedCurrentTierVocabSeen() {
+    if (!D || D.isExam || SKIP_STAGE > 0 || !VOCAB_ITEMS.length || !DB) return;
+    if (typeof DB.seedVocabForDay === 'function') {
+      DB.seedVocabForDay(VOCAB_ITEMS, D.day, D.cefr, { seen: true });
+    }
     dayVocabSeeded = true;
-    DB.seedVocabForDay(VOCAB_ITEMS, D.day, D.cefr);
+  }
+
+  function seedDayVocabOnce() {
+    // Opus P0-4: Bulk passive seeding disabled; words seed strictly on exposure / completion of active tier.
   }
 
   function originDayForVocab(v) {
@@ -1962,9 +2208,58 @@
     return (D && D.day) || 1;
   }
 
+  function syncVocabTierBar() {
+    var bar = $('vocab-tier-bar');
+    var seg = $('vocab-tier-seg');
+    var prog = $('vocab-tier-progress');
+    var hasSplit = (!D.isPractice && !D.isExam && SKIP_STAGE === 0 && EXTENDED_VOCAB.length > 0);
+    if (bar) bar.hidden = !hasSplit;
+    if (!hasSplit) return;
+    if (seg) {
+      each(seg.querySelectorAll('[data-vocab-tier]'), function (btn) {
+        var tier = btn.getAttribute('data-vocab-tier');
+        var on = tier === activeVocabTier;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        if (tier === 'core') btn.textContent = 'Từ cốt lõi (' + CORE_VOCAB.length + ')';
+        else if (tier === 'extended') btn.textContent = 'Từ mở rộng (+' + EXTENDED_VOCAB.length + ')';
+        else if (tier === 'all') btn.textContent = 'Tất cả (' + ALL_DAY_VOCAB.length + ')';
+      });
+    }
+    if (prog) {
+      var coreLearned = CORE_VOCAB.filter(function (v) {
+        return DB.isVocabMastered(v.en) || getVocabReviewCount(v) > 0;
+      }).length;
+      prog.textContent = 'Nhóm cốt lõi: ' + coreLearned + '/' + CORE_VOCAB.length + ' đã học';
+    }
+  }
+
+  function setVocabTier(tier, forceDeck) {
+    if (tier !== 'core' && tier !== 'extended' && tier !== 'all') tier = 'core';
+    if (tier === 'extended' && !EXTENDED_VOCAB.length) tier = 'core';
+    activeVocabTier = tier;
+    if (tier === 'core') VOCAB_ITEMS = CORE_VOCAB.slice();
+    else if (tier === 'extended') VOCAB_ITEMS = EXTENDED_VOCAB.slice();
+    else VOCAB_ITEMS = ALL_DAY_VOCAB.slice();
+
+    syncVocabTierBar();
+    deckRecallMode = resolveInitialDeckRecallMode();
+    resetDeckSession();
+    renderVocabGrid();
+    updateMasteredCounter();
+    if (forceDeck || vocabViewMode === 'deck') {
+      setVocabMode('deck');
+    } else {
+      var listFoot = $('vocab-list-foot');
+      if (listFoot) listFoot.hidden = !VOCAB_ITEMS.length;
+    }
+  }
+
   function updateMasteredCounter() {
-    var n = VOCAB_ITEMS.filter(function (v) { return DB.isVocabMastered(v.en); }).length;
-    setText('vocab-mastered-count', n + '/' + VOCAB_ITEMS.length + ' đã thuộc');
+    var pool = (!D.isPractice && ALL_DAY_VOCAB.length) ? VOCAB_ITEMS : VOCAB_ITEMS;
+    var n = pool.filter(function (v) { return DB.isVocabMastered(v.en); }).length;
+    setText('vocab-mastered-count', n + '/' + pool.length + ' đã thuộc');
+    syncVocabTierBar();
   }
 
   function syncSpeedButtons() {
@@ -2065,9 +2360,8 @@
   }
 
   function isNewVocabWordForDeck(v) {
-    if (!v || D.isPractice) return false;
-    var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
-    return !rec || ((rec.reviewCount || 0) === 0 && !rec.mastered);
+    if (!v) return false;
+    return getVocabReviewCount(v) === 0;
   }
 
   function renderDeckCompletionBanner(modeBarHtml) {
@@ -2075,16 +2369,23 @@
     var parkedNum = deckState.parked || 0;
     var nextTabTarget = SKIP_STAGE > 0 ? 'practice' : 'grammar';
     var nextTabText = SKIP_STAGE > 0 ? 'Sang bài thi vượt giai đoạn →' : 'Sang bước 2: Ngữ pháp →';
-    var summaryLine = 'Đã ôn xong ' + doneNum + ' từ' +
+    var summaryLine = 'Đã hoàn thành ' + doneNum + ' từ' +
       (parkedNum > 0 ? (' · ' + parkedNum + ' từ tạm cất cho ngày mai') : '');
+    var canLoadExtended = (!D.isPractice && !D.isExam && SKIP_STAGE === 0 && activeVocabTier === 'core' && EXTENDED_VOCAB.length > 0);
+    var headingText = canLoadExtended
+      ? ('Hoàn thành ' + CORE_VOCAB.length + ' từ cốt lõi')
+      : (isDebriefEvenDay ? 'Hoàn thành bộ từ cốt lõi từ đề thi' : 'Hoàn thành bộ Flashcard');
 
     return modeBarHtml +
       '<article class="srs-card">' +
         '<div class="srs-card-front">' +
-          '<h3 class="section-heading">Hoàn thành bộ Flashcard</h3>' +
+          '<h3 class="section-heading">' + esc(headingText) + '</h3>' +
           '<p class="meta-success">' + esc(summaryLine) + '</p>' +
           '<div class="q-action-row">' +
             '<button type="button" class="btn btn-primary btn-sm" data-next-tab="' + nextTabTarget + '">' + esc(nextTabText) + '</button>' +
+            (canLoadExtended
+              ? '<button type="button" class="btn btn-ghost btn-sm" data-deck="load-extended">Học thêm ' + EXTENDED_VOCAB.length + ' từ mở rộng</button>'
+              : '') +
             '<button type="button" class="btn btn-ghost btn-sm" data-deck="restart">Ôn lại bộ thẻ</button>' +
             '<button type="button" class="text-action" data-deck="to-grid">Xem danh sách từ</button>' +
           '</div>' +
@@ -2096,7 +2397,6 @@
     deckState.completed = true;
     if (typeof doneDelta === 'number') deckState.done += doneDelta;
     if (typeof parkedDelta === 'number') deckState.parked = (deckState.parked || 0) + parkedDelta;
-    seedDayVocabOnce();
     persistLessonStep('vocab', { lastTab: activeTab });
     if (DB && typeof DB.bumpStreak === 'function' && deckState.done > 0) {
       DB.bumpStreak('srs');
@@ -2140,14 +2440,18 @@
     if (mode !== 'typing') {
       var swipeApi = getSwipeDeck();
       if (swipeApi) {
+        var hasIntroWords = false;
         var deckEntries = deckState.queue.slice(deckState.index).map(function (v) {
           var meta = v._swipeMeta || null;
+          var revCnt = getVocabReviewCount(v);
+          if (revCnt === 0) hasIntroWords = true;
           var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
+          var cardCopy = Object.assign({}, v, { reviewCount: revCnt, isIntro: revCnt === 0 });
           return {
             __swipeEntry: true,
-            card: v,
+            card: cardCopy,
             id: vidOf(v),
-            isNewWord: isNewVocabWordForDeck(v),
+            isNewWord: revCnt === 0,
             box: (rec && typeof rec.box === 'number') ? rec.box : 0,
             lapsedThisSession: !!(meta && meta.lapsedThisSession),
             leftCountThisSession: (meta && meta.leftCountThisSession) || 0,
@@ -2158,23 +2462,27 @@
 
         deck.innerHTML = modeBarHtml + '<div class="vocab-swipe-mount"></div>';
         var mountEl = deck.querySelector('.vocab-swipe-mount');
-        var isOddIntro = !D.isPractice;
+        var isIntroDeck = !D.isPractice || isDebriefEvenDay || hasIntroWords;
 
         deckSwipeCtrl = swipeApi.createController({
           container: mountEl,
           items: deckEntries,
-          isIntro: isOddIntro,
+          isIntro: isIntroDeck,
           isNewWord: function (v) { return isNewVocabWordForDeck(v); },
           getBox: function (v) {
             var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
             return (rec && typeof rec.box === 'number') ? rec.box : 0;
           },
           getSpeakText: function (v) { return (v && v.en) || ''; },
-          shouldAutoSpeakFront: function (_v, entry) {
+          shouldAutoSpeakFront: function (v, entry) {
             // Only auto-speak on intro fronts showing the English word; NEVER on hidden recall/visual fronts
-            return !!(isOddIntro && mode === 'word' && entry.requeuedCount === 0);
+            var isZeroRev = getVocabReviewCount(v) === 0 && (entry.requeuedCount || 0) === 0;
+            return !!((isZeroRev || (isIntroDeck && mode === 'word')) && entry.requeuedCount === 0);
           },
           speak: speakText,
+          onExposeCard: function (v) {
+            exposeVocabItem(v, false);
+          },
           renderProgress: function (st) {
             var totalDone = deckState.done + st.doneCount;
             var totalParked = (deckState.parked || 0) + st.parkedCount;
@@ -2186,12 +2494,13 @@
             var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
             var cardBox = (rec && rec.box) || 0;
             var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
-            var isRecallPass = (mode === 'visual') || (entry.requeuedCount > 0);
+            var isZeroRev = getVocabReviewCount(v) === 0 && (entry.requeuedCount || 0) === 0;
+            var isRecallPass = !isZeroRev && ((mode === 'visual') || (entry.requeuedCount > 0));
             var cueAttr = (ctx && ctx.needsActivationCue) ? ' data-swipe-activate-audio' : '';
             var speakLbl = (ctx && ctx.needsActivationCue) ? 'Chạm để nghe' : 'Nghe phát âm';
             var head = '<div class="srs-card-head">' +
-              '<span class="meta-text">' + (entry.requeuedCount > 0 ? 'Hỏi lại · Nhớ lại từ' : ('Ngày ' + pad2(originDayForVocab(v)) + ' · ' + esc(v.cefr || D.cefr))) + '</span>' +
-              renderMemoryStrengthHtml(cardBox) +
+              '<span class="meta-text">' + (entry.requeuedCount > 0 ? 'Hỏi lại · Nhớ lại từ' : ('Ngày ' + pad2(originDayForVocab(v)) + ' · ' + esc(v.cefr || D.cefr) + (isZeroRev ? ' · Làm quen từ mới' : ''))) + '</span>' +
+              renderMemoryStrengthHtml(isZeroRev ? 0 : cardBox) +
             '</div>';
 
             if (isRecallPass) {
@@ -2206,7 +2515,7 @@
                 '</div>';
             }
 
-            // Odd-Day first pass (Từ -> Nghĩa): 35mm Photo/Diagram + English Word + IPA + Speaker
+            // Intro Face (always shown when reviewCount === 0 or Từ -> Nghĩa): 35mm Photo/Diagram + English Word + IPA + Speaker
             return head +
               '<div class="srs-card-front is-split-face">' +
                 renderVocabMediaHtml(v, { eager: true }) +
@@ -2223,7 +2532,8 @@
           renderBack: function (v, entry) {
             var vid = vidOf(v);
             var metaLine = [v.pos, v.ipa].filter(Boolean).join(' · ');
-            var isRecallPass = (mode === 'visual') || (entry.requeuedCount > 0);
+            var isZeroRev = getVocabReviewCount(v) === 0 && (entry.requeuedCount || 0) === 0;
+            var isRecallPass = !isZeroRev && ((mode === 'visual') || (entry.requeuedCount > 0));
 
             return '<div class="srs-card-back">' +
               (isRecallPass ? (
@@ -2438,12 +2748,11 @@
   }
 
   function resolveInitialDeckRecallMode() {
-    if (!D || D.isPractice || D.isExam) return normalizeRecallMode(reviewMode, 'visual');
-    // Default to "Từ -> Nghĩa" on brand-new Odd Lesson Days so learners see new words before recall testing
-    var reviewedAny = VOCAB_ITEMS.some(function (v) {
-      var rec = (DB && typeof DB.getVocabSrsRecord === 'function') ? DB.getVocabSrsRecord(v.en) : null;
-      return !!(rec && ((rec.reviewCount || 0) > 0 || rec.mastered));
-    });
+    if (!D || D.isExam) return normalizeRecallMode(reviewMode, 'visual');
+    var hasUnseen = VOCAB_ITEMS.some(function (v) { return getVocabReviewCount(v) === 0; });
+    if (hasUnseen || isDebriefEvenDay) return 'word';
+    if (D.isPractice) return normalizeRecallMode(reviewMode, 'visual');
+    var reviewedAny = VOCAB_ITEMS.some(function (v) { return getVocabReviewCount(v) > 0; });
     return reviewedAny ? normalizeRecallMode(reviewMode, 'visual') : 'word';
   }
 
@@ -2507,33 +2816,105 @@
   }
 
   function initStep1Vocab() {
-    VOCAB_ITEMS = D.isPractice
-      ? (Array.isArray(D.reviewVocab) ? D.reviewVocab : [])
-      : (Array.isArray(D.vocab) ? D.vocab : []);
+    if (D.isExam) {
+      ALL_DAY_VOCAB = [];
+      CORE_VOCAB = [];
+      EXTENDED_VOCAB = [];
+      VOCAB_ITEMS = [];
+      return;
+    }
 
+    var revDay = Number(D.reviewOfDay) || Math.max(1, D.day - 1);
+    var rawList = D.isPractice
+      ? (Array.isArray(D.reviewVocab) ? D.reviewVocab.slice() : [])
+      : (Array.isArray(D.vocab) ? D.vocab.slice() : []);
+
+    if (D.isPractice && isDebriefEvenDay && !rawList.length) {
+      rawList = Object.keys(VOCAB_BY_VID || {}).map(function (k) {
+        return VOCAB_BY_VID[k];
+      }).filter(function (v) {
+        return v && Number(v.day) === revDay;
+      });
+    }
+
+    ALL_DAY_VOCAB = rawList.slice();
+    if (!D.isPractice && SKIP_STAGE === 0) {
+      var hasExplicitTiers = ALL_DAY_VOCAB.some(function (v) {
+        return v && (v.tier === 'core' || v.tier === 'extended');
+      });
+      if (hasExplicitTiers) {
+        CORE_VOCAB = ALL_DAY_VOCAB.filter(function (v) { return v.tier !== 'extended'; });
+        EXTENDED_VOCAB = ALL_DAY_VOCAB.filter(function (v) { return v.tier === 'extended'; });
+      } else if (ALL_DAY_VOCAB.length > 8) {
+        var coreCap = Math.min(8, Math.ceil(ALL_DAY_VOCAB.length * 0.55));
+        CORE_VOCAB = ALL_DAY_VOCAB.slice(0, coreCap);
+        EXTENDED_VOCAB = ALL_DAY_VOCAB.slice(coreCap);
+      } else {
+        CORE_VOCAB = ALL_DAY_VOCAB.slice();
+        EXTENDED_VOCAB = [];
+      }
+      if (!CORE_VOCAB.length) {
+        CORE_VOCAB = ALL_DAY_VOCAB.slice();
+        EXTENDED_VOCAB = [];
+      }
+      activeVocabTier = 'core';
+      VOCAB_ITEMS = CORE_VOCAB.slice();
+    } else {
+      CORE_VOCAB = ALL_DAY_VOCAB.slice();
+      EXTENDED_VOCAB = [];
+      activeVocabTier = 'all';
+      if (D.isPractice && !isDebriefEvenDay) {
+        // Prioritize unseen / unmastered Set B or weak words first on regular Even Days
+        VOCAB_ITEMS = ALL_DAY_VOCAB.slice().sort(function (a, b) {
+          var aZero = getVocabReviewCount(a) === 0 ? 0 : 1;
+          var bZero = getVocabReviewCount(b) === 0 ? 0 : 1;
+          if (aZero !== bZero) return aZero - bZero;
+          var aMast = DB.isVocabMastered(a.en) ? 1 : 0;
+          var bMast = DB.isVocabMastered(b.en) ? 1 : 0;
+          return aMast - bMast;
+        });
+      } else {
+        VOCAB_ITEMS = ALL_DAY_VOCAB.slice();
+      }
+    }
+
+    syncVocabTierBar();
     deckRecallMode = resolveInitialDeckRecallMode();
     resetDeckSession();
 
     if (D.isPractice) {
-      setText('step1-title', 'Ôn SRS hợp nhất và từ lõi ngày ' + pad2(D.reviewOfDay || (D.day - 1)));
-      setText('step1-hint', 'Ngày thực hành tập trung ôn hàng đợi SRS hợp nhất (tối đa 40 thẻ) và truy hồi từ lõi ngày hôm trước.');
+      if (isDebriefEvenDay) {
+        setText('step1-title', 'Từ vựng cốt lõi từ đề cột mốc Ngày ' + pad2(revDay) + ' và Ôn SRS');
+        setText('step1-hint', 'Làm quen bộ từ cốt lõi xuất hiện trong đề thi cột mốc trước khi ôn hàng đợi SRS đến hạn.');
+      } else {
+        setText('step1-title', 'Ôn SRS hợp nhất và từ ngày ' + pad2(revDay));
+        setText('step1-hint', 'Ngày thực hành tập trung ôn hàng đợi SRS hợp nhất (tối đa 40 thẻ) và truy hồi từ ngày hôm trước.');
+      }
       var evenSec = $('even-srs-section');
       var evenStage = $('even-srs-stage');
       var evenHead = $('even-review-vocab-head');
+      var collWrap = $('vocab-collection-wrap');
+      var tabVocabEl = $('tab-vocab');
+      if (isDebriefEvenDay && VOCAB_ITEMS.length && tabVocabEl && collWrap && evenSec && collWrap.parentNode === tabVocabEl && evenSec.parentNode === tabVocabEl) {
+        tabVocabEl.insertBefore(collWrap, evenSec);
+      }
       if (evenSec) evenSec.hidden = false;
       if (evenHead) {
         evenHead.hidden = false;
-        setText('even-review-vocab-title', 'Từ vựng lõi ôn lại từ ngày ' + pad2(D.reviewOfDay || (D.day - 1)) + ' (' + VOCAB_ITEMS.length + ' từ)');
+        setText('even-review-vocab-title', isDebriefEvenDay
+          ? ('Bộ thẻ từ mới từ đề thi Ngày ' + pad2(revDay) + ' (' + VOCAB_ITEMS.length + ' từ bắt buộc làm quen)')
+          : ('Từ vựng ôn lại từ ngày ' + pad2(revDay) + ' (' + VOCAB_ITEMS.length + ' từ)'));
       }
       var q = DB.getUnifiedReviewQueue({ cap: 40, catchUp: true });
       evenSrsState = {
         queue: q.items.slice(), index: 0, revealed: false, feedback: null, pendingDecision: null,
         done: 0, parked: 0, initialCount: q.items.length, streakBumped: false, typingInput: '', meta: q, swipeRunEnd: 0
       };
-      if (q.items.length) lastActiveSrsSurface = 'even';
+      if (isDebriefEvenDay && VOCAB_ITEMS.length) lastActiveSrsSurface = 'deck';
+      else if (q.items.length) lastActiveSrsSurface = 'even';
       setText('even-srs-meta', q.totalDue
         ? ('Hàng đợi hôm nay: ' + q.items.length + ' thẻ (khoảng ' + q.estimatedMinutes + ' phút).' + (q.catchUpActive ? ' Đang bật chế độ bắt kịp.' : ''))
-        : 'Hiện chưa có thẻ SRS đến hạn. Hãy ôn các từ lõi bên dưới.');
+        : 'Hiện chưa có thẻ SRS đến hạn. Hãy học bộ thẻ từ bên trên.');
       syncEvenReviewModeUI();
       renderInlineSrsStage(evenStage, evenSrsState, 'even');
       wireInlineSrsContainer(evenStage, evenSrsState, 'even');
@@ -2562,9 +2943,18 @@
     syncSpeedButtons();
     renderVocabGrid();
     updateMasteredCounter();
-    // Default to Swipe Flashcard deck on Odd Days; keep grid secondary on Even Practice Days
-    var defaultMode = (!D.isPractice && VOCAB_ITEMS.length > 0) ? 'deck' : 'grid';
+    var hasEvenIntroCards = D.isPractice && (isDebriefEvenDay || VOCAB_ITEMS.some(function (v) { return getVocabReviewCount(v) === 0; }));
+    var defaultMode = ((!D.isPractice || hasEvenIntroCards) && VOCAB_ITEMS.length > 0) ? 'deck' : 'grid';
     setVocabMode(defaultMode);
+
+    var tierSeg = $('vocab-tier-seg');
+    if (tierSeg) {
+      tierSeg.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-vocab-tier]');
+        if (!b) return;
+        setVocabTier(b.getAttribute('data-vocab-tier'), false);
+      });
+    }
 
     var speedSeg = $('tts-speed-seg');
     if (speedSeg) {
@@ -2582,8 +2972,9 @@
     var listDoneBtn = $('vocab-list-done-btn');
     if (listDoneBtn) {
       listDoneBtn.addEventListener('click', function () {
-        seedDayVocabOnce();
+        seedCurrentTierVocabSeen();
         persistLessonStep('vocab', { lastTab: activeTab });
+        updateMasteredCounter();
         showLessonToast('Đã đánh dấu hoàn thành bước 1: Từ vựng.');
       });
     }
@@ -2673,10 +3064,10 @@
 
         var mb = closest(ev.target, '[data-master]');
         if (mb) {
-          seedDayVocabOnce();
           var en = mb.getAttribute('data-master');
           var mVid = mb.getAttribute('data-vid');
           var vItem = findVocabItemByVid(mVid) || VOCAB_BY_WORD[vocabKey(en)];
+          if (vItem) exposeVocabItem(vItem, true);
           var isOn = DB.toggleVocabMastered(en, {
             vid: mVid,
             day: originDayForVocab(vItem),
@@ -2698,6 +3089,8 @@
           var act = dk.getAttribute('data-deck');
           if (act === 'reveal-typing') {
             submitDeckTyping(true);
+          } else if (act === 'load-extended') {
+            setVocabTier('extended', true);
           } else if (act === 'restart') {
             resetDeckSession();
             renderVocabDeck();
@@ -2725,8 +3118,9 @@
         var en = typeof e === 'string' ? e : (e.en || '');
         var vi = (typeof e === 'object' && e.vi) ? '<span class="ex-vi">' + esc(e.vi) + '</span>' : '';
         var html = en.indexOf('<') !== -1 ? DB.sanitizeCurriculumHtml(en) : mdInline(en);
+        var speakStr = pureEnglishSpeakText(en);
         return '<li class="ex-item">' +
-          '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(stripHtml(en)) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
+          '<button type="button" class="icon-btn icon-btn-sm" data-speak="' + esc(speakStr) + '" aria-label="Nghe câu ví dụ">' + icon('speaker', 'icon-sm') + '</button>' +
           '<span class="ex-text"><span>' + html + '</span>' + vi + '</span></li>';
       }).join('');
     }
@@ -2796,9 +3190,13 @@
 
     var noteInp = $('lesson-note-input');
     var noteStatus = $('lesson-note-status');
+    var noteDet = $('lesson-note-details');
     if (noteInp) {
       var existing = DB.getAnnotation('day', String(D.day));
-      if (existing && existing.note) noteInp.value = existing.note;
+      if (existing && existing.note) {
+        noteInp.value = existing.note;
+        if (noteDet && existing.note.trim()) noteDet.open = true;
+      }
       var saveNote = debounce(function () {
         DB.setAnnotation('day', String(D.day), { note: noteInp.value });
         persistLessonStep((D.isPractice || !hasConceptCheck) ? 'grammar' : null, { lastTab: 'grammar' });
@@ -3238,19 +3636,43 @@
     lines.forEach(function (l) { if (speakers.indexOf(l.speaker) === -1) speakers.push(l.speaker); });
 
     var muteSel = $('roleplay-mute-select');
+    var rolePills = $('roleplay-pills');
+    function applyMutedSpeaker(nextSpeaker) {
+      mutedSpeaker = nextSpeaker || '';
+      if (muteSel && muteSel.value !== mutedSpeaker) muteSel.value = mutedSpeaker;
+      if (rolePills) {
+        each(rolePills.querySelectorAll('[data-roleplay-speaker]'), function (btn) {
+          var on = (btn.getAttribute('data-roleplay-speaker') || '') === mutedSpeaker;
+          btn.classList.toggle('is-active', on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+      }
+      stopDialogue();
+      var dlgBox = $('dialogue-lines');
+      if (dlgBox) {
+        each(dlgBox.querySelectorAll('.dlg-line'), function (row, i) {
+          var sp = lines[i] && lines[i].speaker;
+          row.classList.toggle('is-muted-role', !!(mutedSpeaker && sp === mutedSpeaker));
+        });
+      }
+    }
+
     if (muteSel) {
       muteSel.innerHTML = '<option value="">Nghe đủ các vai</option>' +
         speakers.map(function (sp) { return '<option value="' + esc(sp) + '">Tắt tiếng vai ' + esc(sp) + ' (bạn đóng vai này)</option>'; }).join('');
       muteSel.addEventListener('change', function () {
-        mutedSpeaker = muteSel.value || '';
-        stopDialogue();
-        var box = $('dialogue-lines');
-        if (box) {
-          each(box.querySelectorAll('.dlg-line'), function (row, i) {
-            var sp = lines[i] && lines[i].speaker;
-            row.classList.toggle('is-muted-role', !!(mutedSpeaker && sp === mutedSpeaker));
-          });
-        }
+        applyMutedSpeaker(muteSel.value || '');
+      });
+    }
+    if (rolePills) {
+      rolePills.innerHTML = '<button type="button" class="btn btn-ghost btn-sm is-active" data-roleplay-speaker="" aria-pressed="true">Nghe đủ vai</button>' +
+        speakers.map(function (sp) {
+          return '<button type="button" class="btn btn-ghost btn-sm" data-roleplay-speaker="' + esc(sp) + '" aria-pressed="false">Đóng vai ' + esc(sp) + '</button>';
+        }).join('');
+      rolePills.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-roleplay-speaker]');
+        if (!b) return;
+        applyMutedSpeaker(b.getAttribute('data-roleplay-speaker') || '');
       });
     }
 
@@ -3281,9 +3703,12 @@
 
     if (box) {
       box.innerHTML = lines.map(function (l, i) {
-        var right = speakers.indexOf(l.speaker) % 2 === 1;
-        return '<div class="dlg-line' + (right ? ' is-right' : '') + (i === 0 ? ' is-recorder-target' : '') + '" data-i="' + i + '">' +
-          '<span class="dlg-speaker" title="' + esc(l.speaker) + '">' + esc(String(l.speaker).charAt(0).toUpperCase()) + '</span>' +
+        var spIdx = Math.max(0, speakers.indexOf(l.speaker));
+        var right = (spIdx % 2 === 1);
+        var tone = speakerTone(l.speaker, spIdx);
+        var avatarTxt = speakerAvatar(l.speaker);
+        return '<div class="dlg-line dlg-row' + (right ? ' is-right' : ' is-left') + (i === 0 ? ' is-recorder-target' : '') + '" data-i="' + i + '" data-speaker-idx="' + Math.min(2, spIdx) + '">' +
+          '<span class="dlg-speaker" data-avatar-tone="' + tone + '" title="' + esc(l.speaker) + '">' + esc(avatarTxt) + '</span>' +
           '<div class="dlg-bubble">' +
             '<span class="dlg-speaker-name">' + esc(l.speaker) + '</span>' +
             '<p class="dlg-en">' + esc(l.en) + '</p>' +
@@ -3297,21 +3722,18 @@
         var b = closest(ev.target, '[data-speak-line]');
         var row = closest(ev.target, '.dlg-line[data-i]');
         var lineIdx = b ? parseInt(b.getAttribute('data-speak-line'), 10) : (row ? parseInt(row.getAttribute('data-i'), 10) : -1);
-        if (lineIdx >= 0 && lines[lineIdx]) {
-          var isRecBusy = RECORDER && typeof RECORDER.isRecording === 'function' && RECORDER.isRecording();
-          if (!isRecBusy) {
-            var changedLine = !!(recSel && String(recSel.value) !== String(lineIdx));
-            selectRecorderLineIndex(lineIdx, changedLine);
-          }
+        if (lineIdx < 0 || !lines[lineIdx]) return;
+        var isRecBusy = RECORDER && typeof RECORDER.isRecording === 'function' && RECORDER.isRecording();
+        if (!isRecBusy) {
+          var changedLine = !!(recSel && String(recSel.value) !== String(lineIdx));
+          selectRecorderLineIndex(lineIdx, changedLine);
         }
-        if (!b) return;
+        if (isRecBusy && !b) return;
         stopDialogue();
-        var i = parseInt(b.getAttribute('data-speak-line'), 10);
-        if (!lines[i]) return;
         persistLessonStep(null, { lastTab: 'dialogue' });
-        highlightDialogueLine(i);
+        highlightDialogueLine(lineIdx);
         if (AUDIO) {
-          AUDIO.speak(lines[i].en, {
+          AUDIO.speak(lines[lineIdx].en, {
             onEnd: function () { highlightDialogueLine(-1); },
             onError: function () { highlightDialogueLine(-1); }
           });
@@ -3523,20 +3945,165 @@
     return idx;
   }
 
+  function computeTotalRawQuestions() {
+    return TYPES.reduce(function (n, t) { return n + ALL_EX[t.key].length; }, 0);
+  }
+
+  function selectEvenStrideItems(arr, quota) {
+    if (!Array.isArray(arr) || arr.length <= quota) return (arr || []).slice();
+    if (quota <= 0) return [];
+    var picked = [];
+    var used = {};
+    for (var k = 0; k < quota; k++) {
+      var idx = Math.min(arr.length - 1, Math.floor((k * arr.length) / quota));
+      while (used[idx] && idx < arr.length - 1) idx++;
+      while (used[idx] && idx > 0) idx--;
+      if (!used[idx]) {
+        used[idx] = true;
+        picked.push({ idx: idx, item: arr[idx] });
+      }
+    }
+    picked.sort(function (a, b) { return a.idx - b.idx; });
+    return picked.map(function (x) { return x.item; });
+  }
+
+  function selectVocabCoverageItems(arr, quota, vocabTerms, coveredSet) {
+    if (!Array.isArray(arr) || arr.length <= quota) {
+      (arr || []).forEach(function (q) {
+        var blob = (promptOf(q) + ' ' + DB.displayAnswer(q)).toLowerCase();
+        vocabTerms.forEach(function (term) {
+          if (term && blob.indexOf(term) !== -1) coveredSet.add(term);
+        });
+      });
+      return (arr || []).slice();
+    }
+    if (quota <= 0) return [];
+    var chosenIdx = [];
+    var used = {};
+    for (var pick = 0; pick < quota; pick++) {
+      var targetPos = Math.floor((pick * arr.length) / quota);
+      var bestIdx = -1;
+      var bestScore = -1;
+      for (var i = 0; i < arr.length; i++) {
+        if (used[i]) continue;
+        var q = arr[i];
+        var blob = (promptOf(q) + ' ' + DB.displayAnswer(q)).toLowerCase();
+        var covScore = 0;
+        for (var vt = 0; vt < vocabTerms.length; vt++) {
+          var term = vocabTerms[vt];
+          if (term && blob.indexOf(term) !== -1) {
+            covScore += coveredSet.has(term) ? 2 : 10;
+          }
+        }
+        var strideBonus = Math.max(0, 3 - Math.abs(i - targetPos) * 0.25);
+        var totalScore = covScore + strideBonus;
+        if (totalScore > bestScore) {
+          bestScore = totalScore;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx !== -1) {
+        used[bestIdx] = true;
+        chosenIdx.push(bestIdx);
+        var pickedBlob = (promptOf(arr[bestIdx]) + ' ' + DB.displayAnswer(arr[bestIdx])).toLowerCase();
+        vocabTerms.forEach(function (term) {
+          if (term && pickedBlob.indexOf(term) !== -1) coveredSet.add(term);
+        });
+      }
+    }
+    chosenIdx.sort(function (a, b) { return a - b; });
+    return chosenIdx.map(function (idx) { return arr[idx]; });
+  }
+
   function computeBalancedExercises() {
-    var totalAll = TYPES.reduce(function (n, t) { return n + ALL_EX[t.key].length; }, 0);
-    if (!compactScope || totalAll <= 22) {
+    var totalAll = computeTotalRawQuestions();
+    // Opus §5 Ruling: Even Practice Days & Stage Skip ALWAYS run 100% of their pool
+    if (!compactScope || D.isPractice || SKIP_STAGE > 0) {
       TYPES.forEach(function (t) { EX[t.key] = ALL_EX[t.key].slice(); });
       return;
     }
-    var quotas = { mc: 5, fill: 4, build: 4, trans: 3, review: 4 };
+
+    // Milestone Exam Day (S1-S4 60Q -> 32Q standard option; S5-S6 34Q -> full)
+    if (D.isExam) {
+      if (totalAll <= 40) {
+        TYPES.forEach(function (t) { EX[t.key] = ALL_EX[t.key].slice(); });
+        return;
+      }
+      var examCoreArr = Array.isArray(D.examCoreQids) && D.examCoreQids.length >= 20
+        ? D.examCoreQids
+        : (Array.isArray(D.practiceCoreQids) && D.practiceCoreQids.length >= 20 ? D.practiceCoreQids : null);
+      if (examCoreArr) {
+        var examCoreSet = new Set(examCoreArr.map(String));
+        var matchedExam = 0;
+        TYPES.forEach(function (t) {
+          EX[t.key] = ALL_EX[t.key].filter(function (q, origIdx) {
+            return examCoreSet.has(questionKey(t.key, origIdx, q));
+          });
+          matchedExam += EX[t.key].length;
+        });
+        if (matchedExam >= 20) return;
+      }
+      var examQuotas = { mc: 10, fill: 8, build: 6, trans: 4, review: 4 };
+      TYPES.forEach(function (t) {
+        EX[t.key] = selectEvenStrideItems(ALL_EX[t.key], examQuotas[t.key] || 4);
+      });
+      return;
+    }
+
+    // Odd New-Lesson Day (34-35Q -> 14 curated core questions)
+    if (totalAll <= 16) {
+      TYPES.forEach(function (t) { EX[t.key] = ALL_EX[t.key].slice(); });
+      return;
+    }
+    if (Array.isArray(D.practiceCoreQids) && D.practiceCoreQids.length > 0) {
+      var coreSet = new Set(D.practiceCoreQids.map(String));
+      var matchedOdd = 0;
+      TYPES.forEach(function (t) {
+        EX[t.key] = ALL_EX[t.key].filter(function (q, origIdx) {
+          return coreSet.has(questionKey(t.key, origIdx, q));
+        });
+        matchedOdd += EX[t.key].length;
+      });
+      if (matchedOdd > 0) return;
+    }
+
+    var oddQuotas = { mc: 4, fill: 3, build: 3, trans: 2, review: 2 };
+    var vocabTerms = (Array.isArray(D.vocab) ? D.vocab : []).map(function (v) {
+      return vocabKey(v && v.en);
+    }).filter(Boolean);
+    var coveredTerms = new Set();
     TYPES.forEach(function (t) {
-      EX[t.key] = ALL_EX[t.key].slice(0, quotas[t.key] || 4);
+      EX[t.key] = selectVocabCoverageItems(ALL_EX[t.key], oddQuotas[t.key] || 2, vocabTerms, coveredTerms);
     });
   }
 
   function totalQuestions() {
     return TYPES.reduce(function (n, t) { return n + EX[t.key].length; }, 0);
+  }
+
+  function rebuildFlatQuestions() {
+    flatQuestions = [];
+    var g = 0;
+    TYPES.forEach(function (t) {
+      EX[t.key].forEach(function (q, i) {
+        var idx = flatQuestions.length;
+        g++;
+        flatQuestions.push({
+          idx: idx,
+          gnum: g,
+          type: t.key,
+          i: i,
+          q: q,
+          qidStr: questionKey(t.key, i, q),
+          partLabel: t.label,
+          blockId: t.block
+        });
+      });
+    });
+    if (focusCursor >= flatQuestions.length) {
+      focusCursor = Math.max(0, flatQuestions.length - 1);
+    }
+    if (focusCursor < 0) focusCursor = 0;
   }
 
   function shuffledWords(arr, seed) {
@@ -3588,7 +4155,7 @@
     if (!st) return;
     var q = EX.build[i];
     var qidStr = questionKey('build', i, q);
-    var isLocked = !!checkedMap[qidStr] && submitted;
+    var isLocked = !!checkedMap[qidStr] && (submitted || practiceMode === 'guided');
     var byId = {};
     st.words.forEach(function (o) { byId[o.id] = o; });
     var el = qEl('build', i);
@@ -3618,7 +4185,7 @@
 
     TYPES.forEach(function (t) {
       var blk = $(t.block);
-      if (blk) blk.hidden = EX[t.key].length === 0;
+      if (blk) setHiddenAndInert(blk, EX[t.key].length === 0);
     });
 
     var globalIdx = 0;
@@ -3634,8 +4201,12 @@
             '<p class="q-text"><span class="q-num">' + globalIdx + '.</span>' + esc(promptOf(q)) + '</p>' +
             qHeaderControls('mc', i, q) +
           '</div>' +
-          '<div class="q-options" role="radiogroup" aria-label="Câu ' + globalIdx + '">' + opts.map(function (o, j) {
-            return '<label class="opt"><input type="radio" name="mc-' + i + '" value="' + j + '"><span>' + esc(o) + '</span></label>';
+          '<div class="q-options opts-grid' + (opts.length === 4 ? ' is-2x2' : '') + '" role="radiogroup" aria-label="Câu ' + globalIdx + '">' + opts.map(function (o, j) {
+            return '<label class="opt opt-tile">' +
+              '<input type="radio" name="mc-' + i + '" value="' + j + '">' +
+              '<span class="opt-keycap tabular-num" aria-hidden="true">' + (j + 1) + '</span>' +
+              '<span>' + esc(o) + '</span>' +
+            '</label>';
           }).join('') + '</div>' +
           qActionRowHtml('mc', i, q) +
           '<div class="q-feedback" aria-live="polite"></div>' +
@@ -3702,8 +4273,10 @@
       }).join('');
     });
 
+    rebuildFlatQuestions();
     renderExamPalette();
     updatePracticeProgress();
+    syncFocusModeLayout();
   }
 
   function readUserValue(type, i) {
@@ -3823,6 +4396,8 @@
     var bar = $('practice-progress-bar');
     if (bar) bar.value = pct;
     renderExamPalette();
+    updateFocusProgressBar();
+    updateHeaderProgress();
   }
 
   function collectDraftAnswers() {
@@ -3862,12 +4437,16 @@
     flagsSet = new Set(Array.isArray(dr.flags) ? dr.flags : []);
 
     var savedKeys = Object.keys(dr.answers || {});
-    if (compactScope && savedKeys.length) {
+    if (D.isExam && SKIP_STAGE === 0 && (savedKeys.length > 0 || Object.keys(firstAttempt).length > 0)) {
+      examStarted = true;
+    }
+    if (compactScope && (savedKeys.length || (D.isExam && Number(dr.practiceTotal) > 40))) {
       var inCompact = new Set();
       TYPES.forEach(function (t) { EX[t.key].forEach(function (q, i) { inCompact.add(questionKey(t.key, i, q)); }); });
-      var needsExpand = savedKeys.some(function (k) { return !inCompact.has(k); });
+      var needsExpand = (D.isExam && Number(dr.practiceTotal) > 40) || savedKeys.some(function (k) { return !inCompact.has(k); });
       if (needsExpand) {
         compactScope = false;
+        examSelectedScope = 'full';
         computeBalancedExercises();
       }
     }
@@ -3875,6 +4454,8 @@
     syncPracticeModeUI();
     renderAllPracticeBlocks();
 
+    comboCount = 0;
+    maxCombo = 0;
     TYPES.forEach(function (t) {
       EX[t.key].forEach(function (q, i) {
         var qidStr = questionKey(t.key, i, q);
@@ -3886,10 +4467,30 @@
           latestAttempt[qidStr] = { ok: !!res.ok, given: res.given };
           checkedMap[qidStr] = true;
           showFeedback(t.key, i, res, true);
+          lockQuestion(t.key, i, true);
+          if (firstAttempt[qidStr].ok) {
+            comboCount++;
+            if (comboCount > maxCombo) maxCombo = comboCount;
+          } else {
+            comboCount = 0;
+          }
         }
       });
     });
+
+    // Advance focusCursor to first unchecked question in restored draft
+    var firstUnchecked = -1;
+    for (var fi = 0; fi < flatQuestions.length; fi++) {
+      if (!checkedMap[flatQuestions[fi].qidStr]) {
+        firstUnchecked = fi;
+        break;
+      }
+    }
+    if (firstUnchecked >= 0) focusCursor = firstUnchecked;
+
+    renderComboStatus();
     updatePracticeProgress();
+    syncFocusModeLayout();
     setText('draft-status', 'Đã khôi phục bản nháp lưu trước đó.');
   }
 
@@ -3930,6 +4531,27 @@
     return promptOf(q);
   }
 
+  function buildFeedbackHtml(type, q, res, isRestored, qidStr) {
+    var note = q.explanation || q.note || q.why || '';
+    var fa = firstAttempt[qidStr];
+    var faNote = (!isRestored && fa && !fa.ok && res.ok)
+      ? ' <span class="fb-note">(Đúng ở lần thử lại. Đã tính đạt câu này; thống kê giữ lần thử đầu.)</span>'
+      : '';
+
+    if (res.ok) {
+      return '<span><span class="fb-mark">Chính xác.</span>' + faNote + (note ? ' <span class="fb-note">' + esc(note) + '</span>' : '') + '</span>';
+    }
+    var diffHtml = ((type === 'build' || type === 'trans' || type === 'fill' || type === 'review') && res.given && type !== 'mc')
+      ? renderWordDiffHtml(res.given, DB.acceptedAnswers(q))
+      : '';
+    return '<span><span class="fb-mark">Chưa đúng.</span> ' +
+      (res.given ? 'Bạn trả lời: <s>' + esc(res.given) + '</s>. ' : 'Bạn chưa trả lời. ') +
+      'Đáp án đúng: <b>' + esc(res.expected) + '</b>.' +
+      (note ? ' <span class="fb-note">' + esc(note) + '</span>' : '') +
+    '</span>' +
+    diffHtml;
+  }
+
   function showFeedback(type, i, res, isRestored) {
     var el = qEl(type, i);
     var q = EX[type][i];
@@ -3937,32 +4559,24 @@
     el.classList.remove('is-correct', 'is-wrong');
     el.classList.add(res.ok ? 'is-correct' : 'is-wrong');
 
-    var note = q.explanation || q.note || q.why || '';
+    if (type === 'mc') {
+      var correctIdx = resolveMcAnswerIndex(q);
+      each(el.querySelectorAll('.opt-tile, .opt'), function (lbl, optIdx) {
+        lbl.classList.remove('is-correct', 'is-wrong');
+        var rad = lbl.querySelector('input[type="radio"]');
+        var isSel = !!(rad && rad.checked);
+        if (optIdx === correctIdx) lbl.classList.add('is-correct');
+        else if (isSel && !res.ok) lbl.classList.add('is-wrong');
+      });
+    }
+
     var fb = el.querySelector('.q-feedback');
     if (!fb) return;
     fb.classList.remove('fb-ok', 'fb-bad');
     fb.classList.add(res.ok ? 'fb-ok' : 'fb-bad');
 
     var qidStr = questionKey(type, i, q);
-    var fa = firstAttempt[qidStr];
-    var faNote = (!isRestored && fa && !fa.ok && res.ok)
-      ? ' <span class="fb-note">(Đúng ở lần thử lại. Đã tính đạt câu này; thống kê giữ lần thử đầu.)</span>'
-      : '';
-
-    if (res.ok) {
-      fb.innerHTML = '<span><span class="fb-mark">Chính xác.</span>' + faNote + (note ? ' <span class="fb-note">' + esc(note) + '</span>' : '') + '</span>';
-    } else {
-      var diffHtml = ((type === 'build' || type === 'trans') && res.given)
-        ? renderWordDiffHtml(res.given, DB.acceptedAnswers(q))
-        : '';
-      fb.innerHTML =
-        '<span><span class="fb-mark">Chưa đúng.</span> ' +
-          (res.given ? 'Bạn trả lời: <s>' + esc(res.given) + '</s>. ' : 'Bạn chưa trả lời. ') +
-          'Đáp án đúng: <b>' + esc(res.expected) + '</b>.' +
-          (note ? ' <span class="fb-note">' + esc(note) + '</span>' : '') +
-        '</span>' +
-        diffHtml;
-    }
+    fb.innerHTML = buildFeedbackHtml(type, q, res, isRestored, qidStr);
   }
 
   function recordFirstAttemptOnce(type, i, res) {
@@ -3988,35 +4602,636 @@
     return true;
   }
 
+  function renderComboStatus() {
+    var hideCombo = (practiceMode === 'exam') || (SKIP_STAGE > 0) || (comboCount < 2);
+    var tier = comboCount >= 7 ? 'blazing' : (comboCount >= 4 ? 'hot' : 'warm');
+    var isHot = comboCount >= 4;
+    var label = 'Combo ×' + comboCount;
+
+    ['focus-combo-status', 'practice-combo-status'].forEach(function (pillId) {
+      var pill = $(pillId);
+      if (!pill) return;
+      pill.hidden = hideCombo;
+      pill.classList.toggle('is-hot', !hideCombo && isHot);
+      pill.setAttribute('data-combo-tier', hideCombo ? 'none' : tier);
+    });
+    setText('focus-combo-text', label);
+    setText('practice-combo-text', label);
+  }
+
   function checkSingleGuided(type, i) {
     var q = EX[type][i];
-    if (!q) return;
+    if (!q) return null;
     var qidStr = questionKey(type, i, q);
+    var wasFirst = !firstAttempt[qidStr];
     var res = gradeOne(type, i);
     recordFirstAttemptOnce(type, i, res);
+    if (wasFirst && practiceMode === 'guided') {
+      if (res.ok) {
+        comboCount++;
+        if (comboCount > maxCombo) maxCombo = comboCount;
+      } else {
+        comboCount = 0;
+      }
+      renderComboStatus();
+    }
     latestAttempt[qidStr] = { ok: !!res.ok, given: res.given };
     checkedMap[qidStr] = true;
+    skippedQids.delete(qidStr);
     showFeedback(type, i, res, false);
+    lockQuestion(type, i, true);
     renderExamPalette();
+    updateFocusProgressBar();
+    updateHeaderProgress();
+    syncFocusActionDock();
     saveDraftDebounced();
+    return res;
   }
 
   function lockQuestion(type, i, on) {
     var el = qEl(type, i);
     if (!el) return;
-    each(el.querySelectorAll('input'), function (inp) { inp.disabled = !!on; });
+    var useReadOnly = (practiceMode === 'guided' && !submitted);
+    each(el.querySelectorAll('input'), function (inp) {
+      if (inp.type === 'text') {
+        if (!on) {
+          inp.readOnly = false;
+          inp.disabled = false;
+        } else if (useReadOnly) {
+          inp.readOnly = true;
+          inp.disabled = false;
+        } else {
+          inp.readOnly = true;
+          inp.disabled = true;
+        }
+      } else {
+        inp.disabled = !!on;
+      }
+    });
     if (type === 'build') renderBuildQuestion(i);
+  }
+
+  function isExamIntroPending() {
+    return !!(D && D.isExam && SKIP_STAGE === 0 && !examStarted && !submitted);
+  }
+
+  function isFocusCardActive() {
+    return !!(practiceMode === 'guided' && focusView === 'focus' && !isExamIntroPending() && flatQuestions.length > 0);
+  }
+
+  function countCheckedQuestions() {
+    var c = 0;
+    for (var i = 0; i < flatQuestions.length; i++) {
+      if (checkedMap[flatQuestions[i].qidStr]) c++;
+    }
+    return c;
+  }
+
+  function updateFocusProgressBar() {
+    var cur = flatQuestions[focusCursor];
+    var total = flatQuestions.length;
+    var checkedCnt = countCheckedQuestions();
+    var pct = total ? Math.round((checkedCnt / total) * 100) : 0;
+    if (cur && total > 0) {
+      setText('focus-progress-text', 'Câu ' + (focusCursor + 1) + ' trên ' + total + ' · ' + cur.partLabel);
+    }
+    var progTrack = $('focus-progress');
+    var progFill = $('focus-progress-fill');
+    if (progTrack) progTrack.setAttribute('aria-valuenow', String(pct));
+    if (progFill && progFill.style && typeof progFill.style.setProperty === 'function') {
+      progFill.style.setProperty('--p', pct + '%');
+    }
+  }
+
+  function syncFocusActionDock() {
+    var dock = $('focus-action-bar');
+    if (!dock) return;
+    if (!isFocusCardActive() || (submitted && victoryOpen)) {
+      setHiddenAndInert(dock, true);
+      return;
+    }
+    var cur = flatQuestions[focusCursor];
+    if (!cur) {
+      setHiddenAndInert(dock, true);
+      return;
+    }
+    setHiddenAndInert(dock, false);
+
+    var isChecked = !!checkedMap[cur.qidStr];
+    var graded = latestAttempt[cur.qidStr] || firstAttempt[cur.qidStr] || null;
+    dock.classList.remove('is-correct', 'is-wrong');
+    if (isChecked && graded) {
+      dock.classList.add(graded.ok ? 'is-correct' : 'is-wrong');
+    }
+
+    var fbBox = $('focus-feedback-box');
+    if (fbBox) {
+      if (isChecked && graded) {
+        var expectedRes = gradeOne(cur.type, cur.i);
+        fbBox.innerHTML = buildFeedbackHtml(cur.type, cur.q, {
+          ok: !!graded.ok,
+          given: graded.given != null ? graded.given : expectedRes.given,
+          expected: expectedRes.expected
+        }, false, cur.qidStr);
+      } else {
+        fbBox.innerHTML = '';
+      }
+    }
+
+    var hintBtn = $('focus-hint-btn');
+    if (hintBtn) {
+      var hasHint = !!(cur.q && cur.q.hint);
+      hintBtn.hidden = !hasHint;
+      if (hasHint) {
+        var qNode = qEl(cur.type, cur.i);
+        var hintBody = qNode && qNode.querySelector('[data-hint-body]');
+        hintBtn.setAttribute('aria-expanded', (hintBody && !hintBody.hidden) ? 'true' : 'false');
+      }
+    }
+
+    var flagBtn = $('focus-flag-btn');
+    if (flagBtn) {
+      var flg = flagsSet.has(cur.qidStr);
+      flagBtn.classList.toggle('is-flagged', flg);
+      flagBtn.setAttribute('aria-pressed', flg ? 'true' : 'false');
+    }
+
+    var skipBtn = $('focus-skip-btn');
+    if (skipBtn) skipBtn.hidden = isChecked || submitted;
+
+    var checkBtn = $('focus-check-btn');
+    if (checkBtn) checkBtn.hidden = isChecked || submitted;
+
+    var nextBtn = $('focus-next-btn');
+    if (nextBtn) {
+      nextBtn.hidden = !isChecked && !submitted;
+      var remUnchecked = flatQuestions.filter(function (it) { return !checkedMap[it.qidStr]; }).length;
+      nextBtn.textContent = (!submitted && remUnchecked === 0) ? 'Hoàn thành bài tập' : 'Tiếp tục';
+    }
+  }
+
+  function focusActiveCardControl() {
+    if (!isFocusCardActive() || (submitted && victoryOpen)) return;
+    var cur = flatQuestions[focusCursor];
+    if (!cur) return;
+    if (checkedMap[cur.qidStr]) {
+      var nxt = $('focus-next-btn');
+      if (nxt && !nxt.hidden && typeof nxt.focus === 'function') {
+        try { nxt.focus({ preventScroll: true }); } catch (e) { try { nxt.focus(); } catch (err) {} }
+      }
+      return;
+    }
+    var qNode = qEl(cur.type, cur.i);
+    if (!qNode) return;
+    var target = null;
+    if (cur.type === 'fill' || cur.type === 'trans' || cur.type === 'review') {
+      target = qNode.querySelector('input[type="text"]:not([readonly]):not([disabled])');
+    } else if (cur.type === 'build') {
+      target = qNode.querySelector('.build-pool .word-chip:not([disabled])') || qNode.querySelector('.build-answer .word-chip:not([disabled])');
+    } else if (cur.type === 'mc') {
+      target = qNode.querySelector('input[type="radio"]:checked:not([disabled])') || qNode.querySelector('input[type="radio"]:not([disabled])');
+    }
+    if (target && typeof target.focus === 'function') {
+      setTimeout(function () {
+        try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (err) {} }
+      }, 0);
+    }
+  }
+
+  function renderFocusVictoryCard() {
+    var card = $('focus-victory-card');
+    if (!card || !D) return;
+    var stats = lastSubmitStats || {
+      total: totalQuestions(),
+      currentCorrect: totalQuestions() - lastWrong.length,
+      currentPct: 100,
+      firstPct: 100,
+      masteryPassed: true
+    };
+    var totalAll = computeTotalRawQuestions();
+    var extraCount = (!D.isPractice && !D.isExam && SKIP_STAGE === 0 && compactScope)
+      ? Math.max(0, totalAll - stats.total)
+      : 0;
+    var nextDayHref = D.day < TOTAL_DAYS
+      ? lessonHref(D.day + 1, ((D.day + 1) % 10 === 9) ? 'practice' : 'vocab')
+      : homeHref('/today');
+    var nextDayLabel = D.day < TOTAL_DAYS
+      ? ('Học tiếp Ngày ' + pad2(D.day + 1) + ' →')
+      : 'Về bàn học Hôm nay';
+
+    var actionsHtml = '';
+    if (lastWrong.length > 0 && SKIP_STAGE === 0) {
+      actionsHtml += '<button type="button" class="btn btn-primary" data-victory-action="retry-wrong">Làm lại ' + lastWrong.length + ' câu sai</button>';
+      if (stats.masteryPassed) {
+        actionsHtml += '<a class="btn btn-ghost" href="' + esc(nextDayHref) + '">' + esc(nextDayLabel) + '</a>';
+      }
+    } else {
+      actionsHtml += '<a class="btn btn-primary" href="' + esc(nextDayHref) + '">' + esc(nextDayLabel) + '</a>';
+      actionsHtml += '<a class="btn btn-ghost" href="' + esc(homeHref('/today')) + '">Về trang Hôm nay</a>';
+    }
+    if (extraCount > 0) {
+      actionsHtml += '<button type="button" class="btn btn-ghost" data-victory-action="expand-scope">Luyện thêm chuyên sâu (+' + extraCount + ' câu)</button>';
+    }
+    actionsHtml += '<button type="button" class="text-action" data-victory-action="view-all">Xem lại toàn bộ lời giải</button>';
+
+    card.innerHTML =
+      '<div class="victory-emblem" aria-hidden="true">' + icon('trophy', '') + '</div>' +
+      '<h2 class="panel-title" id="focus-victory-title">' +
+        esc(stats.masteryPassed ? ('Hoàn thành bài tập Ngày ' + pad2(D.day)) : ('Kết quả bài tập Ngày ' + pad2(D.day))) +
+      '</h2>' +
+      '<p class="field-hint">' +
+        esc(stats.masteryPassed
+          ? 'Bạn đã vượt mốc yêu cầu 70%. Tiến độ và khu vườn chuỗi học đã được cập nhật.'
+          : ('Cần đạt tối thiểu ' + Math.ceil(stats.total * PASS_RATIO) + '/' + stats.total + ' câu đúng để đánh dấu hoàn thành ngày này.')) +
+      '</p>' +
+      '<div class="exam-breakdown">' +
+        '<div class="breakdown-cell"><span>Điểm đạt</span><strong class="tabular-num">' + stats.currentCorrect + '/' + stats.total + ' (' + stats.currentPct + '%)</strong></div>' +
+        '<div class="breakdown-cell"><span>Đúng ngay lần đầu</span><strong class="tabular-num">' + stats.firstPct + '%</strong></div>' +
+        '<div class="breakdown-cell"><span>Combo cao nhất</span><strong class="tabular-num">×' + maxCombo + '</strong></div>' +
+      '</div>' +
+      '<div class="q-action-row">' + actionsHtml + '</div>';
+  }
+
+  function renderExamIntroCard() {
+    var intro = $('exam-intro-card');
+    if (!intro || !D || !D.isExam) return;
+    var totalAll = computeTotalRawQuestions();
+    var hasDualScope = totalAll > 40 && SKIP_STAGE === 0;
+    setText('exam-intro-title', 'Bài kiểm tra cột mốc · Ngày ' + pad2(D.day) + ' (' + (D.cefr || '') + ')');
+
+    var optsWrap = $('exam-scope-options');
+    if (optsWrap) {
+      if (hasDualScope) {
+        var stdChecked = examSelectedScope !== 'full';
+        optsWrap.innerHTML =
+          '<label class="opt opt-tile' + (stdChecked ? ' is-selected' : '') + '">' +
+            '<input type="radio" name="exam-scope-choice" value="standard"' + (stdChecked ? ' checked' : '') + '>' +
+            '<span><strong>Đề chuẩn 32 câu · 25 phút</strong><br><span class="meta-text">Bao phủ trọn 5 dạng bài cốt lõi của chặng</span></span>' +
+          '</label>' +
+          '<label class="opt opt-tile' + (!stdChecked ? ' is-selected' : '') + '">' +
+            '<input type="radio" name="exam-scope-choice" value="full"' + (!stdChecked ? ' checked' : '') + '>' +
+            '<span><strong>Đề toàn phần ' + totalAll + ' câu · 40 phút</strong><br><span class="meta-text">Làm toàn bộ ngân hàng câu hỏi mở rộng</span></span>' +
+          '</label>';
+      } else {
+        optsWrap.innerHTML =
+          '<label class="opt opt-tile is-selected">' +
+            '<input type="radio" name="exam-scope-choice" value="full" checked>' +
+            '<span><strong>Đề chuẩn ' + totalAll + ' câu · 30 phút</strong><br><span class="meta-text">Bao phủ trọn 5 dạng bài kiểm tra cột mốc</span></span>' +
+          '</label>';
+      }
+    }
+
+    var targetQ = hasDualScope ? (examSelectedScope === 'full' ? totalAll : 32) : totalAll;
+    var targetMins = hasDualScope ? (examSelectedScope === 'full' ? 40 : 25) : 30;
+    setText('exam-intro-meta', 'Thời lượng: ' + targetMins + ' phút · Mốc đạt yêu cầu: tối thiểu ' + Math.ceil(targetQ * PASS_RATIO) + '/' + targetQ + ' câu đúng (70%).');
+  }
+
+  function syncFocusModeLayout(focusBehavior) {
+    var tabPrac = $('tab-practice');
+    var wb = $('practice-workbench');
+    var rail = $('practice-rail');
+    var topBar = $('focus-top-bar');
+    var viewSeg = $('practice-view-seg');
+    var introCard = $('exam-intro-card');
+    var victoryCard = $('focus-victory-card');
+    var dock = $('focus-action-bar');
+    var bdEl = $('exam-breakdown');
+
+    var introOpen = isExamIntroPending();
+    var isGuided = (practiceMode === 'guided') && !introOpen;
+    var isFocus = isFocusCardActive();
+    var showVictory = !!(isFocus && submitted && victoryOpen);
+
+    if (introCard) {
+      if (introOpen) renderExamIntroCard();
+      setHiddenAndInert(introCard, !introOpen);
+    }
+
+    if (tabPrac) {
+      tabPrac.classList.toggle('is-focus-mode', isFocus && !showVictory);
+    }
+    if (wb) {
+      wb.setAttribute('data-layout', practiceMode === 'exam' ? 'exam' : (focusView === 'focus' ? 'focus' : 'all'));
+    }
+
+    if (viewSeg) {
+      each(viewSeg.querySelectorAll('[data-pview]'), function (b) {
+        var on = b.getAttribute('data-pview') === focusView;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+
+    if (topBar) {
+      setHiddenAndInert(topBar, !isGuided || showVictory);
+      var progText = $('focus-progress-text');
+      var progTrack = $('focus-progress');
+      if (progText) progText.hidden = (focusView !== 'focus');
+      if (progTrack) progTrack.hidden = (focusView !== 'focus');
+    }
+
+    setHiddenAndInert(rail, introOpen || isFocus);
+    if (bdEl) setHiddenAndInert(bdEl, !submitted || isFocus || introOpen);
+
+    if (introOpen) {
+      TYPES.forEach(function (t) { setHiddenAndInert($(t.block), true); });
+      setHiddenAndInert(dock, true);
+      setHiddenAndInert(victoryCard, true);
+      return;
+    }
+
+    if (showVictory) {
+      TYPES.forEach(function (t) { setHiddenAndInert($(t.block), true); });
+      flatQuestions.forEach(function (it) {
+        var qNode = qEl(it.type, it.i);
+        if (qNode) {
+          qNode.classList.remove('is-active');
+          setHiddenAndInert(qNode, true);
+        }
+      });
+      setHiddenAndInert(dock, true);
+      renderFocusVictoryCard();
+      setHiddenAndInert(victoryCard, false);
+      if (focusBehavior === 'victory' && victoryCard) {
+        var primaryCta = victoryCard.querySelector('button, a');
+        if (primaryCta && typeof primaryCta.focus === 'function') {
+          setTimeout(function () {
+            try { primaryCta.focus({ preventScroll: true }); } catch (e) {}
+          }, 0);
+        }
+      }
+      return;
+    }
+
+    setHiddenAndInert(victoryCard, true);
+
+    if (isFocus) {
+      var cur = flatQuestions[focusCursor];
+      if (!cur) return;
+      focusedQ = { type: cur.type, i: cur.i, qidStr: cur.qidStr };
+
+      TYPES.forEach(function (t) {
+        var blk = $(t.block);
+        if (!blk) return;
+        setHiddenAndInert(blk, t.key !== cur.type);
+        var titleEl = blk.querySelector('.ex-title');
+        if (titleEl) titleEl.hidden = true;
+      });
+
+      flatQuestions.forEach(function (it) {
+        var qNode = qEl(it.type, it.i);
+        if (!qNode) return;
+        var isCur = (it.idx === focusCursor);
+        qNode.classList.toggle('is-active', isCur);
+        setHiddenAndInert(qNode, !isCur);
+        var inlineFb = qNode.querySelector('.q-feedback');
+        var qTools = qNode.querySelector('.q-tools');
+        var chkOne = qNode.querySelector('[data-check-one]');
+        var tgHint = qNode.querySelector('[data-toggle-hint]');
+        if (inlineFb) inlineFb.hidden = true;
+        if (qTools) qTools.hidden = true;
+        if (chkOne) chkOne.hidden = true;
+        if (tgHint) tgHint.hidden = true;
+      });
+
+      updateFocusProgressBar();
+      syncFocusActionDock();
+
+      if (focusBehavior === 'question') {
+        focusActiveCardControl();
+      } else if (focusBehavior === 'next') {
+        var nxtBtn = $('focus-next-btn');
+        if (nxtBtn && !nxtBtn.hidden && typeof nxtBtn.focus === 'function') {
+          setTimeout(function () {
+            try { nxtBtn.focus({ preventScroll: true }); } catch (e) {}
+          }, 0);
+        }
+      }
+      return;
+    }
+
+    // All-questions view ('all' in Guided mode, or Exam mode)
+    setHiddenAndInert(dock, true);
+    TYPES.forEach(function (t) {
+      var blk = $(t.block);
+      if (!blk) return;
+      setHiddenAndInert(blk, EX[t.key].length === 0);
+      var titleEl = blk.querySelector('.ex-title');
+      if (titleEl) titleEl.hidden = false;
+    });
+    flatQuestions.forEach(function (it) {
+      var qNode = qEl(it.type, it.i);
+      if (!qNode) return;
+      qNode.classList.remove('is-active');
+      setHiddenAndInert(qNode, false);
+      var inlineFb = qNode.querySelector('.q-feedback');
+      var qTools = qNode.querySelector('.q-tools');
+      var chkOne = qNode.querySelector('[data-check-one]');
+      var tgHint = qNode.querySelector('[data-toggle-hint]');
+      if (inlineFb) inlineFb.hidden = false;
+      if (qTools) qTools.hidden = false;
+      if (chkOne) chkOne.hidden = (practiceMode !== 'guided');
+      if (tgHint) tgHint.hidden = false;
+    });
+  }
+
+  function toggleHintForQuestion(item) {
+    if (!item) return;
+    var tab = $('tab-practice');
+    if (!tab) return;
+    var body = tab.querySelector('[data-hint-body="' + item.qidStr + '"]');
+    if (!body) return;
+    body.hidden = !body.hidden;
+    var inlineBtn = tab.querySelector('[data-toggle-hint="' + item.qidStr + '"]');
+    if (inlineBtn) inlineBtn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+    var dockHint = $('focus-hint-btn');
+    if (dockHint) dockHint.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+  }
+
+  function toggleFlagForQuestion(qidStr) {
+    if (!qidStr) return;
+    if (flagsSet.has(qidStr)) flagsSet.delete(qidStr);
+    else flagsSet.add(qidStr);
+    var on = flagsSet.has(qidStr);
+    var tab = $('tab-practice');
+    if (tab) {
+      var inlineFlag = tab.querySelector('[data-flag-q="' + qidStr + '"]');
+      if (inlineFlag) {
+        inlineFlag.classList.toggle('is-flagged', on);
+        inlineFlag.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+    syncFocusActionDock();
+    renderExamPalette();
+    saveDraftDebounced();
+  }
+
+  function handleFocusCheckCurrent() {
+    if (!isFocusCardActive() || submitted) return;
+    var cur = flatQuestions[focusCursor];
+    if (!cur || checkedMap[cur.qidStr]) return;
+    setBusyFlag('practice', true);
+    checkSingleGuided(cur.type, cur.i);
+    syncFocusModeLayout('next');
+  }
+
+  function advanceFocusCard(isSkip) {
+    if (!isFocusCardActive()) return;
+    var cur = flatQuestions[focusCursor];
+    if (!cur) return;
+
+    if (submitted) {
+      if (focusCursor < flatQuestions.length - 1) {
+        focusCursor++;
+        syncFocusModeLayout('question');
+      } else {
+        victoryOpen = true;
+        syncFocusModeLayout('victory');
+      }
+      return;
+    }
+
+    if (isSkip && !checkedMap[cur.qidStr]) {
+      skippedQids.add(cur.qidStr);
+    }
+
+    var unchecked = flatQuestions.filter(function (it) { return !checkedMap[it.qidStr]; });
+    if (!unchecked.length) {
+      submitPractice();
+      victoryOpen = true;
+      syncFocusModeLayout('victory');
+      return;
+    }
+
+    // Find next unchecked question after focusCursor that hasn't been skipped in this pass
+    var nextIdx = -1;
+    for (var step = 1; step <= flatQuestions.length; step++) {
+      var candIdx = (focusCursor + step) % flatQuestions.length;
+      var cand = flatQuestions[candIdx];
+      if (!checkedMap[cand.qidStr] && !skippedQids.has(cand.qidStr)) {
+        // Avoid wrapping backwards in first pass unless no forward unskipped item exists
+        if (candIdx > focusCursor) {
+          nextIdx = candIdx;
+          break;
+        }
+      }
+    }
+
+    if (nextIdx === -1) {
+      // Check if there is any unskipped unchecked item anywhere before focusCursor
+      for (var pre = 0; pre < focusCursor; pre++) {
+        if (!checkedMap[flatQuestions[pre].qidStr] && !skippedQids.has(flatQuestions[pre].qidStr)) {
+          nextIdx = pre;
+          break;
+        }
+      }
+    }
+
+    if (nextIdx === -1) {
+      // Every remaining unchecked item was skipped!
+      if (deferredLoopActive && isSkip && skippedQids.size >= unchecked.length) {
+        if (window.confirm('Bạn còn ' + unchecked.length + ' câu bỏ qua chưa làm. Nộp bài ngay và tính các câu bỏ qua là sai?')) {
+          submitPractice();
+          victoryOpen = true;
+          syncFocusModeLayout('victory');
+          return;
+        }
+      }
+      skippedQids.clear();
+      deferredLoopActive = true;
+      nextIdx = unchecked[0].idx;
+      showLessonToast('Quay lại ' + unchecked.length + ' câu bạn đã tạm bỏ qua.');
+    }
+
+    focusCursor = nextIdx;
+    syncFocusModeLayout('question');
+  }
+
+  function toggleOddPracticeScope(forceExpandFromVictory) {
+    if (!D || D.isPractice || D.isExam || SKIP_STAGE > 0) return;
+    if ((submitted || submitCount > 0) && !forceExpandFromVictory && !compactScope) return;
+
+    var snapAnswers = collectDraftAnswers();
+    var snapChecked = Object.assign({}, checkedMap);
+    var snapLatest = Object.assign({}, latestAttempt);
+
+    if (forceExpandFromVictory) {
+      if (!compactScope) return;
+      compactScope = false;
+      submitted = false;
+      victoryOpen = false;
+      setBusyFlag('practice', true);
+      var subBtn = $('eng-submit');
+      if (subBtn) subBtn.disabled = false;
+    } else {
+      if (submitted) return;
+      compactScope = !compactScope;
+    }
+
+    skippedQids.clear();
+    deferredLoopActive = false;
+    computeBalancedExercises();
+    renderAllPracticeBlocks();
+
+    TYPES.forEach(function (t) {
+      EX[t.key].forEach(function (q, i) {
+        var qidStr = questionKey(t.key, i, q);
+        if (snapAnswers[qidStr]) applySavedValue(t.key, i, snapAnswers[qidStr]);
+        if (practiceMode === 'guided' && snapChecked[qidStr]) {
+          var res = gradeOne(t.key, i);
+          checkedMap[qidStr] = true;
+          latestAttempt[qidStr] = snapLatest[qidStr] || { ok: !!res.ok, given: res.given };
+          showFeedback(t.key, i, res, true);
+          lockQuestion(t.key, i, true);
+        }
+      });
+    });
+
+    var firstOpen = -1;
+    for (var fi = 0; fi < flatQuestions.length; fi++) {
+      if (!checkedMap[flatQuestions[fi].qidStr]) {
+        firstOpen = fi;
+        break;
+      }
+    }
+    focusCursor = firstOpen >= 0 ? firstOpen : 0;
+
+    syncOddScopeButtonLabel();
+    syncPostSubmitControls();
+    updatePracticeProgress();
+    syncFocusModeLayout('question');
+  }
+
+  function syncOddScopeButtonLabel() {
+    var scopeBtn = $('practice-scope-btn');
+    if (!scopeBtn) return;
+    var totalAll = computeTotalRawQuestions();
+    if (D.isPractice || D.isExam || SKIP_STAGE > 0 || totalAll <= 16) {
+      scopeBtn.hidden = true;
+      return;
+    }
+    scopeBtn.hidden = false;
+    var curTotal = totalQuestions();
+    var extra = Math.max(0, totalAll - curTotal);
+    scopeBtn.textContent = compactScope
+      ? ('Luyện thêm chuyên sâu (+' + extra + ' câu)')
+      : 'Thu gọn về 14 câu cốt lõi';
   }
 
   function syncPostSubmitControls() {
     var locked = submitted || submitCount > 0;
     var scopeBtn = $('practice-scope-btn');
-    if (scopeBtn) scopeBtn.disabled = locked;
+    if (scopeBtn) {
+      // Allow expanding from 14 -> 35 even after completing the 14 core questions!
+      scopeBtn.disabled = locked && !compactScope;
+    }
     var seg = $('practice-mode-seg');
     if (seg) {
       each(seg.querySelectorAll('[data-pmode]'), function (b) {
-        if (locked || (SKIP_STAGE > 0 && b.getAttribute('data-pmode') === 'guided')) {
+        if (locked || (SKIP_STAGE > 0 && b.getAttribute('data-pmode') === 'guided') || (D && D.isExam && b.getAttribute('data-pmode') === 'guided')) {
           b.disabled = true;
+        } else {
+          b.disabled = false;
         }
       });
     }
@@ -4070,6 +5285,14 @@
     var currentPct = Math.round((currentCorrect / total) * 100);
     var masteryPassed = (currentCorrect / total) >= PASS_RATIO;
     var skipPassed = SKIP_STAGE > 0 ? ((firstCorrect / total) >= SKIP_PASS_RATIO) : false;
+    lastSubmitStats = {
+      total: total,
+      firstCorrect: firstCorrect,
+      currentCorrect: currentCorrect,
+      firstPct: firstPct,
+      currentPct: currentPct,
+      masteryPassed: SKIP_STAGE > 0 ? skipPassed : masteryPassed
+    };
 
     if (SKIP_STAGE > 0) {
       DB.recordDayScore(D.day, firstCorrect, total, skipPassed, isResubmit ? { skipLog: true } : undefined);
@@ -4077,7 +5300,6 @@
       DB.recordDayScore(D.day, currentCorrect, total, masteryPassed, isResubmit ? { skipLog: true } : undefined);
     }
     DB.logStudyMinutes(1, { sessionComplete: false });
-    seedDayVocabOnce();
     DB.clearDraft(D.day);
     setText('draft-status', 'Đã nộp bài và xóa bản nháp.');
     updateStepperCheckmarks();
@@ -4125,8 +5347,9 @@
         ? ('<strong>' + currentCorrect + '/' + total + ' (' + currentPct + '% · lần thử đầu ' + firstCorrect + '/' + total + ', ' + firstPct + '%)</strong>. ')
         : ('<strong>' + currentCorrect + '/' + total + ' (' + currentPct + '%)</strong>. ');
       if (masteryPassed) {
+        var nextHash = ((D.day + 1) % 10 === 9) ? 'practice' : 'vocab';
         var nextDayLinkHtml = D.day < TOTAL_DAYS
-          ? ('<a class="text-link" href="' + esc(lessonHref(D.day + 1, 'vocab')) + '">Học tiếp Ngày ' + pad2(D.day + 1) + ' →</a>')
+          ? ('<a class="text-link" href="' + esc(lessonHref(D.day + 1, nextHash)) + '">Học tiếp Ngày ' + pad2(D.day + 1) + ' →</a>')
           : '';
         out.innerHTML =
           '<p>' + scoreHeadline + 'Đạt yêu cầu. Ngày ' + pad2(D.day) + ' đã hoàn thành.</p>' +
@@ -4142,7 +5365,7 @@
 
     var bdEl = $('exam-breakdown');
     if (bdEl) {
-      bdEl.hidden = false;
+      bdEl.hidden = isFocusCardActive();
       bdEl.innerHTML = TYPES.filter(function (t) { return breakdown[t.key][1] > 0; }).map(function (t) {
         var r = breakdown[t.key][0], tot = breakdown[t.key][1];
         var p = Math.round((r / tot) * 100);
@@ -4163,21 +5386,32 @@
 
     renderScoreBadge();
     renderExamPalette();
-    if (out && out.scrollIntoView) out.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    if (isFocusCardActive()) {
+      victoryOpen = true;
+      syncFocusModeLayout('victory');
+    } else if (out && out.scrollIntoView) {
+      out.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   }
 
   function retryWrong() {
     if (!lastWrong.length) return;
-    lastWrong.forEach(function (w) {
+    var firstWrongQid = null;
+    lastWrong.forEach(function (w, idx) {
       var el = qEl(w.type, w.i);
       if (!el) return;
       var q = EX[w.type] && EX[w.type][w.i];
       if (q) {
         var qidStr = questionKey(w.type, w.i, q);
+        if (idx === 0) firstWrongQid = qidStr;
         delete checkedMap[qidStr];
         delete latestAttempt[qidStr];
       }
       el.classList.remove('is-correct', 'is-wrong');
+      each(el.querySelectorAll('.opt-tile, .opt'), function (lbl) {
+        lbl.classList.remove('is-correct', 'is-wrong');
+      });
       var fb = el.querySelector('.q-feedback');
       if (fb) { fb.innerHTML = ''; fb.className = 'q-feedback'; }
       if (w.type === 'build') buildState[w.i].chosen = [];
@@ -4187,14 +5421,30 @@
     var first = qEl(lastWrong[0].type, lastWrong[0].i);
     lastWrong = [];
     submitted = false;
+    victoryOpen = false;
+    skippedQids.clear();
+    deferredLoopActive = false;
+    comboCount = 0;
+    renderComboStatus();
     setBusyFlag('practice', true);
     var subBtn = $('eng-submit');
     if (subBtn) subBtn.disabled = false;
     var retryBtn = $('eng-retry-wrong');
     if (retryBtn) retryBtn.hidden = true;
+    if (firstWrongQid) {
+      for (var fi = 0; fi < flatQuestions.length; fi++) {
+        if (flatQuestions[fi].qidStr === firstWrongQid) {
+          focusCursor = fi;
+          break;
+        }
+      }
+    }
     syncPostSubmitControls();
     updatePracticeProgress();
-    if (first && first.scrollIntoView) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    syncFocusModeLayout('question');
+    if (!isFocusCardActive() && first && first.scrollIntoView) {
+      first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   }
 
   /* ---------- Practice Mode, Scope & Countdown Timer ---------- */
@@ -4246,13 +5496,17 @@
         var on = b.getAttribute('data-pmode') === practiceMode;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        if (SKIP_STAGE > 0 && b.getAttribute('data-pmode') === 'guided') {
+        if ((SKIP_STAGE > 0 || (D && D.isExam)) && b.getAttribute('data-pmode') === 'guided') {
           b.disabled = true;
         }
       });
     }
+    if (practiceMode === 'exam') {
+      focusView = 'all';
+    }
     var timerWrap = $('exam-timer-wrap');
     if (timerWrap) timerWrap.hidden = (practiceMode !== 'exam');
+    renderComboStatus();
     syncCheatSheetAvailability();
     syncPostSubmitControls();
   }
@@ -4263,14 +5517,30 @@
       ALL_EX[t.key] = Array.isArray(list) ? list : [];
     });
 
-    var estMins = (D && Number(D.estimatedMinutes) > 0) ? Math.round(Number(D.estimatedMinutes)) : 35;
-    timerSecondsLeft = Math.max(5, Math.min(180, estMins)) * 60;
+    var totalAll = computeTotalRawQuestions();
+    practiceMode = (D.isExam || SKIP_STAGE > 0) ? 'exam' : 'guided';
+    focusView = (practiceMode === 'guided') ? 'focus' : 'all';
+    focusCursor = 0;
+    skippedQids.clear();
+    deferredLoopActive = false;
+    victoryOpen = false;
+    comboCount = 0;
+    maxCombo = 0;
+    lastSubmitStats = null;
+    examStarted = !(D.isExam && SKIP_STAGE === 0);
+    examSelectedScope = (D.isExam && totalAll > 40 && SKIP_STAGE === 0) ? 'standard' : 'full';
+
+    if (D.isExam && SKIP_STAGE === 0) {
+      compactScope = (totalAll > 40);
+      var initExamMins = totalAll > 40 ? 25 : 30;
+      timerSecondsLeft = initExamMins * 60;
+    } else {
+      compactScope = (!D.isPractice && !D.isExam && SKIP_STAGE === 0 && totalAll > 16);
+      var estMins = (D && Number(D.estimatedMinutes) > 0) ? Math.round(Number(D.estimatedMinutes)) : 35;
+      timerSecondsLeft = Math.max(5, Math.min(180, estMins)) * 60;
+    }
     var timerDisp = $('exam-timer-display');
     if (timerDisp) timerDisp.textContent = formatMmSs(timerSecondsLeft);
-
-    var totalAll = TYPES.reduce(function (n, t) { return n + ALL_EX[t.key].length; }, 0);
-    practiceMode = (D.isExam || SKIP_STAGE > 0) ? 'exam' : 'guided';
-    compactScope = (!D.isPractice && !D.isExam && SKIP_STAGE === 0 && totalAll > 22);
 
     if (SKIP_STAGE > 0) {
       var skipBanner = $('skip-challenge-banner');
@@ -4278,36 +5548,115 @@
       setText('skip-challenge-title', 'Kiểm tra vượt giai đoạn ' + SKIP_STAGE + ' · Đạt từ 80% để đánh dấu đã vượt');
     }
 
-    var scopeBtn = $('practice-scope-btn');
-    if (scopeBtn && !D.isPractice && !D.isExam && totalAll > 22) {
-      scopeBtn.hidden = false;
-      var syncScopeLabel = function () {
-        scopeBtn.textContent = compactScope
-          ? ('Mở rộng toàn bộ ' + totalAll + ' câu')
-          : 'Thu gọn 20 câu trọng tâm';
-      };
-      syncScopeLabel();
-      scopeBtn.addEventListener('click', function () {
-        if (submitted || submitCount > 0) return;
-        var snap = collectDraftAnswers();
-        compactScope = !compactScope;
-        computeBalancedExercises();
-        renderAllPracticeBlocks();
-        TYPES.forEach(function (t) {
-          EX[t.key].forEach(function (q, i) {
-            var qidStr = questionKey(t.key, i, q);
-            if (snap[qidStr]) applySavedValue(t.key, i, snap[qidStr]);
-          });
-        });
-        syncScopeLabel();
-        updatePracticeProgress();
-      });
-    }
-
     computeBalancedExercises();
+    syncOddScopeButtonLabel();
     syncPracticeModeUI();
     renderAllPracticeBlocks();
     restoreDraftIfPresent();
+    syncOddScopeButtonLabel();
+
+    var scopeBtn = $('practice-scope-btn');
+    if (scopeBtn) {
+      scopeBtn.addEventListener('click', function () {
+        toggleOddPracticeScope(false);
+      });
+    }
+
+    var viewSeg = $('practice-view-seg');
+    if (viewSeg) {
+      viewSeg.addEventListener('click', function (ev) {
+        var b = closest(ev.target, '[data-pview]');
+        if (!b || practiceMode !== 'guided') return;
+        var nextView = b.getAttribute('data-pview') === 'all' ? 'all' : 'focus';
+        if (nextView === focusView) return;
+        focusView = nextView;
+        if (focusView === 'focus' && submitted) victoryOpen = false;
+        syncFocusModeLayout(focusView === 'focus' ? 'question' : '');
+      });
+    }
+
+    var introOpts = $('exam-scope-options');
+    if (introOpts) {
+      introOpts.addEventListener('change', function (ev) {
+        if (!ev.target || ev.target.name !== 'exam-scope-choice') return;
+        examSelectedScope = ev.target.value === 'full' ? 'full' : 'standard';
+        renderExamIntroCard();
+      });
+    }
+
+    var examStartBtn = $('exam-start-btn');
+    if (examStartBtn) {
+      examStartBtn.addEventListener('click', function () {
+        if (!D || !D.isExam || examStarted) return;
+        var rawTotal = computeTotalRawQuestions();
+        examStarted = true;
+        compactScope = (rawTotal > 40 && examSelectedScope === 'standard');
+        var mins = rawTotal > 40 ? (compactScope ? 25 : 40) : 30;
+        timerSecondsLeft = mins * 60;
+        var disp = $('exam-timer-display');
+        if (disp) disp.textContent = formatMmSs(timerSecondsLeft);
+        computeBalancedExercises();
+        renderAllPracticeBlocks();
+        syncFocusModeLayout();
+        if (!timerRunning) toggleExamTimer();
+      });
+    }
+
+    var focusHintBtn = $('focus-hint-btn');
+    if (focusHintBtn) {
+      focusHintBtn.addEventListener('click', function () {
+        if (!isFocusCardActive()) return;
+        toggleHintForQuestion(flatQuestions[focusCursor]);
+      });
+    }
+
+    var focusFlagBtn = $('focus-flag-btn');
+    if (focusFlagBtn) {
+      focusFlagBtn.addEventListener('click', function () {
+        if (!isFocusCardActive()) return;
+        var cur = flatQuestions[focusCursor];
+        if (cur) toggleFlagForQuestion(cur.qidStr);
+      });
+    }
+
+    var focusSkipBtn = $('focus-skip-btn');
+    if (focusSkipBtn) {
+      focusSkipBtn.addEventListener('click', function () {
+        advanceFocusCard(true);
+      });
+    }
+
+    var focusCheckBtn = $('focus-check-btn');
+    if (focusCheckBtn) {
+      focusCheckBtn.addEventListener('click', function () {
+        handleFocusCheckCurrent();
+      });
+    }
+
+    var focusNextBtn = $('focus-next-btn');
+    if (focusNextBtn) {
+      focusNextBtn.addEventListener('click', function () {
+        advanceFocusCard(false);
+      });
+    }
+
+    var victoryCardEl = $('focus-victory-card');
+    if (victoryCardEl) {
+      victoryCardEl.addEventListener('click', function (ev) {
+        var actBtn = closest(ev.target, '[data-victory-action]');
+        if (!actBtn) return;
+        var act = actBtn.getAttribute('data-victory-action');
+        if (act === 'retry-wrong') {
+          retryWrong();
+        } else if (act === 'expand-scope') {
+          toggleOddPracticeScope(true);
+        } else if (act === 'view-all') {
+          victoryOpen = false;
+          focusView = 'all';
+          syncFocusModeLayout();
+        }
+      });
+    }
 
     var modeSeg = $('practice-mode-seg');
     if (modeSeg) {
@@ -4319,15 +5668,22 @@
         if (nextMode === practiceMode) return;
         var snap = collectDraftAnswers();
         practiceMode = nextMode;
+        focusView = (practiceMode === 'guided') ? 'focus' : 'all';
         syncPracticeModeUI();
         renderAllPracticeBlocks();
         TYPES.forEach(function (t) {
           EX[t.key].forEach(function (q, i) {
             var qidStr = questionKey(t.key, i, q);
             if (snap[qidStr]) applySavedValue(t.key, i, snap[qidStr]);
+            if (practiceMode === 'guided' && checkedMap[qidStr]) {
+              var res = gradeOne(t.key, i);
+              showFeedback(t.key, i, res, true);
+              lockQuestion(t.key, i, true);
+            }
           });
         });
         updatePracticeProgress();
+        syncFocusModeLayout();
         saveDraftDebounced();
       });
     }
@@ -4368,7 +5724,8 @@
         saveDraftDebounced();
       });
 
-      tab.addEventListener('change', function () {
+      tab.addEventListener('change', function (ev) {
+        if (ev.target && ev.target.name === 'exam-scope-choice') return;
         if (!submitted) setBusyFlag('practice', true);
         updatePracticeProgress();
         saveDraftDebounced();
@@ -4386,32 +5743,35 @@
 
         var jump = closest(ev.target, '[data-jump-q]');
         if (jump) {
-          var targetEl = $(jump.getAttribute('data-jump-q'));
-          if (targetEl && targetEl.scrollIntoView) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var targetId = jump.getAttribute('data-jump-q');
+          var targetEl = $(targetId);
+          if (isFocusCardActive() && targetEl) {
+            var qidJump = targetEl.getAttribute('data-qid');
+            for (var fi = 0; fi < flatQuestions.length; fi++) {
+              if (flatQuestions[fi].qidStr === qidJump) {
+                focusCursor = fi;
+                victoryOpen = false;
+                syncFocusModeLayout('question');
+                break;
+              }
+            }
+          } else if (targetEl && targetEl.scrollIntoView) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
           return;
         }
 
         var flagBtn = closest(ev.target, '[data-flag-q]');
         if (flagBtn) {
-          var fq = flagBtn.getAttribute('data-flag-q');
-          if (flagsSet.has(fq)) flagsSet.delete(fq);
-          else flagsSet.add(fq);
-          var on = flagsSet.has(fq);
-          flagBtn.classList.toggle('is-flagged', on);
-          flagBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-          renderExamPalette();
-          saveDraftDebounced();
+          toggleFlagForQuestion(flagBtn.getAttribute('data-flag-q'));
           return;
         }
 
         var hintBtn = closest(ev.target, '[data-toggle-hint]');
         if (hintBtn) {
           var hq = hintBtn.getAttribute('data-toggle-hint');
-          var body = tab.querySelector('[data-hint-body="' + hq + '"]');
-          if (body) {
-            body.hidden = !body.hidden;
-            hintBtn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
-          }
+          var foundItem = flatQuestions.find(function (it) { return it.qidStr === hq; });
+          if (foundItem) toggleHintForQuestion(foundItem);
           return;
         }
 
@@ -4426,7 +5786,9 @@
         if (bReset) {
           if (submitted) return;
           var rIdx = parseInt(bReset.getAttribute('data-build-reset'), 10);
-          if (!Number.isNaN(rIdx) && buildState[rIdx]) {
+          var rq = EX.build[rIdx];
+          var rQid = rq ? questionKey('build', rIdx, rq) : '';
+          if (!Number.isNaN(rIdx) && buildState[rIdx] && !(practiceMode === 'guided' && checkedMap[rQid])) {
             buildState[rIdx].chosen = [];
             renderBuildQuestion(rIdx);
             updatePracticeProgress();
@@ -4440,7 +5802,9 @@
         var chip = add || rem;
         if (chip && qi) {
           var idx = parseInt(qi.getAttribute('data-i'), 10);
-          if (submitted) return;
+          var bq = EX.build[idx];
+          var bQid = bq ? questionKey('build', idx, bq) : '';
+          if (submitted || (practiceMode === 'guided' && checkedMap[bQid])) return;
           setBusyFlag('practice', true);
           var st = buildState[idx];
           if (add) st.chosen.push(parseInt(add.getAttribute('data-build-add'), 10));
@@ -4452,37 +5816,86 @@
           renderBuildQuestion(idx);
           updatePracticeProgress();
           saveDraftDebounced();
+          // Opus P0-10: When final chip is placed in Focus Mode, hand focus cleanly to Check button
+          if (add && isFocusCardActive() && st.chosen.length === st.words.length) {
+            var chkBtn = $('focus-check-btn');
+            if (chkBtn && !chkBtn.hidden && typeof chkBtn.focus === 'function') {
+              setTimeout(function () {
+                try { chkBtn.focus({ preventScroll: true }); } catch (e) {}
+              }, 0);
+            }
+          }
         }
       });
     }
 
     document.addEventListener('keydown', function (ev) {
-      if (activeTab !== 'practice' || ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if (activeTab !== 'practice' || ev.defaultPrevented || ev.ctrlKey || ev.metaKey) return;
+      if (isMediaDialogOpen() || isExamIntroPending()) return;
+      var csModal = $('cheat-sheet-modal');
+      if (csModal && !csModal.hidden) return;
+      var moreMenu = $('lesson-more-menu');
+      if (moreMenu && !moreMenu.hidden) return;
+
       var t = ev.target;
       var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+      var activeItem = isFocusCardActive()
+        ? flatQuestions[focusCursor]
+        : (focusedQ ? flatQuestions.find(function (it) { return it.qidStr === focusedQ.qidStr; }) : null);
 
-      if (ev.key === 'Enter' && practiceMode === 'guided' && !submitted && tag === 'input' && t.type === 'text') {
-        var qiText = closest(t, '.q-item');
-        if (qiText) {
-          var qt = qiText.getAttribute('data-type');
-          var qiIdx = parseInt(qiText.getAttribute('data-i'), 10);
-          if ((qt === 'fill' || qt === 'trans' || qt === 'review') && !Number.isNaN(qiIdx)) {
+      // Alt+H toggles hint anywhere (even inside text inputs)
+      if (ev.altKey && (ev.key === 'h' || ev.key === 'H')) {
+        if (activeItem && activeItem.q && activeItem.q.hint) {
+          ev.preventDefault();
+          toggleHintForQuestion(activeItem);
+        }
+        return;
+      }
+      if (ev.altKey) return;
+
+      // Opus P0-10 STRICT GUARD: Never intercept Enter when focus is inside a button, link, or summary
+      if (ev.key === 'Enter' && closest(t, 'button, a, summary')) {
+        return;
+      }
+
+      if (ev.key === 'Enter' && practiceMode === 'guided' && activeItem && !(submitted && victoryOpen)) {
+        if (checkedMap[activeItem.qidStr]) {
+          if (isFocusCardActive()) {
             ev.preventDefault();
-            checkSingleGuided(qt, qiIdx);
-            return;
+            advanceFocusCard(false);
           }
+          return;
+        }
+        if (!submitted) {
+          var qNodeEnter = qEl(activeItem.type, activeItem.i);
+          if (tag === 'input' && t.type === 'text' && qNodeEnter) {
+            var allTextInps = Array.prototype.slice.call(qNodeEnter.querySelectorAll('input[type="text"]'));
+            var curInpIdx = allTextInps.indexOf(t);
+            if (curInpIdx !== -1 && curInpIdx < allTextInps.length - 1 && !allTextInps[curInpIdx + 1].value.trim()) {
+              ev.preventDefault();
+              try { allTextInps[curInpIdx + 1].focus(); } catch (e) {}
+              return;
+            }
+          }
+          ev.preventDefault();
+          if (isFocusCardActive()) {
+            handleFocusCheckCurrent();
+          } else {
+            checkSingleGuided(activeItem.type, activeItem.i);
+          }
+          return;
         }
       }
 
       var isTextField = (tag === 'input' && t.type !== 'radio' && t.type !== 'checkbox') ||
         tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
       if (isTextField) return;
-      if (!focusedQ) return;
+      if (!activeItem) return;
 
-      var qItem = qEl(focusedQ.type, focusedQ.i);
+      var qItem = qEl(activeItem.type, activeItem.i);
       if (!qItem) return;
 
-      if (/^[1-4]$/.test(ev.key) && focusedQ.type === 'mc') {
+      if (/^[1-4]$/.test(ev.key) && activeItem.type === 'mc' && !checkedMap[activeItem.qidStr] && !submitted) {
         var rads = qItem.querySelectorAll('input[type="radio"]');
         var rIdx = parseInt(ev.key, 10) - 1;
         if (rads[rIdx] && !rads[rIdx].disabled) {
@@ -4495,14 +5908,28 @@
       }
 
       if (ev.key === 'h' || ev.key === 'H') {
-        var hb = qItem.querySelector('[data-toggle-hint]');
-        if (hb) { ev.preventDefault(); hb.click(); }
+        if (activeItem.q && activeItem.q.hint) {
+          ev.preventDefault();
+          toggleHintForQuestion(activeItem);
+        }
         return;
       }
 
-      if (ev.key === 'Enter' && practiceMode === 'guided' && tag !== 'button' && tag !== 'a') {
-        var cb = qItem.querySelector('[data-check-one]');
-        if (cb) { ev.preventDefault(); cb.click(); }
+      if (isFocusCardActive() && !(submitted && victoryOpen) && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+        if (closest(t, '[role="tablist"], .segmented') || (tag === 'input' && t.type === 'radio')) return;
+        ev.preventDefault();
+        if (ev.key === 'ArrowLeft') {
+          if (focusCursor > 0) {
+            focusCursor--;
+            syncFocusModeLayout('question');
+          }
+        } else if (focusCursor < flatQuestions.length - 1) {
+          focusCursor++;
+          syncFocusModeLayout('question');
+        } else if (submitted) {
+          victoryOpen = true;
+          syncFocusModeLayout('victory');
+        }
       }
     });
 
@@ -4533,10 +5960,13 @@
         '<span class="nav-title">' + esc(title) + '</span></a>';
     }
 
+    var prevHash = (prevD && prevD.isExam) ? 'practice' : '';
+    var nextHash = (nextD && nextD.isExam) ? 'practice' : '';
+
     nav.innerHTML =
-      (prevD ? linkHtml('nav-prev', lessonHref(prevD.day), '← Ngày ' + pad2(prevD.day), prevD.title) : linkHtml('nav-prev', homeHref('/today'), '← Hôm nay', 'Về bàn học')) +
+      (prevD ? linkHtml('nav-prev', lessonHref(prevD.day, prevHash), '← Ngày ' + pad2(prevD.day), prevD.titleShort || prevD.title) : linkHtml('nav-prev', homeHref('/today'), '← Hôm nay', 'Về bàn học')) +
       linkHtml('nav-home', homeHref('/roadmap'), 'Lộ trình', '180 ngày A1 đến B2') +
-      (nextD ? linkHtml('nav-next', lessonHref(nextD.day), 'Ngày ' + pad2(nextD.day) + ' →', nextD.title) : linkHtml('nav-next', homeHref('/profile'), 'Hoàn thành →', 'Xem thống kê'));
+      (nextD ? linkHtml('nav-next', lessonHref(nextD.day, nextHash), 'Ngày ' + pad2(nextD.day) + ' →', nextD.titleShort || nextD.title) : linkHtml('nav-next', homeHref('/profile'), 'Hoàn thành →', 'Xem thống kê'));
   }
 
   /* ---------- Mobile Keyboard Viewport Guard ---------- */
@@ -4570,11 +6000,17 @@
 
     var params = parseParams();
     SKIP_STAGE = params.skipStage;
+    var estStage = SKIP_STAGE || ((DB && typeof DB.stageForDay === 'function') ? DB.stageForDay(params.day) : 1);
+    stampStageOnDom(estStage);
 
     Promise.all([DATA.getIndex(), DB.ready]).then(function (pair) {
       INDEX = pair[0];
       TOTAL_DAYS = (INDEX && INDEX.days && INDEX.days.length) || 180;
       if (params.day > TOTAL_DAYS) params.day = 1;
+
+      if (INDEX && INDEX.qidRevisions && DB && typeof DB.reconcileQidRevisions === 'function') {
+        try { DB.reconcileQidRevisions(INDEX.qidRevisions); } catch (e) {}
+      }
 
       applyTheme(DB.getTheme());
       applyFontSize(DB.getSetting('fontSize'));
@@ -4598,6 +6034,25 @@
         var wk = vocabKey(v.en);
         if (wk && !VOCAB_BY_WORD[wk]) VOCAB_BY_WORD[wk] = v;
       });
+
+      var resolvedStage = SKIP_STAGE || Number(D.stage) || ((DB && typeof DB.stageForDay === 'function') ? DB.stageForDay(D.day) : 1);
+      stampStageOnDom(resolvedStage);
+
+      if (D && D.qidRev && typeof D.qidRev === 'object' && DB && typeof DB.reconcileQidRevisions === 'function') {
+        try { DB.reconcileQidRevisions(D.qidRev); } catch (e) {}
+      }
+      if (D && DB && typeof DB.hydrateMistakesFromDayData === 'function') {
+        try { DB.hydrateMistakesFromDayData(D); } catch (e) {}
+      }
+
+      isDebriefEvenDay = false;
+      if (D && D.isPractice) {
+        var revDayNum = Number(D.reviewOfDay) || Math.max(1, D.day - 1);
+        var priorMeta = (INDEX && Array.isArray(INDEX.days))
+          ? INDEX.days.find(function (x) { return x.day === revDayNum; })
+          : null;
+        isDebriefEvenDay = priorMeta ? !!priorMeta.isExam : (revDayNum % 10 === 9);
+      }
 
       var statusBox = $('lesson-status-box');
       if (statusBox) statusBox.hidden = true;

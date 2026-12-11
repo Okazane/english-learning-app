@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>English Learning App | Lộ trình 180 ngày từ A1 đến B2</title>
 <meta name="description" content="Hệ thống tự học tiếng Anh Offline-First 180 ngày từ A1 đến B2: 1.142 từ vựng lõi có ảnh thực tế và sơ đồ khái niệm, 72 chủ điểm ngữ pháp, hội thoại thực tế, bài tập dẫn dắt và ôn tập SRS thông minh.">
-<meta name="theme-color" content="#1D4ED8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0B1220" media="(prefers-color-scheme: dark)">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2710%27 fill=%27%231D4ED8%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FAFBFC%27%3EE%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#F6F4EC" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111521" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%230A668C%27/%3E%3Ctext x=%2732%27 y=%2745%27 text-anchor=%27middle%27 font-family=%27system-ui,sans-serif%27 font-size=%2738%27 font-weight=%27700%27 fill=%27%23FFFFFF%27%3EE%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
 <link rel="manifest" href="manifest.json">
 <link rel="stylesheet" href="assets/fonts.css">
@@ -52,69 +52,33 @@
   <symbol id="i-stage-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 19 6.5v5.5c0 4.4-3 7.8-7 9-4-1.2-7-4.6-7-9V6.5l7-3Z"/><path d="m12 8.5 2.5 3.5-2.5 3.5-2.5-3.5L12 8.5Z"/></symbol>
   <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 0 1 13-5l2-2v6h-6l2.3-2.3A5 5 0 0 0 7 12M19.5 12a7.5 7.5 0 0 1-13 5l-2 2v-6h6l-2.3 2.3A5 5 0 0 0 17 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4ZM7 6.5H4.5v1.5a3 3 0 0 0 3 3M17 6.5h2.5v1.5a3 3 0 0 1-3 3M12 13.5v4M8.5 20h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <a class="skip-link" href="#main">Chuyển đến nội dung chính</a>
 
-<div class="banner-stack">
-  <div class="sys-banner" id="pwa-update-banner" role="status" aria-live="polite" hidden>
-    <div class="sys-banner-inner">
-      <p class="sys-banner-msg">Có phiên bản mới của ứng dụng sẵn sàng.</p>
-      <div class="sys-banner-actions">
-        <button class="btn btn-primary btn-sm" id="pwa-update-btn" type="button">Cập nhật và tải lại</button>
-        <button class="btn btn-ghost btn-sm" id="pwa-update-dismiss" type="button">Để sau</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="sys-banner sys-banner-danger" id="db-status-banner" role="alert" hidden>
-    <div class="sys-banner-inner">
-      <p class="sys-banner-msg" id="db-status-msg">Cơ sở dữ liệu đã cập nhật từ tab khác. Vui lòng tải lại để đồng bộ an toàn.</p>
-      <div class="sys-banner-actions">
-        <button class="btn btn-primary btn-sm" id="db-reload-btn" type="button">Tải lại trang</button>
-        <button class="btn btn-ghost btn-sm" id="db-emergency-export-btn" type="button">Xuất sao lưu (.json)</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="sys-banner sys-banner-warn" id="backup-reminder-banner" role="status" aria-live="polite" hidden>
-    <div class="sys-banner-inner">
-      <p class="sys-banner-msg">Nhắc sao lưu 7 ngày: Tải tệp <code>.json</code> để giữ an toàn tiến độ học tập.</p>
-      <div class="sys-banner-actions">
-        <button class="btn btn-primary btn-sm" id="reminder-export-btn" type="button">Sao lưu ngay</button>
-        <button class="btn btn-ghost btn-sm" id="reminder-dismiss-btn" type="button">Nhắc lại sau</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="sys-banner sys-banner-ok" id="migration-banner" role="status" aria-live="polite" hidden>
-    <div class="sys-banner-inner">
-      <p class="sys-banner-msg" id="migration-msg"></p>
-      <div class="sys-banner-actions">
-        <button class="btn btn-ghost btn-sm" id="migration-dismiss-btn" type="button">Đóng</button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<header class="topbar" id="topbar">
+<header class="topbar app-rail" id="topbar">
   <div class="topbar-inner">
     <a class="brand" href="#/today" aria-label="English Learning App, về trang Hôm nay">
-      <span class="brand-name">English Learning App</span>
+      <span class="brand-name">English Learning</span>
     </a>
 
     <nav class="desk-nav" id="desk-nav" aria-label="Điều hướng chính">
-      <a class="desk-nav-link is-active" href="#/today" data-nav="today">
+      <a class="desk-nav-link is-active" href="#/today" data-nav="today" data-tooltip="Hôm nay" aria-current="page">
+        <svg class="icon" aria-hidden="true"><use href="#i-today"/></svg>
         <span>Hôm nay</span>
       </a>
-      <a class="desk-nav-link" href="#/roadmap" data-nav="roadmap">
+      <a class="desk-nav-link" href="#/roadmap" data-nav="roadmap" data-tooltip="Lộ trình">
+        <svg class="icon" aria-hidden="true"><use href="#i-roadmap"/></svg>
         <span>Lộ trình</span>
       </a>
-      <a class="desk-nav-link" href="#/review" data-nav="review">
+      <a class="desk-nav-link" href="#/review" data-nav="review" data-tooltip="Ôn tập">
+        <svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>
         <span>Ôn tập</span>
-        <span class="nav-count" id="desk-due-badge" hidden>0</span>
+        <span class="nav-count tabular-num" id="desk-due-badge" hidden>0</span>
       </a>
-      <a class="desk-nav-link" href="#/profile" data-nav="profile">
+      <a class="desk-nav-link" href="#/profile" data-nav="profile" data-tooltip="Hồ sơ">
+        <svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg>
         <span id="desk-profile-label">Hồ sơ</span>
       </a>
     </nav>
@@ -123,8 +87,12 @@
       <a class="topbar-meta-link" id="topbar-streak-link" href="#/profile" title="Chuỗi ngày học" aria-label="Chuỗi ngày học">
         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flame"/></svg>
         <span class="tabular-num" id="topbar-streak-count">0</span>
+        <span class="rail-streak-text">ngày chuỗi</span>
       </a>
-      <button class="topbar-account-btn" id="topbar-account-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">Đăng nhập</button>
+      <button class="topbar-account-btn" id="topbar-account-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-profile"/></svg>
+        <span id="topbar-account-label">Đăng nhập</span>
+      </button>
       <button class="btn btn-icon" id="theme-toggle" type="button" aria-label="Chuyển chế độ giao diện sáng hoặc tối" aria-pressed="false">
         <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
         <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
@@ -136,25 +104,66 @@
 <main id="main" class="container">
   <noscript><p class="notice">Trang này cần bật JavaScript để hiển thị bài học và lưu tiến độ Offline.</p></noscript>
 
+  <div class="banner-stack">
+    <div class="sys-banner" id="pwa-update-banner" role="status" aria-live="polite" hidden>
+      <div class="sys-banner-inner">
+        <p class="sys-banner-msg">Có phiên bản mới của ứng dụng sẵn sàng.</p>
+        <div class="sys-banner-actions">
+          <button class="btn btn-primary btn-sm" id="pwa-update-btn" type="button">Cập nhật và tải lại</button>
+          <button class="btn btn-ghost btn-sm" id="pwa-update-dismiss" type="button">Để sau</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sys-banner sys-banner-danger" id="db-status-banner" role="alert" hidden>
+      <div class="sys-banner-inner">
+        <p class="sys-banner-msg" id="db-status-msg">Cơ sở dữ liệu đã cập nhật từ tab khác. Vui lòng tải lại để đồng bộ an toàn.</p>
+        <div class="sys-banner-actions">
+          <button class="btn btn-primary btn-sm" id="db-reload-btn" type="button">Tải lại trang</button>
+          <button class="btn btn-ghost btn-sm" id="db-emergency-export-btn" type="button">Xuất sao lưu (.json)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sys-banner sys-banner-warn" id="backup-reminder-banner" role="status" aria-live="polite" hidden>
+      <div class="sys-banner-inner">
+        <p class="sys-banner-msg">Nhắc sao lưu 7 ngày: Tải tệp <code>.json</code> để giữ an toàn tiến độ học tập.</p>
+        <div class="sys-banner-actions">
+          <button class="btn btn-primary btn-sm" id="reminder-export-btn" type="button">Sao lưu ngay</button>
+          <button class="btn btn-ghost btn-sm" id="reminder-dismiss-btn" type="button">Nhắc lại sau</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sys-banner sys-banner-ok" id="migration-banner" role="status" aria-live="polite" hidden>
+      <div class="sys-banner-inner">
+        <p class="sys-banner-msg" id="migration-msg"></p>
+        <div class="sys-banner-actions">
+          <button class="btn btn-ghost btn-sm" id="migration-dismiss-btn" type="button">Đóng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="notice" id="app-loading" role="status" aria-live="polite">Đang tải dữ liệu lộ trình 180 ngày...</div>
 
   <!-- TAB 1: HÔM NAY (#/today) -->
   <section class="view-panel" id="view-today" aria-labelledby="today-title" data-learner-state="ready" data-stage="1" hidden>
     <div class="today-bento-grid" id="today-bento-grid">
       <div class="today-primary-col">
-        <!-- Surface 1: Primary Lesson Stage -->
+        <!-- Surface 1: Primary Lesson Stage (Decluttered 5-Layer Launchpad) -->
         <section class="stage-panel" id="stage-panel" data-stage="1" aria-label="Phiên học hôm nay">
           <div class="stage-panel-body">
             <div class="stage-panel-copy">
-              <div class="stage-numeral-wrap" id="today-numeral-wrap">
-                <div class="stage-day-numeral tabular-num" id="today-day-numeral"><span id="today-day-num">01</span><span class="stage-day-total">/180</span></div>
-                <div class="stage-done-mark" id="today-done-mark" hidden aria-hidden="true">
-                  <svg class="icon-check-lg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="21" pathLength="100"/><path d="M14 25l7 7 13-14" pathLength="100"/></svg>
-                </div>
-              </div>
               <div class="stage-heading-block">
                 <h1 class="stage-title" id="today-title">Đang chuẩn bị phiên học hôm nay...</h1>
                 <p class="stage-submeta-row">
+                  <span class="stage-numeral-wrap" id="today-numeral-wrap">
+                    <span class="stage-day-numeral tabular-num" id="today-day-numeral"><span id="today-day-num">01</span><span class="stage-day-total">/180</span></span>
+                    <span class="stage-done-mark" id="today-done-mark" hidden aria-hidden="true">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"/></svg>
+                    </span>
+                  </span>
                   <svg class="icon stage-emblem" id="stage-emblem-icon" aria-hidden="true"><use id="stage-emblem-use" href="#i-stage-1"/></svg>
                   <span id="active-stage-title">Giai đoạn 1 · Nền tảng A1</span>
                   <span class="meta-sep" aria-hidden="true">·</span>
@@ -175,7 +184,6 @@
           </div>
 
           <div class="journey-bar-wrap" id="today-journey-bar" hidden></div>
-          <ol class="stage-path" id="today-stage-path" aria-label="Tiến độ giai đoạn hiện tại"></ol>
 
           <div class="new-level-choice" id="today-level-choice" hidden>
             <div class="segmented stage-segmented" id="new-level-seg" role="group" aria-label="Chọn điểm xuất phát">
@@ -198,6 +206,8 @@
               <span class="stage-trust-note" id="today-cta-hint" hidden>Không cần tài khoản · tiến độ lưu trên máy này</span>
             </div>
           </div>
+
+          <ol class="stage-path" id="today-stage-path" aria-label="Tiến độ giai đoạn hiện tại"></ol>
         </section>
 
         <!-- Surface 2: Daily Visual Recall Spotlight -->
@@ -256,7 +266,7 @@
             <div class="rhythm-week" id="rhythm-week-bars" role="img" aria-label="Tiến độ 7 ngày trong tuần"></div>
             <div class="rhythm-goal-row">
               <div class="rhythm-goal-meta">
-                <span id="rhythm-goal-text">Hôm nay 0 / 25 phút</span>
+                <span id="rhythm-goal-text">Hôm nay 0 / 20 phút</span>
                 <span class="tabular-num" id="rhythm-cards-text">0 thẻ đã ôn</span>
               </div>
               <div class="rhythm-goal-track"><i class="rhythm-goal-fill" id="rhythm-goal-fill"></i></div>
@@ -283,6 +293,15 @@
         </button>
       </div>
     </div>
+
+    <nav class="roadmap-chapter-bar" id="roadmap-chapter-bar" aria-label="Chuyển nhanh 6 giai đoạn CEFR">
+      <button class="roadmap-chapter-pill is-active" type="button" data-jump-stage="1" aria-current="true">1 · A1 · <span class="tabular-num" id="jump-stage-count-1">0/14</span></button>
+      <button class="roadmap-chapter-pill" type="button" data-jump-stage="2">2 · A2 · <span class="tabular-num" id="jump-stage-count-2">0/16</span></button>
+      <button class="roadmap-chapter-pill" type="button" data-jump-stage="3">3 · A2+ · <span class="tabular-num" id="jump-stage-count-3">0/16</span></button>
+      <button class="roadmap-chapter-pill" type="button" data-jump-stage="4">4 · B1 · <span class="tabular-num" id="jump-stage-count-4">0/14</span></button>
+      <button class="roadmap-chapter-pill" type="button" data-jump-stage="5">5 · B1+ · <span class="tabular-num" id="jump-stage-count-5">0/60</span></button>
+      <button class="roadmap-chapter-pill" type="button" data-jump-stage="6">6 · B2 · <span class="tabular-num" id="jump-stage-count-6">0/60</span></button>
+    </nav>
 
     <div class="filter-bar">
       <div class="segmented" id="roadmap-status-seg" role="group" aria-label="Lọc trạng thái bài học">
@@ -418,8 +437,22 @@
       <div class="subpanel-head">
         <div>
           <h2 class="section-heading">Luyện tập nhanh theo chủ đề</h2>
-          <p class="field-hint">Tạo đề 10 hoặc 15 câu ngẫu nhiên theo giai đoạn và dạng bài.</p>
+          <p class="field-hint">Chọn một bài luyện tập trung 1 chạm hoặc tự phối hợp phạm vi bên dưới.</p>
         </div>
+      </div>
+      <div class="drill-presets-grid" id="drill-presets-grid" role="group" aria-label="Gói luyện tập nhanh 1 chạm">
+        <button class="drill-preset-card" type="button" data-drill-preset="quick10">
+          <strong>Ôn nhanh 5 phút</strong>
+          <span class="field-hint">10 câu hỗn hợp từ các bài bạn đã học</span>
+        </button>
+        <button class="drill-preset-card" type="button" data-drill-preset="hardbox">
+          <strong>Luyện từ khó Hộp 1–2</strong>
+          <span class="field-hint">Tập trung dạng câu yếu nhất và từ dễ nhầm ở Hộp 1–2</span>
+        </button>
+        <button class="drill-preset-card" type="button" data-drill-preset="spelling">
+          <strong>Luyện gõ chính tả</strong>
+          <span class="field-hint">10 câu Điền từ trong ngữ cảnh rèn phản xạ gõ chuẩn</span>
+        </button>
       </div>
       <div class="drill-controls">
         <div class="field">
@@ -465,113 +498,15 @@
   <section class="view-panel" id="view-profile" aria-labelledby="profile-heading" hidden>
     <div class="view-head">
       <div class="view-head-copy">
-        <h1 class="page-title" id="profile-heading">Hồ sơ và thống kê học tập</h1>
-        <p class="section-sub">Cài đặt cá nhân, lịch sử chuyên cần 12 tuần và sao lưu dữ liệu Offline.</p>
+        <h1 class="page-title" id="profile-heading">Hồ sơ và thành tựu học tập</h1>
+        <p class="section-sub" id="profile-learner-summary">Tổng quan tiến độ CEFR, biểu đồ chuyên cần 12 tuần, khu vườn cây xanh và thiết lập cá nhân.</p>
       </div>
     </div>
 
-    <div class="profile-grid">
-      <section class="profile-section profile-span-2" id="profile-cloud-section" aria-labelledby="cloud-sync-heading">
-        <div class="subpanel-head">
-          <h2 class="section-heading" id="cloud-sync-heading">Tài khoản đồng bộ đám mây</h2>
-        </div>
-
-        <div class="account-cloud-row" id="cloud-guest-panel">
-          <div>
-            <p class="cloud-sync-meta" id="cloud-guest-meta">Chưa đăng nhập. Dữ liệu đang lưu cục bộ trên thiết bị này.</p>
-            <p class="field-hint">Đăng nhập để đồng bộ tiến độ học tập hai chiều giữa điện thoại và máy tính.</p>
-          </div>
-          <div class="db-actions">
-            <button class="btn btn-primary btn-sm" id="cloud-open-auth-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">Đăng nhập</button>
-          </div>
-        </div>
-
-        <div id="cloud-signed-in-panel" hidden>
-          <div class="account-cloud-row">
-            <div>
-              <p class="sub-heading" id="cloud-account-email"></p>
-              <p class="cloud-sync-meta" id="cloud-sync-status-text" role="status" aria-live="polite">Đã kết nối tài khoản đồng bộ</p>
-            </div>
-            <div class="db-actions">
-              <button class="btn btn-primary btn-sm" id="cloud-sync-now-btn" type="button">
-                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-sync"/></svg>
-                <span>Đồng bộ ngay</span>
-              </button>
-              <button class="btn btn-primary btn-sm" id="cloud-reauth-btn" type="button" hidden>Đăng nhập lại</button>
-            </div>
-          </div>
-          <div class="db-actions">
-            <button class="text-action" id="cloud-change-pw-btn" type="button">Đổi mật khẩu</button>
-            <span class="meta-sep" aria-hidden="true">·</span>
-            <button class="text-action" id="cloud-logout-btn" type="button">Đăng xuất</button>
-            <span class="meta-sep" aria-hidden="true">·</span>
-            <button class="text-action text-action-danger" id="cloud-delete-account-btn" type="button">Xóa tài khoản</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="profile-section profile-span-2" aria-labelledby="prefs-heading">
-        <div class="subpanel-head">
-          <h2 class="section-heading" id="prefs-heading">Tùy chọn học tập</h2>
-          <span class="sync-status" id="prefs-status" role="status" aria-live="polite"></span>
-        </div>
-
-        <div class="prefs-grid">
-          <div class="field">
-            <label class="field-label" for="acc-name-input">Tên học viên</label>
-            <input class="input" id="acc-name-input" type="text" maxlength="120" placeholder="Ví dụ: Danh" autocomplete="name">
-          </div>
-
-          <div class="field">
-            <span class="field-label">Cỡ chữ đọc bài</span>
-            <div class="segmented" id="pref-font-size" role="group" aria-label="Chọn cỡ chữ">
-              <button class="seg" type="button" data-font-size="sm" aria-pressed="false">Nhỏ</button>
-              <button class="seg is-active" type="button" data-font-size="md" aria-pressed="true">Vừa</button>
-              <button class="seg" type="button" data-font-size="lg" aria-pressed="false">Lớn</button>
-            </div>
-          </div>
-
-          <div class="field">
-            <span class="field-label">Mục tiêu mỗi phiên</span>
-            <div class="segmented" id="pref-daily-goal" role="group" aria-label="Chọn thời lượng mỗi ngày">
-              <button class="seg" type="button" data-goal-min="15" aria-pressed="false">15 phút</button>
-              <button class="seg is-active" type="button" data-goal-min="25" aria-pressed="true">25 phút</button>
-              <button class="seg" type="button" data-goal-min="35" aria-pressed="false">35 phút</button>
-            </div>
-          </div>
-
-          <div class="field">
-            <span class="field-label">Tốc độ phát âm TTS</span>
-            <div class="segmented" id="pref-tts-rate" role="group" aria-label="Chọn tốc độ đọc">
-              <button class="seg" type="button" data-tts-rate="0.75" aria-pressed="false">0.75× chậm</button>
-              <button class="seg is-active" type="button" data-tts-rate="1" aria-pressed="true">1.0× chuẩn</button>
-            </div>
-          </div>
-
-          <div class="field" id="pref-accent-field" hidden>
-            <label class="field-label" for="pref-tts-accent">Giọng đọc tiếng Anh trên thiết bị</label>
-            <select class="input" id="pref-tts-accent"></select>
-          </div>
-        </div>
-
-        <div class="prefs-toggles">
-          <label class="toggle-check">
-            <input type="checkbox" id="pref-show-images" checked>
-            <span>Hiển thị ảnh minh họa từ vựng</span>
-          </label>
-          <label class="toggle-check">
-            <input type="checkbox" id="pref-visual-clue" checked>
-            <span>Ưu tiên chế độ Ảnh → Từ khi ôn tập</span>
-          </label>
-        </div>
-
-        <div>
-          <button class="btn btn-primary btn-sm" id="save-profile-btn" type="button">Lưu thiết lập</button>
-        </div>
-      </section>
-
-      <section class="profile-section profile-span-2" aria-labelledby="stats-heading">
-        <h2 class="section-heading" id="stats-heading">Thống kê học tập</h2>
+    <!-- Top Mastery Showcase: KPIs + 12-Week Emerald Heatmap + Terrarium & CEFR/Part Balance -->
+    <div class="profile-grid profile-showcase-grid">
+      <section class="profile-section" aria-labelledby="stats-heading">
+        <h2 class="section-heading" id="stats-heading">Thành tựu và chuyên cần 12 tuần</h2>
         <dl class="kpi-strip">
           <div class="kpi-item">
             <dt>Bài hoàn thành</dt>
@@ -610,27 +545,126 @@
       </section>
 
       <section class="profile-section" aria-labelledby="stage-stats-heading">
-        <h2 class="section-heading" id="stage-stats-heading">Tiến độ 6 giai đoạn CEFR</h2>
+        <h2 class="section-heading" id="stage-stats-heading">Khu vườn và tiến độ 6 giai đoạn CEFR</h2>
+        <div class="terrarium-stage" id="profile-terrarium" data-stage="0" data-vitality="fresh" data-sky="day" data-weather="clear"></div>
         <div class="stats-bars-list" id="stage-stats-list"></div>
       </section>
 
       <section class="profile-section" aria-labelledby="part-stats-heading">
         <h2 class="section-heading" id="part-stats-heading">Độ chính xác theo 5 dạng bài</h2>
-        <p class="field-hint">Tính trên lần thử đầu tiên.</p>
+        <p class="field-hint">Tính trên lần thử đầu tiên giúp nhận diện chính xác điểm mạnh và dạng bài cần củng cố.</p>
         <div class="stats-bars-list" id="part-accuracy-list"></div>
       </section>
+    </div>
 
-      <section class="profile-section" aria-labelledby="annotations-heading">
+    <!-- Bottom 3-Tab Utility Controls -->
+    <div class="profile-utility-tabs" id="profile-utility-tabs" role="tablist" aria-label="Quản lý cài đặt, đồng bộ và ghi chú">
+      <button class="is-active" type="button" role="tab" id="profile-tab-prefs" data-profile-tab="prefs" aria-selected="true" aria-controls="profile-pane-prefs">Cài đặt học</button>
+      <button type="button" role="tab" id="profile-tab-sync" data-profile-tab="sync" aria-selected="false" aria-controls="profile-pane-sync">Tài khoản &amp; Đồng bộ</button>
+      <button type="button" role="tab" id="profile-tab-notes" data-profile-tab="notes" aria-selected="false" aria-controls="profile-pane-notes">Ghi chú &amp; Đánh dấu</button>
+    </div>
+
+    <div class="profile-grid" id="profile-pane-prefs" data-profile-pane="prefs" role="tabpanel" aria-labelledby="profile-tab-prefs">
+      <section class="profile-section profile-span-2" aria-labelledby="prefs-heading">
         <div class="subpanel-head">
-          <h2 class="section-heading" id="annotations-heading">Ghi chú và đánh dấu</h2>
-          <label class="sr-only" for="annotations-filter">Lọc ghi chú và đánh dấu</label>
-          <select class="input filter-select" id="annotations-filter">
-            <option value="all">Tất cả</option>
-            <option value="bookmarked">Đã đánh dấu</option>
-            <option value="notes">Có ghi chú</option>
-          </select>
+          <h2 class="section-heading" id="prefs-heading">Cài đặt học tập</h2>
+          <span class="sync-status" id="prefs-status" role="status" aria-live="polite"></span>
         </div>
-        <div class="annotation-list" id="profile-annotations-list"></div>
+
+        <div class="prefs-grid">
+          <div class="field">
+            <label class="field-label" for="acc-name-input">Tên học viên</label>
+            <input class="input" id="acc-name-input" type="text" maxlength="120" placeholder="Ví dụ: Danh" autocomplete="name">
+          </div>
+
+          <div class="field">
+            <span class="field-label">Cỡ chữ đọc bài</span>
+            <div class="segmented" id="pref-font-size" role="group" aria-label="Chọn cỡ chữ">
+              <button class="seg" type="button" data-font-size="sm" aria-pressed="false">Nhỏ</button>
+              <button class="seg is-active" type="button" data-font-size="md" aria-pressed="true">Vừa</button>
+              <button class="seg" type="button" data-font-size="lg" aria-pressed="false">Lớn</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Mục tiêu mỗi ngày</span>
+            <div class="segmented" id="pref-daily-goal" role="group" aria-label="Chọn thời lượng mỗi ngày">
+              <button class="seg" type="button" data-goal-min="10" aria-pressed="false">10 phút</button>
+              <button class="seg" type="button" data-goal-min="15" aria-pressed="false">15 phút</button>
+              <button class="seg is-active" type="button" data-goal-min="20" aria-pressed="true">20 phút</button>
+              <button class="seg" type="button" data-goal-min="30" aria-pressed="false">30 phút</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Tốc độ phát âm TTS</span>
+            <div class="segmented" id="pref-tts-rate" role="group" aria-label="Chọn tốc độ đọc">
+              <button class="seg" type="button" data-tts-rate="0.75" aria-pressed="false">0.75× chậm</button>
+              <button class="seg is-active" type="button" data-tts-rate="1" aria-pressed="true">1.0× chuẩn</button>
+            </div>
+          </div>
+
+          <div class="field" id="pref-accent-field" hidden>
+            <label class="field-label" for="pref-tts-accent">Giọng đọc tiếng Anh trên thiết bị</label>
+            <select class="input" id="pref-tts-accent"></select>
+          </div>
+        </div>
+
+        <div class="prefs-toggles">
+          <label class="toggle-check">
+            <input type="checkbox" id="pref-show-images" checked>
+            <span>Hiển thị ảnh minh họa từ vựng</span>
+          </label>
+          <label class="toggle-check">
+            <input type="checkbox" id="pref-visual-clue" checked>
+            <span>Ưu tiên chế độ Ảnh → Từ khi ôn tập</span>
+          </label>
+        </div>
+
+        <div>
+          <button class="btn btn-primary btn-sm" id="save-profile-btn" type="button">Lưu thiết lập</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="profile-grid" id="profile-pane-sync" data-profile-pane="sync" role="tabpanel" aria-labelledby="profile-tab-sync" hidden>
+      <section class="profile-section" id="profile-cloud-section" aria-labelledby="cloud-sync-heading">
+        <div class="subpanel-head">
+          <h2 class="section-heading" id="cloud-sync-heading">Tài khoản đồng bộ đám mây</h2>
+        </div>
+
+        <div class="account-cloud-row" id="cloud-guest-panel">
+          <div>
+            <p class="cloud-sync-meta" id="cloud-guest-meta">Chưa đăng nhập. Dữ liệu đang lưu cục bộ trên thiết bị này.</p>
+            <p class="field-hint">Đăng nhập để đồng bộ tiến độ học tập hai chiều giữa điện thoại và máy tính.</p>
+          </div>
+          <div class="db-actions">
+            <button class="btn btn-primary btn-sm" id="cloud-open-auth-btn" type="button" aria-haspopup="dialog" aria-controls="auth-dialog">Đăng nhập</button>
+          </div>
+        </div>
+
+        <div id="cloud-signed-in-panel" hidden>
+          <div class="account-cloud-row">
+            <div>
+              <p class="sub-heading" id="cloud-account-email"></p>
+              <p class="cloud-sync-meta" id="cloud-sync-status-text" role="status" aria-live="polite">Đã kết nối tài khoản đồng bộ</p>
+            </div>
+            <div class="db-actions">
+              <button class="btn btn-primary btn-sm" id="cloud-sync-now-btn" type="button">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-sync"/></svg>
+                <span>Đồng bộ ngay</span>
+              </button>
+              <button class="btn btn-primary btn-sm" id="cloud-reauth-btn" type="button" hidden>Đăng nhập lại</button>
+            </div>
+          </div>
+          <div class="db-actions">
+            <button class="text-action" id="cloud-change-pw-btn" type="button">Đổi mật khẩu</button>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <button class="text-action" id="cloud-logout-btn" type="button">Đăng xuất</button>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <button class="text-action text-action-danger" id="cloud-delete-account-btn" type="button">Xóa tài khoản</button>
+          </div>
+        </div>
       </section>
 
       <section class="profile-section" aria-labelledby="db-section-heading">
@@ -690,6 +724,21 @@
             <p class="sync-status" id="sync-status" role="status" aria-live="polite"></p>
           </div>
         </details>
+      </section>
+    </div>
+
+    <div class="profile-grid" id="profile-pane-notes" data-profile-pane="notes" role="tabpanel" aria-labelledby="profile-tab-notes" hidden>
+      <section class="profile-section profile-span-2" aria-labelledby="annotations-heading">
+        <div class="subpanel-head">
+          <h2 class="section-heading" id="annotations-heading">Ghi chú và đánh dấu</h2>
+          <label class="sr-only" for="annotations-filter">Lọc ghi chú và đánh dấu</label>
+          <select class="input filter-select" id="annotations-filter">
+            <option value="all">Tất cả</option>
+            <option value="bookmarked">Đã đánh dấu</option>
+            <option value="notes">Có ghi chú</option>
+          </select>
+        </div>
+        <div class="annotation-list" id="profile-annotations-list"></div>
       </section>
     </div>
     <p class="meta-text profile-attribution">Dữ liệu thời tiết: Open-Meteo (chỉ dùng tọa độ gần đúng ở biên mạng, không lưu vị trí).</p>
